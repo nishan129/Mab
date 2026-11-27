@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Info, AlertTriangle } from 'lucide-react';
-import { cricketService } from '../services/cricketService';
-import { wsService } from '../services/websocketService';
-import { useAuth } from '../context/AuthContext';
+import { cricketService } from '../../services/cricketService';
+import { wsService } from '../../services/websocketService';
+import { useAuth } from '../../context/AuthContext';
 
 /* ------------------------------------------------------------------ */
 /* Types — adjust field names inside `normalize()` if your API differs */
@@ -125,7 +125,52 @@ const effectiveStatus = (market: Market, runner?: Runner): MarketStatus => {
  */
 function normalize(raw: any): ExchangeSnapshot | null {
   const d = raw?.exchange ?? raw;
-  if (!d || !Array.isArray(d.markets)) return null;
+  if (!d) return null;
+  // The cricket API returns the current match detail shape, where markets are
+  // keyed by market name. Convert it to this exchange view's list-based model.
+  if (!Array.isArray(d.markets) && d.markets?.matchWinner) {
+    const status = (value: string): MarketStatus => {
+      if (value === 'OPEN') return 'ACTIVE';
+      if (value === 'SETTLED' || value === 'VOID') return 'CLOSED';
+      return 'SUSPENDED';
+    };
+    const matchMarket = d.markets.matchWinner;
+    const team = (side: 'home' | 'away', value: any) => ({
+      id: String(value?.code ?? side),
+      name: value?.name ?? '',
+      back: { price: num(matchMarket.exchangeQuotes?.[side]?.back), size: num(matchMarket.liquidity) },
+      lay: { price: num(matchMarket.exchangeQuotes?.[side]?.lay), size: num(matchMarket.liquidity) },
+    });
+    const score = (value: any): TeamScore => {
+      const rawScore = String(value?.score ?? '');
+      const parsed = rawScore.match(/^(\d+)(?:\/(\d+))?(?:\s*\((\d+(?:\.\d+)?)\))?/);
+      return {
+        name: value?.name ?? '',
+        runs: parsed ? Number(parsed[1]) : null,
+        wickets: parsed?.[2] ? Number(parsed[2]) : null,
+        overs: parsed?.[3] ?? null,
+        crr: null,
+        rrr: null,
+      };
+    };
+    raw = {
+      matchId: d.id,
+      title: `${d.home?.name ?? ''} v ${d.away?.name ?? ''}`,
+      startTime: d.startTime ?? d.scheduledAt ?? null,
+      home: score(d.home),
+      away: score(d.away),
+      statusText: d.liveSummary ?? d.statusText ?? null,
+      markets: [{
+        id: String(matchMarket.marketId ?? 'match-winner'),
+        kind: 'MATCH_ODDS',
+        name: matchMarket.title ?? 'Match Winner',
+        status: status(matchMarket.status),
+        runners: [team('home', d.home), team('away', d.away)],
+      }],
+    };
+  }
+  const data = raw?.exchange ?? raw;
+  if (!Array.isArray(data.markets)) return null;
   const level = (l: any): PriceLevel => ({ price: num(l?.price), size: num(l?.size) });
   const team = (t: any): TeamScore => ({
     name: t?.name ?? '',
@@ -136,15 +181,15 @@ function normalize(raw: any): ExchangeSnapshot | null {
     rrr: num(t?.rrr),
   });
   return {
-    matchId: String(d.matchId ?? d.id),
-    title: d.title ?? `${d.home?.name ?? ''} v ${d.away?.name ?? ''}`,
-    startTime: d.startTime ?? null,
-    home: team(d.home),
-    away: team(d.away),
-    lastBalls: d.lastBalls ?? [],
-    statusText: d.statusText ?? null,
-    stadiumImage: d.stadiumImage ?? null,
-    markets: d.markets.map((m: any): Market => ({
+    matchId: String(data.matchId ?? data.id),
+    title: data.title ?? `${data.home?.name ?? ''} v ${data.away?.name ?? ''}`,
+    startTime: data.startTime ?? null,
+    home: team(data.home),
+    away: team(data.away),
+    lastBalls: data.lastBalls ?? [],
+    statusText: data.statusText ?? null,
+    stadiumImage: data.stadiumImage ?? null,
+    markets: data.markets.map((m: any): Market => ({
       id: String(m.id),
       kind: m.kind,
       name: m.name,
@@ -435,7 +480,7 @@ export const CricketMatchExchange: React.FC<Props> = ({ matchId, onBack, onSelec
         setError(null);
       }
       try {
-        const res = await cricketService.getMatchExchange(matchId);
+        const res = await cricketService.getMatchById(matchId);
         if (id !== requestId.current) return;
         const snap = normalize(res);
         if (!snap) throw new Error('Unexpected response');
