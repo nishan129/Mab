@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <defs>
+    <linearGradient id="g-mi" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#004BA0"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+  </defs>
+  <circle cx="50" cy="50" r="46" fill="url(#g-mi)" stroke="#F59E0B" stroke-width="2.5"/>
+  <circle cx="50" cy="46" r="18" fill="none" stroke="#F59E0B" stroke-width="2.5" stroke-dasharray="5 3"/>
+  <polygon points="50,32 54,42 64,46 54,50 50,60 46,50 36,46 46,42" fill="#FBBF24"/>
+  <text x="50" y="78" fill="#93C5FD" font-size="8" font-weight="900" font-family="system-ui, sans-serif" text-anchor="middle" letter-spacing="0.5">MUMBAI</text>
+</svg>

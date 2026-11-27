@@ -1,0 +1,238 @@
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy.orm import Session
+from sqlalchemy import select
+from decimal import Decimal
+from datetime import datetime
+
+from app.database import get_db
+from app.models.user import User
+from app.models.wallet import Wallet
+from app.models.inventory import MailMessage
+from app.schemas.common import success_response
+from app.schemas.admin import (
+    AdminUserUpdate,
+    VerifyUtrRequest,
+    ReviewWithdrawalRequest,
+    WithdrawalFailureRequest,
+    WithdrawalRejectRequest,
+    WalletAdjustmentRequest,
+)
+from app.services.admin_service import AdminService
+from app.core.dependencies import get_current_admin
+from app.core.websocket_manager import ws_manager
+
+router = APIRouter(prefix="/admin", tags=["Operator Backoffice & Administration"])
+
+
+@router.get("/users")
+def list_users(
+    page: int = Query(1, ge=1),
+    pageSize: int = Query(20, ge=1, le=100),
+    search: str | None = Query(None, max_length=100),
+    status: str | None = Query(None),
+    current_admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db)
+):
+    result = AdminService.list_users(db, page=page, page_size=pageSize, search=search, status=status)
+    return success_response(data=result)
+
+
+@router.get("/users/{user_id}")
+def get_user(user_id: int, current_admin: User = Depends(get_current_admin), db: Session = Depends(get_db)):
+    return success_response(data=AdminService.get_user_detail(db, user_id))
+
+
+@router.get("/deposits")
+def list_deposits(
+    status: str = Query("ALL"), page: int = Query(1, ge=1), pageSize: int = Query(50, ge=1, le=100),
+    current_admin: User = Depends(get_current_admin), db: Session = Depends(get_db),
+):
+    return success_response(data=AdminService.list_deposits(db, status=status, page=page, page_size=pageSize))
+
+
+@router.get("/transactions")
+def list_transactions(
+    userId: int | None = Query(None, ge=1), page: int = Query(1, ge=1), pageSize: int = Query(50, ge=1, le=200),
+    current_admin: User = Depends(get_current_admin), db: Session = Depends(get_db),
+):
+    return success_response(data=AdminService.list_transactions(db, user_id=userId, page=page, page_size=pageSize))
+
+
+@router.post("/wallet/adjust")
+def adjust_wallet(req: WalletAdjustmentRequest, current_admin: User = Depends(get_current_admin), db: Session = Depends(get_db)):
+    result = AdminService.adjust_wallet(db, current_admin.id, req.userId, req.amount, req.reason, req.requestId)
+    return success_response(data=result, message="Wallet adjustment recorded")
+
+
+@router.post("/users/status")
+def update_user_status(
+    req: AdminUserUpdate,
+    current_admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db)
+):
+    result = AdminService.update_user(db, admin_id=current_admin.id, req=req)
+    return success_response(data=result, message="User status updated")
+
+
+@router.get("/deposits/pending")
+def get_pending_deposits(
+    current_admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db)
+):
+    orders = AdminService.list_pending_deposits(db)
+    return success_response(data=orders)
+
+
+@router.post("/deposits/verify-utr")
+async def verify_deposit_utr(
+    req: VerifyUtrRequest,
+    current_admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db)
+):
+    result = AdminService.verify_deposit_utr(
+        session=db,
+        admin_id=current_admin.id,
+        order_id=req.orderId,
+        approved=req.approved,
+        rejection_reason=req.rejectionReason,
+        verified_utr=req.verifiedUtr,
+        verified_amount=req.verifiedAmount,
+    )
+    if result["status"] == "APPROVED" and result.get("wallet"):
+        balance = result["wallet"]
+        await ws_manager.push_balance_update(
+            result["userId"], balance["cash"], balance["deposit"], balance["bonus"],
+            balance["wagerReq"], balance["balance"],
+        )
+    await ws_manager.push_free_notice(
+        result["userId"],
+        "Deposit approved" if result["status"] == "APPROVED" else "Deposit not approved",
+        "Your deposit was approved and added to your wallet." if result["status"] == "APPROVED" else f"Your deposit was rejected. {result.get('remark', '')}".strip(),
+    )
+    return success_response(data=result)
+
+
+@router.get("/withdrawals")
+@router.get("/withdrawals/pending")
+def get_pending_withdrawals(
+    status: str = Query("ALL"),
+    search: str | None = Query(None, max_length=100),
+    method: str = Query("ALL"),
+    date_from: str | None = Query(None, alias="dateFrom"),
+    date_to: str | None = Query(None, alias="dateTo"),
+    current_admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db)
+):
+    withdrawals = AdminService.list_pending_withdrawals(db)
+    if status.upper() != "ALL":
+        wanted = "IN_REVIEW" if status.upper() == "PENDING" else status.upper()
+        withdrawals = [w for w in withdrawals if w["status"] == wanted]
+    if search:
+        withdrawals = [w for w in withdrawals if search.lower() in w["orderId"].lower() or search in str(w["userId"])]
+    if method.upper() != "ALL":
+        withdrawals = [w for w in withdrawals if (w.get("payoutDestination") or {}).get("type", "").upper() == method.upper()]
+    try:
+        from_dt = datetime.fromisoformat(date_from) if date_from else None
+        to_dt = datetime.fromisoformat(date_to) if date_to else None
+    except ValueError:
+        from app.core.exceptions import BadRequestException
+        raise BadRequestException("Invalid withdrawal date filter")
+    if from_dt:
+        withdrawals = [w for w in withdrawals if datetime.fromisoformat(w["createdAt"]) >= from_dt]
+    if to_dt:
+        to_dt = to_dt.replace(hour=23, minute=59, second=59) if len(date_to) == 10 else to_dt
+        withdrawals = [w for w in withdrawals if datetime.fromisoformat(w["createdAt"]) <= to_dt]
+    return success_response(data=withdrawals)
+
+
+@router.get("/withdrawals/{order_id}")
+def get_withdrawal_detail(order_id: str, current_admin: User = Depends(get_current_admin), db: Session = Depends(get_db)):
+    return success_response(data=AdminService.get_withdrawal_detail(db, order_id))
+
+
+@router.post("/withdrawals/review")
+async def review_withdrawal(
+    req: ReviewWithdrawalRequest,
+    current_admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db)
+):
+    result = AdminService.review_withdrawal(
+        session=db,
+        admin_id=current_admin.id,
+        order_id=req.orderId,
+        action=req.action,
+        rejection_reason=req.rejectionReason
+    )
+    await _notify_withdrawal_review(db, result)
+    return success_response(data=result)
+
+
+async def _notify_withdrawal_review(db: Session, result: dict) -> None:
+    if not result.get("userId"):
+        return
+    if result["status"] == "REJECTED":
+        balance = db.execute(select(Wallet).where(Wallet.user_id == result["userId"])).scalars().first()
+        if balance:
+            await ws_manager.push_balance_update(result["userId"], float(balance.cash_balance), float(balance.deposit_balance), float(balance.bonus_balance), float(balance.wager_requirement), float(balance.total_balance))
+    title = "Withdrawal approved" if result["status"] == "APPROVED" else "Withdrawal rejected and refunded"
+    message = (f"Your withdrawal request of ₹{result['amount']:.2f} has been approved for payment. Funds have not yet been marked paid." if result["status"] == "APPROVED"
+               else f"Your withdrawal request of ₹{result['amount']:.2f} was rejected. Reason: {result.get('rejectionReason')}. ₹{result['amount']:.2f} has been refunded to your wallet balance.")
+    db.add(MailMessage(user_id=result["userId"], title=title, content=message))
+    db.commit()
+    await ws_manager.push_free_notice(result["userId"], title, message)
+
+
+@router.post("/withdrawals/{order_id}/approve")
+async def approve_withdrawal(order_id: str, current_admin: User = Depends(get_current_admin), db: Session = Depends(get_db)):
+    result = AdminService.review_withdrawal(db, current_admin.id, order_id, "APPROVE")
+    await _notify_withdrawal_review(db, result)
+    return success_response(data=result)
+
+
+@router.post("/withdrawals/{order_id}/reject")
+async def reject_withdrawal(order_id: str, req: WithdrawalRejectRequest, current_admin: User = Depends(get_current_admin), db: Session = Depends(get_db)):
+    result = AdminService.review_withdrawal(db, current_admin.id, order_id, "REJECT", req.reason)
+    await _notify_withdrawal_review(db, result)
+    return success_response(data=result)
+
+
+@router.post("/withdrawals/{order_id}/mark-paid")
+async def mark_withdrawal_paid(order_id: str, current_admin: User = Depends(get_current_admin), db: Session = Depends(get_db)):
+    result = AdminService.mark_withdrawal_paid(db, current_admin.id, order_id)
+    message = f"Your withdrawal request of ₹{result['amount']:.2f} has been marked paid after transfer verification."
+    db.add(MailMessage(user_id=result["userId"], title="Withdrawal paid", content=message))
+    db.commit()
+    await ws_manager.push_free_notice(result["userId"], "Withdrawal paid", message)
+    return success_response(data=result)
+
+
+@router.post("/withdrawals/{order_id}/processing")
+async def process_withdrawal(order_id: str, current_admin: User = Depends(get_current_admin), db: Session = Depends(get_db)):
+    result = AdminService.mark_withdrawal_processing(db, current_admin.id, order_id)
+    message = f"Your withdrawal request of ₹{result['amount']:.2f} is being processed for transfer."
+    db.add(MailMessage(user_id=result["userId"], title="Withdrawal processing", content=message))
+    db.commit()
+    await ws_manager.push_free_notice(result["userId"], "Withdrawal processing", message)
+    return success_response(data=result)
+
+
+@router.post("/withdrawals/{order_id}/failed")
+async def fail_withdrawal(order_id: str, req: WithdrawalFailureRequest, current_admin: User = Depends(get_current_admin), db: Session = Depends(get_db)):
+    result = AdminService.fail_withdrawal(db, current_admin.id, order_id, req.reason)
+    balance = db.execute(select(Wallet).where(Wallet.user_id == result["userId"])).scalars().first()
+    if balance:
+        await ws_manager.push_balance_update(result["userId"], float(balance.cash_balance), float(balance.deposit_balance), float(balance.bonus_balance), float(balance.wager_requirement), float(balance.total_balance))
+    message = f"Your withdrawal transfer of ₹{result['amount']:.2f} failed. Reason: {result['rejectionReason']}. The amount has been refunded to your wallet."
+    db.add(MailMessage(user_id=result["userId"], title="Withdrawal transfer failed", content=message))
+    db.commit()
+    await ws_manager.push_free_notice(result["userId"], "Withdrawal transfer failed", message)
+    return success_response(data=result)
+
+
+@router.get("/stats")
+def get_system_stats(
+    current_admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db)
+):
+    stats = AdminService.get_system_stats(db)
+    return success_response(data=stats.model_dump())

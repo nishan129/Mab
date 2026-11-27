@@ -1,0 +1,88 @@
+@import "tailwindcss";
+
+@theme {
+  --color-casino-bg: var(--casino-bg);
+  --color-casino-surface: var(--casino-surface);
+  --color-casino-raised: var(--casino-raised);
+  --color-casino-border: var(--casino-border);
+  --color-casino-gold: var(--casino-gold);
+  --color-casino-gold-light: var(--casino-gold-light);
+}
+
+:root {
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: var(--casino-text);
+  background: var(--casino-bg);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-optical-sizing: auto;
+  color-scheme: dark;
+  font-weight: 400;
+  --casino-bg: #080a0f;
+  --casino-surface: #101318;
+  --casino-raised: #191c22;
+  --casino-border: rgba(212, 169, 75, .2);
+  --casino-gold: #e9b949;
+  --casino-gold-light: #f5d477;
+  --casino-gold-muted: #aa7c25;
+  --casino-text: #f7f6f2;
+  --casino-muted: #a1a2a6;
+  --surface: var(--casino-surface);
+  --line: var(--casino-border);
+  --cyan: var(--casino-gold);
+}
+
+* { box-sizing: border-box; }
+html { min-width: 320px; width: 100%; scroll-behavior: smooth; background: var(--casino-bg); }
+body { margin: 0; min-width: 320px; width: 100%; min-height: 100vh; background: var(--casino-bg); color: var(--casino-text); -webkit-tap-highlight-color: transparent; }
+body, #root { min-height: 100vh; }
+#root { width: 100%; min-width: 320px; }
+img, svg, video, canvas { max-width: 100%; }
+img { display: block; }
+button, input, select, textarea { font: inherit; }
+button, a { -webkit-tap-highlight-color: transparent; }
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+a { color: inherit; }
+main, section, article, header, footer, nav, form { min-width: 0; }
+::selection { background: rgba(233, 185, 73, .3); color: white; }
+:focus-visible { outline: 2px solid var(--casino-gold-light); outline-offset: 3px; }
+.no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+.no-scrollbar::-webkit-scrollbar { display: none; }
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: var(--casino-bg); }
+::-webkit-scrollbar-thumb { background: #34302a; border-radius: 10px; }
+.pb-safe { padding-bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px)); }
+
+@media (max-width: 639px) {
+  .mobile-content { padding-left: 12px; padding-right: 12px; }
+  header .max-w-7xl { padding-left: 12px; padding-right: 12px; }
+  header .tracking-wider { letter-spacing: .035em; }
+  footer { padding-bottom: calc(6rem + env(safe-area-inset-bottom, 0px)) !important; }
+  main > div { max-width: 100%; }
+  main h1, main h2, main h3, main h4, main p { min-width: 0; }
+  main button, main a { max-width: 100%; }
+  main .grid { min-width: 0; }
+  main .grid > * { min-width: 0; }
+}
+
+/* Shared mobile-first component sizing */
+header { width: 100%; }
+header > div { min-width: 0; }
+header nav a { white-space: nowrap; }
+main { flex: 1 0 auto; }
+main > div { width: 100%; }
+main section { scroll-margin-top: 5rem; }
+footer { overflow: hidden; }
+
+@media (max-width: 375px) {
+  header .h-14 { height: 3.5rem; }
+  header .font-black.tracking-wider { font-size: .9rem; }
+  header .rounded-xl { border-radius: .7rem; }
+}
+
+@media (min-width: 768px) {
+  .md\:grid-cols-2 > * { min-width: 0; }
+}

@@ -1,0 +1,109 @@
+import React from 'react';
+import { NavLink } from 'react-router-dom';
+import { Home, Gamepad2, Plus, User, Trophy } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
+
+export const BottomNav: React.FC = () => {
+  const { isAuthenticated } = useAuth();
+
+  return (
+    <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[var(--casino-surface)]/98 backdrop-blur-2xl border-t border-[var(--casino-border)] px-2 py-1 shadow-[0_-10px_25px_-5px_rgba(0,0,0,0.5)] pb-[calc(0.25rem+env(safe-area-inset-bottom,0px))]">
+      <div className="flex items-center justify-around max-w-md mx-auto">
+        
+        {/* 1. Home */}
+        <NavLink
+          to="/"
+          end
+          className={({ isActive }) =>
+            `flex flex-col items-center justify-center py-1 px-2.5 rounded-xl transition-all ${
+              isActive ? 'text-[#f5c451]' : 'text-gray-400 hover:text-gray-200'
+            }`
+          }
+        >
+          {({ isActive }) => (
+            <>
+              <Home className={`w-5 h-5 ${isActive ? 'stroke-[2.5] filter drop-shadow-[0_0_6px_rgba(233,185,73,0.6)]' : ''}`} />
+              <span className={`text-[10px] mt-0.5 ${isActive ? 'font-black text-[#f5c451]' : 'font-semibold'}`}>
+                Home
+              </span>
+            </>
+          )}
+        </NavLink>
+
+        {/* 2. Cricket Arena */}
+        <NavLink
+          to="/cricket"
+          className={({ isActive }) =>
+            `flex flex-col items-center justify-center py-1 px-2.5 rounded-xl transition-all ${
+              isActive ? 'text-[#e9b949]' : 'text-gray-400 hover:text-gray-200'
+            }`
+          }
+        >
+          {({ isActive }) => (
+            <>
+              <div className="relative">
+                <Trophy className={`w-5 h-5 ${isActive ? 'stroke-[2.5] filter drop-shadow-[0_0_6px_rgba(233,185,73,0.6)]' : ''}`} />
+                <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
+              </div>
+              <span className={`text-[10px] mt-0.5 ${isActive ? 'font-black text-[#e9b949]' : 'font-semibold'}`}>
+                Cricket
+              </span>
+            </>
+          )}
+        </NavLink>
+
+        {/* 3. Center Deposit Quick Action */}
+        <NavLink
+          to={isAuthenticated ? '/deposit' : '/login'}
+          className="flex flex-col items-center justify-center -mt-5 group"
+        >
+          <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-[#f5c451] via-[#f5c451] to-[#e9b949] text-black flex items-center justify-center shadow-lg shadow-[#f5c451]/30 transform active:scale-95 group-hover:scale-105 transition-all border-[3px] border-[var(--casino-border)]">
+            <Plus className="w-6 h-6 stroke-[3]" />
+          </div>
+          <span className="text-[10px] font-black text-[#e9b949] mt-0.5 tracking-wider">
+            Deposit
+          </span>
+        </NavLink>
+
+        {/* 4. Casino Games */}
+        <NavLink
+          to="/games"
+          className={({ isActive }) =>
+            `flex flex-col items-center justify-center py-1 px-2.5 rounded-xl transition-all ${
+              isActive ? 'text-[#f5c451]' : 'text-gray-400 hover:text-gray-200'
+            }`
+          }
+        >
+          {({ isActive }) => (
+            <>
+              <Gamepad2 className={`w-5 h-5 ${isActive ? 'stroke-[2.5] filter drop-shadow-[0_0_6px_rgba(233,185,73,0.6)]' : ''}`} />
+              <span className={`text-[10px] mt-0.5 ${isActive ? 'font-black text-[#f5c451]' : 'font-semibold'}`}>
+                Casino
+              </span>
+            </>
+          )}
+        </NavLink>
+
+        {/* 5. Account / Profile */}
+        <NavLink
+          to={isAuthenticated ? '/dashboard' : '/login'}
+          className={({ isActive }) =>
+            `flex flex-col items-center justify-center py-1 px-2.5 rounded-xl transition-all ${
+              isActive ? 'text-[#f5c451]' : 'text-gray-400 hover:text-gray-200'
+            }`
+          }
+        >
+          {({ isActive }) => (
+            <>
+              <User className={`w-5 h-5 ${isActive ? 'stroke-[2.5] filter drop-shadow-[0_0_6px_rgba(233,185,73,0.6)]' : ''}`} />
+              <span className={`text-[10px] mt-0.5 ${isActive ? 'font-black text-[#f5c451]' : 'font-semibold'}`}>
+                Account
+              </span>
+            </>
+          )}
+        </NavLink>
+
+      </div>
+    </nav>
+  );
+};

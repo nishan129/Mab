@@ -1,0 +1,54 @@
+from app.database import Base
+from app.models.user import User, UserCredential
+from app.models.auth_state import RevokedToken, SmsOtpChallenge
+from app.models.wallet import Wallet, WalletTransaction
+from app.models.payment import PaymentOrder, DepositUtrClaim, PayoutMethod, WithdrawalOrder, WithdrawalLedger
+from app.models.betting import Bet
+from app.models.game import Game
+from app.models.fantasy import FantasyMatch, FantasyContest, FantasyEntry
+from app.models.vip import VipLevel, UserVipProgress
+from app.models.inventory import UserBagItem, MailMessage, UserFavorite
+from app.models.compliance import ResponsibleGamblingLimit, SelfExclusion, AuditLog, IdempotencyRecord
+from app.models.cricket import CricketMatch, CricketBet, CricketFantasySnapshot, CricketProviderSyncState
+from app.models.lottery import LotteryPeriod, LotteryBet
+from app.models.activity import DailyAttendance, GiftCode, UserGiftRedemption
+from app.models.promotion import AffiliateCommission
+
+__all__ = [
+    "Base",
+    "User",
+    "UserCredential",
+    "RevokedToken",
+    "SmsOtpChallenge",
+    "Wallet",
+    "WalletTransaction",
+    "PaymentOrder",
+    "DepositUtrClaim",
+    "PayoutMethod",
+    "WithdrawalOrder",
+    "WithdrawalLedger",
+    "Bet",
+    "Game",
+    "FantasyMatch",
+    "FantasyContest",
+    "FantasyEntry",
+    "VipLevel",
+    "UserVipProgress",
+    "UserBagItem",
+    "MailMessage",
+    "UserFavorite",
+    "ResponsibleGamblingLimit",
+    "SelfExclusion",
+    "AuditLog",
+    "IdempotencyRecord",
+    "CricketMatch",
+    "CricketBet",
+    "CricketFantasySnapshot",
+    "CricketProviderSyncState",
+    "LotteryPeriod",
+    "LotteryBet",
+    "DailyAttendance",
+    "GiftCode",
+    "UserGiftRedemption",
+    "AffiliateCommission",
+]

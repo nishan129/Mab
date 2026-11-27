@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <defs>
+    <linearGradient id="g-pak" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#064E3B"/>
+      <stop offset="100%" stop-color="#047857"/>
+    </linearGradient>
+  </defs>
+  <circle cx="50" cy="50" r="46" fill="url(#g-pak)" stroke="#34D399" stroke-width="2.5"/>
+  <path d="M52,32 A16,16 0 1 0 66,60 A12,12 0 1 1 52,32 Z" fill="#FFFFFF"/>
+  <polygon points="62,38 64,42 68,42 65,45 66,49 62,46 58,49 60,45 56,42 60,42" fill="#FFFFFF"/>
+  <text x="50" y="80" fill="#A7F3D0" font-size="9" font-weight="900" font-family="system-ui, sans-serif" text-anchor="middle" letter-spacing="1">PAK</text>
+</svg>

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <defs>
+    <linearGradient id="g-nz" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#18181B"/>
+      <stop offset="100%" stop-color="#27272A"/>
+    </linearGradient>
+  </defs>
+  <circle cx="50" cy="50" r="46" fill="url(#g-nz)" stroke="#E4E4E7" stroke-width="2.5"/>
+  <path d="M36,66 Q50,44 64,32 M42,58 Q54,42 60,45 M48,48 Q58,38 64,41 M53,40 Q62,32 68,35" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round" fill="none"/>
+  <polygon points="50,22 51,24 53,24 51,26 52,28 50,27 48,28 49,26 47,24 49,24" fill="#EF4444"/>
+  <text x="50" y="80" fill="#FFFFFF" font-size="9" font-weight="900" font-family="system-ui, sans-serif" text-anchor="middle" letter-spacing="1">NZ</text>
+</svg>

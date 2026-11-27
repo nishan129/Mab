@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <defs>
+    <linearGradient id="g-rcb" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#DC2626"/>
+      <stop offset="100%" stop-color="#991B1B"/>
+    </linearGradient>
+  </defs>
+  <circle cx="50" cy="50" r="46" fill="url(#g-rcb)" stroke="#D4AF37" stroke-width="2.5"/>
+  <circle cx="50" cy="46" r="18" fill="#18181B" stroke="#D4AF37" stroke-width="1.5"/>
+  <path d="M42,48 Q46,38 50,36 Q54,38 58,48 Q55,54 50,56 Q45,54 42,48 Z" fill="#D4AF37"/>
+  <text x="50" y="78" fill="#FDE047" font-size="9" font-weight="900" font-family="system-ui, sans-serif" text-anchor="middle" letter-spacing="1">RCB</text>
+</svg>

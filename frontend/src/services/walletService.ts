@@ -1,0 +1,95 @@
+import { api } from './api';
+import { PayChannel, PayoutMethod, FinancialOrder } from '../types';
+
+export interface DepositInfo {
+  channels: PayChannel[];
+  presetAmounts: number[];
+  firstRechargeReward: { cashback: number; minDeposit: number };
+}
+
+export interface CreateDepositResult {
+  orderId: string;
+  payUrl: string;
+  qrCodeData: string;
+  expireTime: number;
+}
+
+export interface WithdrawalInfo {
+  withdrawableBalance: number;
+  wagerRequirementRemaining: number;
+  dailyLimit: number;
+  dailyUsed: number;
+  minWithdrawal: number;
+  maxWithdrawal: number;
+  feePercent: number;
+  payTypes: PayoutMethod[];
+}
+
+export const walletService = {
+  async getDepositInfo(): Promise<DepositInfo> {
+    return api.post<DepositInfo>('/api/pay/deposit/info2', {});
+  },
+
+  async createDepositOrder(amount: number, payChannel: string): Promise<CreateDepositResult> {
+    return api.post<CreateDepositResult>('/api/pay/scrNew/createscr', {
+      amount,
+      payChannel,
+      currency: 'INR'
+    }, {
+      'X-Idempotency-Key': `idemp_${Date.now()}_${Math.random().toString(36).substring(7)}`
+    });
+  },
+
+  async submitUtr(orderId: string, utr: string): Promise<any> {
+    return api.post('/api/pay/add/utr', { orderId, utr });
+  },
+
+  async getWithdrawalInfo(): Promise<WithdrawalInfo> {
+    return api.post<WithdrawalInfo>('/api/pay/withdrawal/info', {});
+  },
+
+  async bindPayoutMethod(params: {
+    type: 'BANK' | 'UPI';
+    accountHolder: string;
+    bankName?: string;
+    accountNumber?: string;
+    confirmAccountNumber?: string;
+    ifsc?: string;
+    upiId?: string;
+    phone?: string;
+  }): Promise<PayoutMethod> {
+    return api.post<PayoutMethod>('/api/account/add/withdrawal/payType', params);
+  },
+
+  async applyWithdrawal(amount: number, payTypeId: number): Promise<{ orderId: string; amount: number; status: string; message: string }> {
+    const payloadKey = `${amount.toFixed(2)}:${payTypeId}`;
+    let key = sessionStorage.getItem('withdrawal-idempotency-key');
+    if (!key || sessionStorage.getItem('withdrawal-idempotency-payload') !== payloadKey) {
+      key = crypto.randomUUID();
+      sessionStorage.setItem('withdrawal-idempotency-payload', payloadKey);
+    }
+    sessionStorage.setItem('withdrawal-idempotency-key', key);
+    const result = await api.post('/api/withdrawals', { amount, payTypeId }, { 'X-Idempotency-Key': key });
+    sessionStorage.removeItem('withdrawal-idempotency-key');
+    sessionStorage.removeItem('withdrawal-idempotency-payload');
+    return result;
+  },
+
+  async getWithdrawalHistory(): Promise<{ withdrawals: any[] }> { return api.get('/api/withdrawals/history'); },
+
+  async speedupWithdrawal(orderId: string): Promise<any> {
+    return api.post('/api/pay/speedup', { orderId });
+  },
+
+  async cancelWithdrawal(orderId: string): Promise<any> {
+    return api.post('/api/pay/slow/cancel', { orderId });
+  },
+
+  async getFinancialOrders(type: 'ALL' | 'DEPOSIT' | 'WITHDRAWAL' = 'ALL'): Promise<{ orders: FinancialOrder[] }> {
+    return api.post('/api/account/my/orders', { type, page: 1, pageSize: 50 });
+  },
+
+  async claimGullak(): Promise<{ claimed: number }> {
+    return api.post('/api/account/get/gullak', {});
+  }
+};

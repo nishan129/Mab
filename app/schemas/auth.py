@@ -1,0 +1,76 @@
+from typing import Optional, Dict, Any
+from pydantic import BaseModel, Field
+
+
+class PhoneLoginRequest(BaseModel):
+    phone: Optional[str] = None
+    pwd: Optional[str] = None
+    isLogin: bool = True
+    loginDevice: Optional[str] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+    headimgurl: Optional[str] = ""
+    referrer: Optional[str] = None
+    af: Optional[str] = None
+    apkPackageName: Optional[str] = None
+    comeBackCode: Optional[str] = None
+    turnstileToken: Optional[str] = None
+    loginType: Optional[str] = None  # "google", "guest", or None for phone/pwd
+    clientId: Optional[str] = None
+    credential: Optional[str] = None
+    gCode: Optional[str] = None
+    authKey: Optional[str] = None
+    state: Optional[str] = None
+    age: Optional[int] = 21
+
+
+class PhoneRegisterRequest(BaseModel):
+    phone: str
+    pwd: str = Field(min_length=6, max_length=72)
+    age: int = Field(default=21, ge=18, le=120)
+    referrer: Optional[str] = None
+
+
+class SmsLoginRequest(BaseModel):
+    phone: str
+    code: Any  # int or str
+    source: Optional[str] = "login"
+    loginDevice: Optional[str] = None
+    referrer: Optional[str] = None
+    af: Optional[str] = None
+
+
+class SendSmsRequest(BaseModel):
+    phone: str
+    type: Optional[str] = "login"
+    turnstileToken: Optional[str] = None
+
+
+class VipInfo(BaseModel):
+    vipLevel: int = 1
+    experience: int = 0
+    dailyCashBack: float = 0.5
+    monthlyCashBack: float = 1.0
+
+
+class WalletSnapshot(BaseModel):
+    balance: float = 0.00
+    cash: float = 0.00
+    bonus: float = 0.00
+    deposit: float = 0.00
+    vip: VipInfo = Field(default_factory=VipInfo)
+
+
+class AuthResponseData(BaseModel):
+    acn: str = "TOKEN_NAME"
+    acv: str
+    userId: int
+    role: str = "PLAYER"
+    aid: Optional[str] = None
+    paid: Optional[str] = None
+    createTime: int
+    mobile: Optional[str] = None
+    email: Optional[str] = None
+    nickName: Optional[str] = None
+    head: str = "1"
+    isReg: bool = False
+    frType: int = 1
+    info: WalletSnapshot

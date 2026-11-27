@@ -1,0 +1,19 @@
+@charset "utf-8";
+
+.van-toast[data-v-8610bd15] { word-break: break-word !important; }
+
+.cg-default.van-button[data-v-8610bd15] { font-weight: 700; font-size: 0.4rem; }
+
+.cg-default.van-button .van-button__icon[data-v-8610bd15] { height: 100%; display: flex; -webkit-box-align: center; align-items: center; }
+
+.cg-default.van-button .van-button__icon > img[data-v-8610bd15] { height: 80%; }
+
+@media (orientation: landscape) {
+  html.landscape[data-v-8610bd15] { font-size: 9vh !important; }
+}
+
+.right[data-v-8610bd15] { display: flex; -webkit-box-align: center; align-items: center; font-size: 0.4rem; color: var(--text_color_L4); }
+
+.right .img[data-v-8610bd15] { width: 0.6rem; height: 0.6rem; border-radius: 50%; margin-right: 0.13333rem; overflow: hidden; }
+
+.popup[data-v-8610bd15] { border-radius: 0.26667rem 0.26667rem 0px 0px; }

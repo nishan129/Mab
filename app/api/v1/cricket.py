@@ -1,0 +1,128 @@
+from fastapi import APIRouter, Depends, Query, Request
+from typing import Optional
+from sqlalchemy.orm import Session
+from pydantic import BaseModel, Field
+
+from app.database import get_db
+from app.models.user import User
+from app.schemas.common import success_response
+from app.services.cricket_service import CricketService
+from app.core.dependencies import get_current_user
+from app.config import settings
+
+router = APIRouter(prefix="/cricket", tags=["Cricket Arena & Match Betting"])
+
+
+class CricketBetRequest(BaseModel):
+    matchId: str = Field(..., description="Unique Match Identifier")
+    marketType: str = Field(..., description="TOSS_WINNER or MATCH_WINNER")
+    selectedTeam: str = Field(..., description="Team Code (e.g. IND, AUS, MI, CSK)")
+    odds: float = Field(..., gt=1.0, description="Multiplier Odds (e.g. 1.95)")
+    betType: str = Field("BACK", pattern="^(?i:BACK|LAY)$")
+    betAmount: float = Field(..., ge=50.0, le=50000.0, description="Wager Amount in INR (min ₹50)")
+    idempotencyKey: str = Field(..., min_length=16, max_length=128, description="Required unique client nonce to prevent duplicate bets")
+
+
+class CricketBetCalculationRequest(BaseModel):
+    betType: str = Field(..., pattern="^(?i:BACK|LAY)$")
+    stake: float = Field(..., gt=0)
+    odds: float = Field(..., gt=1)
+
+
+@router.get("/matches")
+def get_cricket_matches(
+    category: Optional[str] = Query(None, description="LIVE, TODAY, TOMORROW, COMPLETED, or ALL"),
+    db: Session = Depends(get_db)
+):
+    matches = CricketService.get_matches(session=db, category=category)
+    return success_response(data={"matches": matches, "total": len(matches)})
+
+
+@router.get("/match/{match_id}")
+def get_match_detail(
+    match_id: str,
+    db: Session = Depends(get_db)
+):
+    match = CricketService.get_match_by_id(session=db, match_id=match_id)
+    if not match:
+        return success_response(data=None, message="Match not found")
+    return success_response(data=match)
+
+
+@router.get("/match/{match_id}/prediction")
+def get_cricket_prediction(match_id: str, db: Session = Depends(get_db)):
+    prediction = CricketService.get_prediction(db, match_id)
+    return success_response(data=prediction)
+
+
+@router.post("/bet/calculate")
+def calculate_cricket_bet(payload: CricketBetCalculationRequest):
+    result = CricketService.calculate_bet(payload.betType, payload.stake, payload.odds)
+    return success_response(data=result)
+
+
+@router.get("/match/{match_id}/exposure")
+def get_cricket_exposure(
+    match_id: str,
+    marketType: str = Query("MATCH_WINNER"),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return success_response(data=CricketService.get_exposure(db, current_user.id, match_id, marketType))
+
+
+@router.get("/match/{match_id}/fantasy")
+def get_cricket_fantasy_data(match_id: str, db: Session = Depends(get_db)):
+    """Return cached, provider-backed squad, scorecard, and fantasy points."""
+    return success_response(data=CricketService.get_fantasy_data(session=db, match_id=match_id))
+
+
+@router.post("/bet")
+def place_cricket_bet(
+    req: CricketBetRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    client_ip = request.client.host if request.client else "127.0.0.1"
+    result = CricketService.place_bet(
+        session=db,
+        user_id=current_user.id,
+        match_id=req.matchId,
+        market_type=req.marketType,
+        selected_team=req.selectedTeam,
+        odds=req.odds,
+        bet_type=req.betType,
+        bet_amount=req.betAmount,
+        idempotency_key=req.idempotencyKey,
+        ip_address=client_ip
+    )
+    return success_response(data=result, message="Cricket wager processed successfully")
+
+
+@router.get("/my-bets")
+def get_my_cricket_bets(
+    marketType: Optional[str] = Query(None, description="TOSS_WINNER, MATCH_WINNER, or ALL"),
+    status: Optional[str] = Query(None, description="WON, LOST, PENDING, or ALL"),
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    history = CricketService.get_user_bets(
+        session=db,
+        user_id=current_user.id,
+        market_type=marketType,
+        status=status,
+        limit=limit,
+        offset=offset
+    )
+    return success_response(data=history)
+
+
+@router.post("/sync")
+def sync_cricket_matches(db: Session = Depends(get_db)):
+    """Fetch and persist a fresh provider match snapshot on an explicit admin/user refresh."""
+    result = CricketService.sync_live_matches(db)
+    result["providerConfigured"] = bool(settings.CRICKET_API_KEY.strip())
+    return success_response(data=result, message="Cricket provider snapshot refreshed")

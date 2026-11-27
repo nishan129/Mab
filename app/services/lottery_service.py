@@ -1,0 +1,648 @@
+import hashlib
+import hmac
+import json
+import secrets
+import time
+from decimal import Decimal, ROUND_HALF_UP
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+
+from sqlalchemy import desc, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.core.exceptions import AppException, BadRequestException
+from app.models.lottery import LotteryBet, LotteryPeriod
+from app.models.promotion import AffiliateCommission
+from app.models.user import User
+from app.models.vip import UserVipProgress
+from app.models.wallet import Wallet
+from app.schemas.lottery import (
+    ChangLongItem,
+    LotteryBetRequest,
+    LotteryBetResponse,
+    LotteryHistoryItem,
+    LotteryMyBetItem,
+    LotteryPeriodResponse,
+)
+
+CENT = Decimal("0.01")
+BET_FEE_RATE = Decimal("0.02")
+
+GAME_DURATIONS = {
+    "wingo_30s": 30,
+    "wingo_1min": 60,
+    "wingo_3min": 180,
+    "wingo_5min": 300,
+    "5d_1min": 60,
+    "5d_3min": 180,
+    "5d_5min": 300,
+    "5d_10min": 600,
+    "k3_1min": 60,
+    "k3_3min": 180,
+    "k3_5min": 300,
+    "k3_10min": 600,
+    "motorace_1min": 60,
+}
+
+# TRX Win Go is intentionally excluded until an actual chain data source and the
+# provider's result-mapping contract are configured. A generated hash must not
+# be presented as a public-chain result.
+LIVE_GAME_TYPES = tuple(GAME_DURATIONS)
+K3_TOTAL_MULTIPLIERS = {
+    3: Decimal("207.36"), 4: Decimal("69.12"), 5: Decimal("34.56"),
+    6: Decimal("20.74"), 7: Decimal("13.83"), 8: Decimal("9.88"),
+    9: Decimal("8.30"), 10: Decimal("7.68"), 11: Decimal("7.68"),
+    12: Decimal("8.30"), 13: Decimal("9.88"), 14: Decimal("13.83"),
+    15: Decimal("20.74"), 16: Decimal("34.56"), 17: Decimal("69.12"),
+    18: Decimal("207.36"),
+}
+
+
+def _money(value: Decimal) -> Decimal:
+    return Decimal(value).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+class LotteryService:
+    @staticmethod
+    def get_duration(game_type: str) -> int:
+        normalized = game_type.strip().lower()
+        if normalized == "trx_1min":
+            raise AppException(status=503, message="TRX results require a configured public-chain provider", message_code="ERR_TRX_PROVIDER_UNAVAILABLE")
+        try:
+            return GAME_DURATIONS[normalized]
+        except KeyError:
+            raise BadRequestException("Unsupported lottery game type") from None
+
+    @classmethod
+    def _period_window(cls, game_type: str, now_ts: Optional[int] = None):
+        duration = cls.get_duration(game_type)
+        now_ts = int(time.time()) if now_ts is None else now_ts
+        start_ts = (now_ts // duration) * duration
+        end_ts = start_ts + duration
+        start_time = datetime.utcfromtimestamp(start_ts)
+        end_time = datetime.utcfromtimestamp(end_ts)
+        slot_index = (start_ts % 86400) // duration + 1
+        issue_number = f"{start_time:%Y%m%d}{slot_index:04d}"
+        return duration, start_time, end_time, issue_number
+
+    @staticmethod
+    def _seed_commitment(seed: str) -> str:
+        return hashlib.sha256(bytes.fromhex(seed)).hexdigest()
+
+    @classmethod
+    def _ensure_period_seed(cls, session: Session, period: LotteryPeriod) -> bool:
+        """Repair rows created before seed fields existed, and reject malformed seed data."""
+        seed = period.server_seed
+        valid_seed = isinstance(seed, str) and len(seed) == 64
+        if valid_seed:
+            try:
+                bytes.fromhex(seed)
+            except ValueError:
+                valid_seed = False
+        if not valid_seed:
+            seed = secrets.token_hex(32)
+            period.server_seed = seed
+            period.seed_commitment = cls._seed_commitment(seed)
+            session.flush()
+            return True
+        elif not period.seed_commitment:
+            period.seed_commitment = cls._seed_commitment(seed)
+            session.flush()
+            return True
+        return False
+
+    @staticmethod
+    def _draw_int(seed: str, game_type: str, issue_number: str, label: str, upper: int) -> int:
+        digest = hmac.new(
+            bytes.fromhex(seed),
+            f"{game_type}:{issue_number}:{label}".encode("utf-8"),
+            hashlib.sha256,
+        ).digest()
+        return int.from_bytes(digest, "big") % upper
+
+    @classmethod
+    def _draw_result(cls, period: LotteryPeriod) -> Dict[str, Any]:
+        game_type = period.game_type
+        if game_type.startswith("wingo_"):
+            number = cls._draw_int(period.server_seed, game_type, period.issue_number, "number", 10)
+            if number in (1, 3, 7, 9):
+                color = "green"
+            elif number in (2, 4, 6, 8):
+                color = "red"
+            elif number == 0:
+                color = "red_violet"
+            else:
+                color = "green_violet"
+            return {"number": number, "color": color, "size": "small" if number <= 4 else "big", "extra": None}
+
+        if game_type.startswith("5d_"):
+            digits = [cls._draw_int(period.server_seed, game_type, period.issue_number, f"digit-{i}", 10) for i in range(5)]
+            total = sum(digits)
+            return {"number": total, "color": "odd" if total % 2 else "even", "size": "small" if total <= 22 else "big", "extra": json.dumps({"digits": digits, "sum": total}, separators=(",", ":"))}
+
+        if game_type.startswith("k3_"):
+            dice = [cls._draw_int(period.server_seed, game_type, period.issue_number, f"die-{i}", 6) + 1 for i in range(3)]
+            total = sum(dice)
+            return {"number": total, "color": "odd" if total % 2 else "even", "size": "small" if total <= 10 else "big", "extra": json.dumps({"dice": dice, "sum": total}, separators=(",", ":"))}
+
+        if game_type == "motorace_1min":
+            positions = [cls._draw_int(period.server_seed, game_type, period.issue_number, f"rank-{i}", 10) for i in range(1, 4)]
+            first = positions[0]
+            return {"number": first, "color": "odd" if first % 2 else "even", "size": "small" if first < 6 else "big", "extra": json.dumps({"ranks": positions}, separators=(",", ":"))}
+
+        raise AppException(status=503, message="No result engine is configured for this game", message_code="ERR_GAME_ENGINE_UNAVAILABLE")
+
+    @classmethod
+    def _new_period(cls, session: Session, game_type: str, now_ts: Optional[int] = None) -> LotteryPeriod:
+        _, start_time, end_time, issue_number = cls._period_window(game_type, now_ts)
+        seed = secrets.token_hex(32)
+        period = LotteryPeriod(
+            game_type=game_type,
+            issue_number=issue_number,
+            status="OPEN",
+            start_time=start_time,
+            end_time=end_time,
+            server_seed=seed,
+            seed_commitment=cls._seed_commitment(seed),
+        )
+        session.add(period)
+        try:
+            session.commit()
+            session.refresh(period)
+            return period
+        except IntegrityError:
+            session.rollback()
+            existing = session.execute(select(LotteryPeriod).where(
+                LotteryPeriod.game_type == game_type,
+                LotteryPeriod.issue_number == issue_number,
+            )).scalars().first()
+            if existing:
+                return existing
+            raise
+
+    @classmethod
+    def get_or_create_current_period(cls, session: Session, game_type: str) -> LotteryPeriod:
+        game_type = game_type.strip().lower()
+        cls.get_duration(game_type)
+        _, _, _, issue_number = cls._period_window(game_type)
+        period = session.execute(select(LotteryPeriod).where(
+            LotteryPeriod.game_type == game_type,
+            LotteryPeriod.issue_number == issue_number,
+        )).scalars().first()
+        if period is None:
+            period = cls._new_period(session, game_type)
+        if cls._ensure_period_seed(session, period):
+            session.commit()
+            session.refresh(period)
+
+        now = datetime.utcnow()
+        remaining = max(0, int((period.end_time - now).total_seconds()))
+        if remaining <= 5 and period.status == "OPEN":
+            period.status = "SEALED"
+            session.commit()
+            session.refresh(period)
+        return period
+
+    @classmethod
+    def settle_expired_periods(cls, session: Session, game_type: Optional[str] = None) -> List[Dict[str, Any]]:
+        now = datetime.utcnow()
+        query = select(LotteryPeriod).where(
+            LotteryPeriod.status.in_(("OPEN", "SEALED")),
+            LotteryPeriod.end_time <= now,
+        ).order_by(LotteryPeriod.end_time).with_for_update(skip_locked=True)
+        if game_type:
+            query = query.where(LotteryPeriod.game_type == game_type)
+        periods = session.execute(query).scalars().all()
+        results = []
+        for period in periods:
+            result = cls._settle_period(session, period)
+            if result:
+                results.append(result)
+        return results
+
+    @classmethod
+    def _settle_period(cls, session: Session, period: LotteryPeriod) -> Optional[Dict[str, Any]]:
+        locked = session.execute(select(LotteryPeriod).where(LotteryPeriod.id == period.id).with_for_update()).scalars().first()
+        if not locked or locked.status == "SETTLED":
+            return None
+        if locked.end_time > datetime.utcnow():
+            return None
+        if locked.game_type == "trx_1min":
+            return None
+
+        cls._ensure_period_seed(session, locked)
+        draw = cls._draw_result(locked)
+        locked.result_number = draw["number"]
+        locked.result_color = draw["color"]
+        locked.result_size = draw["size"]
+        locked.extra_data = draw["extra"]
+        locked.status = "SETTLED"
+        bets = session.execute(select(LotteryBet).where(
+            LotteryBet.period_id == locked.id,
+            LotteryBet.status == "PENDING",
+        ).with_for_update()).scalars().all()
+
+        wallet_updates = {}
+        for bet in bets:
+            payout = cls._calculate_bet_payout(bet, locked)
+            bet.status = "WON" if payout > 0 else "LOST"
+            bet.win_amount = payout
+            bet.settled_at = datetime.utcnow()
+            if payout > 0:
+                wallet = session.execute(select(Wallet).where(Wallet.user_id == bet.user_id).with_for_update()).scalars().first()
+                if wallet:
+                    wallet.cash_balance = _money(Decimal(wallet.cash_balance) + payout)
+                    wallet.lifetime_win = _money(Decimal(wallet.lifetime_win) + payout)
+                    if payout > Decimal(wallet.best_win or 0):
+                        wallet.best_win = payout
+                    wallet_updates[bet.user_id] = wallet
+
+        result = {
+            "gameType": locked.game_type,
+            "issueNumber": locked.issue_number,
+            "number": locked.result_number,
+            "color": locked.result_color,
+            "size": locked.result_size,
+            "extraData": locked.extra_data,
+            "seedCommitment": locked.seed_commitment,
+            "serverSeed": locked.server_seed,
+            "time": locked.end_time.strftime("%H:%M:%S"),
+            "walletUpdates": [
+                {
+                    "userId": user_id,
+                    "cash": float(wallet.cash_balance),
+                    "deposit": float(wallet.deposit_balance),
+                    "bonus": float(wallet.bonus_balance),
+                    "wagerReq": float(wallet.wager_requirement),
+                    "balance": float(wallet.total_balance),
+                }
+                for user_id, wallet in wallet_updates.items()
+            ],
+        }
+        session.commit()
+        return result
+
+    @staticmethod
+    def _matches_selection(bet_type: str, bet_select: str, period: LotteryPeriod) -> bool:
+        data = json.loads(period.extra_data) if period.extra_data else {}
+        selection = bet_select.upper()
+
+        if period.game_type.startswith("wingo_"):
+            if bet_type == "COLOR":
+                return (selection == "GREEN" and period.result_color in ("green", "green_violet")) or (selection == "RED" and period.result_color in ("red", "red_violet")) or (selection == "VIOLET" and period.result_color in ("green_violet", "red_violet"))
+            if bet_type == "NUMBER":
+                return selection == str(period.result_number)
+            if bet_type == "SIZE":
+                return selection.lower() == period.result_size
+
+        if period.game_type.startswith("5d_"):
+            digits = data.get("digits", [])
+            if bet_type == "POSITION_NUMBER":
+                position, number = selection.split(":", 1)
+                return digits["ABCDE".index(position)] == int(number)
+            if bet_type == "POSITION_SIZE":
+                position, size = selection.split(":", 1)
+                value = digits["ABCDE".index(position)]
+                return (size == "LOW" and value <= 4) or (size == "HIGH" and value >= 5)
+            if bet_type == "POSITION_PARITY":
+                position, parity = selection.split(":", 1)
+                value = digits["ABCDE".index(position)]
+                return (parity == "ODD" and value % 2 == 1) or (parity == "EVEN" and value % 2 == 0)
+            if bet_type == "SUM_SIZE":
+                return (selection == "BIG" and period.result_number >= 23) or (selection == "SMALL" and period.result_number <= 22)
+            if bet_type == "SUM_PARITY":
+                return selection == ("ODD" if period.result_number % 2 else "EVEN")
+
+        if period.game_type.startswith("k3_"):
+            if bet_type == "TOTAL":
+                return selection == str(period.result_number)
+            if bet_type == "SIZE":
+                return selection.lower() == period.result_size
+            if bet_type == "PARITY":
+                return selection.lower() == ("odd" if period.result_number % 2 else "even")
+
+        if period.game_type == "motorace_1min":
+            ranks = data.get("ranks", [])
+            rank, value = selection.split(":", 1)
+            result = ranks[int(rank) - 1]
+            if bet_type == "RANK_NUMBER":
+                return result == int(value)
+            if bet_type == "RANK_SIZE":
+                return (value == "BIG" and result >= 6) or (value == "SMALL" and result < 6)
+            if bet_type == "RANK_PARITY":
+                return (value == "ODD" and result % 2 == 1) or (value == "EVEN" and result % 2 == 0)
+        return False
+
+    @classmethod
+    def _calculate_bet_payout(cls, bet: LotteryBet, period: LotteryPeriod) -> Decimal:
+        if not cls._matches_selection(bet.bet_type, bet.bet_select, period):
+            return Decimal("0.00")
+        net = Decimal(bet.net_amount)
+        multiplier = Decimal("0")
+        if period.game_type.startswith("wingo_"):
+            if bet.bet_type == "COLOR":
+                multiplier = Decimal("1.5") if (period.result_number == 5 and bet.bet_select.lower() == "green") or (period.result_number == 0 and bet.bet_select.lower() == "red") else Decimal("2")
+                if bet.bet_select.lower() == "violet":
+                    multiplier = Decimal("4.5")
+            elif bet.bet_type == "NUMBER":
+                multiplier = Decimal("9")
+            elif bet.bet_type == "SIZE":
+                multiplier = Decimal("2")
+        elif period.game_type.startswith("5d_"):
+            multiplier = Decimal("9") if bet.bet_type == "POSITION_NUMBER" else Decimal("2")
+        elif period.game_type.startswith("k3_"):
+            multiplier = K3_TOTAL_MULTIPLIERS.get(period.result_number, Decimal("0")) if bet.bet_type == "TOTAL" else Decimal("2")
+        elif period.game_type == "motorace_1min":
+            multiplier = Decimal("9.8") if bet.bet_type == "RANK_NUMBER" else Decimal("2")
+        return _money(net * multiplier)
+
+    @staticmethod
+    def _validate_selection(game_type: str, bet_type: str, bet_select: str) -> None:
+        game_type = game_type.lower()
+        bet_type = bet_type.upper()
+        selection = bet_select.upper()
+        if game_type.startswith("wingo_"):
+            valid = (bet_type == "COLOR" and selection in {"GREEN", "RED", "VIOLET"}) or (bet_type == "NUMBER" and selection in {str(n) for n in range(10)}) or (bet_type == "SIZE" and selection in {"BIG", "SMALL"})
+        elif game_type.startswith("5d_"):
+            pos, sep, value = selection.partition(":")
+            valid_position = pos in set("ABCDE") and bool(sep)
+            valid = (
+                (bet_type == "POSITION_NUMBER" and valid_position and value in {str(n) for n in range(10)})
+                or (bet_type == "POSITION_SIZE" and valid_position and value in {"LOW", "HIGH"})
+                or (bet_type == "POSITION_PARITY" and valid_position and value in {"ODD", "EVEN"})
+                or (bet_type == "SUM_SIZE" and selection in {"BIG", "SMALL"})
+                or (bet_type == "SUM_PARITY" and selection in {"ODD", "EVEN"})
+            )
+        elif game_type.startswith("k3_"):
+            valid = (bet_type == "TOTAL" and selection.isdigit() and 3 <= int(selection) <= 18) or (bet_type == "SIZE" and selection in {"BIG", "SMALL"}) or (bet_type == "PARITY" and selection in {"ODD", "EVEN"})
+        elif game_type == "motorace_1min":
+            rank, sep, value = selection.partition(":")
+            valid = sep == ":" and rank in {"1", "2", "3"} and ((bet_type == "RANK_NUMBER" and value.isdigit() and 0 <= int(value) <= 9) or (bet_type == "RANK_SIZE" and value in {"BIG", "SMALL"}) or (bet_type == "RANK_PARITY" and value in {"ODD", "EVEN"}))
+        else:
+            valid = False
+        if not valid:
+            raise BadRequestException("Selection is not valid for this game and market")
+
+    @classmethod
+    def place_bet(cls, session: Session, user_id: int, req: LotteryBetRequest, idempotency_key: Optional[str] = None) -> LotteryBetResponse:
+        game_type = req.gameType.strip().lower()
+        cls.get_duration(game_type)
+        bet_type = req.betType.upper()
+        bet_select = req.betSelect.upper()
+        cls._validate_selection(game_type, bet_type, bet_select)
+        request_hash = hashlib.sha256(json.dumps({
+            "gameType": game_type, "issueNumber": req.issueNumber,
+            "betType": bet_type, "betSelect": bet_select,
+            "amount": str(req.amount), "multiple": req.multiple,
+        }, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+        if idempotency_key:
+            existing = session.execute(select(LotteryBet).where(
+                LotteryBet.user_id == user_id,
+                LotteryBet.idempotency_key == idempotency_key,
+            )).scalars().first()
+            if existing:
+                if existing.request_hash != request_hash:
+                    raise BadRequestException("Idempotency key was already used for a different wager")
+                wallet = session.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().first()
+                return cls._bet_response(existing, wallet)
+
+        period = session.execute(select(LotteryPeriod).where(
+            LotteryPeriod.game_type == game_type,
+            LotteryPeriod.issue_number == req.issueNumber,
+        ).with_for_update()).scalars().first()
+        if not period:
+            raise BadRequestException("The requested game issue does not exist")
+        now = datetime.utcnow()
+        if period.status != "OPEN" or (period.end_time - now).total_seconds() <= 5:
+            if period.status == "OPEN":
+                period.status = "SEALED"
+                session.commit()
+            raise BadRequestException("Current issue is sealed. Please wait for the next round.")
+
+        gross = _money(req.amount * req.multiple)
+        fee = _money(gross * BET_FEE_RATE)
+        net = gross - fee
+        wallet = session.execute(select(Wallet).where(Wallet.user_id == user_id).with_for_update()).scalars().first()
+        if not wallet:
+            raise BadRequestException("User wallet not found")
+        # The balance shown in the game UI is cash + bonus. Spend cash first,
+        # then eligible bonus funds, so the server validates the same balance
+        # the player sees instead of rejecting a wager backed by bonus funds.
+        cash_balance = Decimal(wallet.cash_balance)
+        bonus_balance = Decimal(wallet.bonus_balance)
+        if cash_balance + bonus_balance < gross:
+            raise BadRequestException("Insufficient balance to place this wager")
+
+        cash_stake = min(cash_balance, gross)
+        bonus_stake = gross - cash_stake
+        wallet.cash_balance = cash_balance - cash_stake
+        wallet.bonus_balance = bonus_balance - bonus_stake
+        wallet.lifetime_bet = Decimal(wallet.lifetime_bet) + gross
+        if Decimal(wallet.wager_requirement) > 0:
+            wallet.wager_requirement = max(Decimal("0.00"), Decimal(wallet.wager_requirement) - gross)
+
+        bet = LotteryBet(
+            user_id=user_id,
+            period_id=period.id,
+            game_type=game_type,
+            issue_number=period.issue_number,
+            bet_type=bet_type,
+            bet_select=bet_select,
+            bet_amount=gross,
+            multiple=req.multiple,
+            fee_amount=fee,
+            net_amount=net,
+            status="PENDING",
+            idempotency_key=idempotency_key,
+            request_hash=request_hash if idempotency_key else None,
+        )
+        session.add(bet)
+
+        user = session.execute(select(User).where(User.id == user_id)).scalars().first()
+        if user and user.agent_id:
+            session.add(AffiliateCommission(
+                user_id=user.agent_id,
+                from_user_id=user.id,
+                tier=1,
+                turnover_amount=gross,
+                commission_rate=Decimal("0.0060"),
+                commission_amount=_money(gross * Decimal("0.006")),
+                status="UNCLAIMED",
+            ))
+        vip = session.execute(select(UserVipProgress).where(UserVipProgress.user_id == user_id).with_for_update()).scalars().first()
+        if vip:
+            vip.current_experience += int(gross * 100)
+
+        try:
+            session.commit()
+            session.refresh(bet)
+        except IntegrityError:
+            session.rollback()
+            if idempotency_key:
+                existing = session.execute(select(LotteryBet).where(
+                    LotteryBet.user_id == user_id,
+                    LotteryBet.idempotency_key == idempotency_key,
+                )).scalars().first()
+                if existing and existing.request_hash == request_hash:
+                    current_wallet = session.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().first()
+                    return cls._bet_response(existing, current_wallet)
+            raise BadRequestException("Wager could not be committed; please refresh the issue and retry") from None
+        return cls._bet_response(bet, wallet)
+
+    @staticmethod
+    def _bet_response(bet: LotteryBet, wallet: Optional[Wallet]) -> LotteryBetResponse:
+        return LotteryBetResponse(
+            betId=bet.id,
+            issueNumber=bet.issue_number,
+            gameType=bet.game_type,
+            betSelect=bet.bet_select,
+            grossAmount=float(bet.bet_amount),
+            feeAmount=float(bet.fee_amount),
+            netAmount=float(bet.net_amount),
+            status=bet.status,
+            balance=float(wallet.total_balance) if wallet else 0.0,
+        )
+
+    @classmethod
+    def get_period_response(cls, session: Session, game_type: str) -> LotteryPeriodResponse:
+        period = cls.get_or_create_current_period(session, game_type)
+        now = datetime.utcnow()
+        history = cls.get_history(session, game_type, limit=1, advance=False)
+        return LotteryPeriodResponse(
+            id=period.id,
+            gameType=period.game_type,
+            issueNumber=period.issue_number,
+            remainingSeconds=max(0, int((period.end_time - now).total_seconds())),
+            totalSeconds=cls.get_duration(game_type),
+            status=period.status,
+            serverTime=int(now.timestamp() * 1000),
+            seedCommitment=period.seed_commitment,
+            lastResult=history[0].model_dump() if history else None,
+        )
+
+    @classmethod
+    def get_history(cls, session: Session, game_type: str, limit: int = 20, advance: bool = True) -> List[LotteryHistoryItem]:
+        game_type = game_type.strip().lower()
+        if advance:
+            cls.get_duration(game_type)
+        periods = session.execute(select(LotteryPeriod).where(
+            LotteryPeriod.game_type == game_type,
+            LotteryPeriod.status == "SETTLED",
+        ).order_by(desc(LotteryPeriod.end_time)).limit(limit)).scalars().all()
+        return [LotteryHistoryItem(
+            issueNumber=p.issue_number,
+            number=p.result_number if p.result_number is not None else 0,
+            color=p.result_color or "",
+            size=p.result_size or "",
+            blockHash=p.block_hash,
+            extraData=p.extra_data,
+            seedCommitment=p.seed_commitment,
+            serverSeed=p.server_seed,
+            time=p.end_time.strftime("%H:%M:%S"),
+        ) for p in periods]
+
+    @classmethod
+    def tick(cls, session: Session) -> List[Dict[str, Any]]:
+        """Advance all local game periods and return events for WebSocket fanout."""
+        events = []
+        for result in cls.settle_expired_periods(session):
+            wallet_updates = result.pop("walletUpdates", [])
+            events.append({"code": "LOTTERY_RESULT", "data": result})
+            events.extend({"code": "UPD_BALANCE", "data": update} for update in wallet_updates)
+
+        for game_type in LIVE_GAME_TYPES:
+            _, _, _, issue_number = cls._period_window(game_type)
+            period = session.execute(select(LotteryPeriod).where(
+                LotteryPeriod.game_type == game_type,
+                LotteryPeriod.issue_number == issue_number,
+            )).scalars().first()
+            if period is None:
+                period = cls._new_period(session, game_type)
+                events.append({"code": "LOTTERY_PERIOD", "data": {
+                    "gameType": game_type,
+                    "issueNumber": period.issue_number,
+                    "remainingSeconds": cls.get_duration(game_type),
+                    "totalSeconds": cls.get_duration(game_type),
+                    "status": period.status,
+                    "serverTime": int(time.time() * 1000),
+                    "seedCommitment": period.seed_commitment,
+                }})
+            remaining = int((period.end_time - datetime.utcnow()).total_seconds())
+            if period.status == "OPEN" and remaining <= 5:
+                period.status = "SEALED"
+                session.commit()
+                events.append({"code": "LOTTERY_PERIOD", "data": {
+                    "gameType": game_type,
+                    "issueNumber": period.issue_number,
+                    "remainingSeconds": max(0, remaining),
+                    "totalSeconds": cls.get_duration(game_type),
+                    "status": "SEALED",
+                    "serverTime": int(time.time() * 1000),
+                    "seedCommitment": period.seed_commitment,
+                }})
+        return events
+
+    @classmethod
+    def get_trend(cls, session: Session, game_type: str) -> Dict[str, Any]:
+        history = cls.get_history(session, game_type, limit=50)
+        numbers = {str(i): 0 for i in range(10)}
+        sizes = {"big": 0, "small": 0}
+        colors = {"green": 0, "red": 0, "violet": 0}
+        for item in history:
+            if str(item.number) in numbers:
+                numbers[str(item.number)] += 1
+            if item.size in sizes:
+                sizes[item.size] += 1
+            for color in colors:
+                if color in item.color:
+                    colors[color] += 1
+        return {"gameType": game_type, "totalRounds": len(history), "numbers": numbers, "colors": colors, "sizes": sizes, "history": [item.model_dump() for item in history]}
+
+    @classmethod
+    def get_changlong(cls, session: Session) -> List[ChangLongItem]:
+        streaks = []
+        for game_type in ("wingo_30s", "wingo_1min", "wingo_3min", "trx_1min"):
+            if game_type == "trx_1min":
+                continue
+            history = cls.get_history(session, game_type, limit=15)
+            if len(history) < 2:
+                continue
+            current = cls.get_or_create_current_period(session, game_type)
+            for attr, label in (("color", None), ("size", None)):
+                first = history[0].color if attr == "color" else history[0].size
+                if attr == "color" and first not in ("red", "green", "red_violet", "green_violet"):
+                    continue
+                normalized = "red" if first.startswith("red") else "green" if first.startswith("green") else first
+                count = 0
+                for row in history:
+                    value = row.color if attr == "color" else row.size
+                    value = "red" if value.startswith("red") else "green" if value.startswith("green") else value
+                    if value != normalized:
+                        break
+                    count += 1
+                if count >= 2:
+                    streaks.append(ChangLongItem(gameType=game_type, gameName=game_type.replace("_", " ").upper(), streakType=normalized.upper(), streakCount=count, nextIssue=current.issue_number))
+        return streaks
+
+    @classmethod
+    def get_my_bets(cls, session: Session, user_id: int, game_type: Optional[str] = None, limit: int = 20) -> List[LotteryMyBetItem]:
+        query = select(LotteryBet).where(LotteryBet.user_id == user_id)
+        if game_type:
+            query = query.where(LotteryBet.game_type == game_type.strip().lower())
+        bets = session.execute(query.order_by(desc(LotteryBet.placed_at)).limit(limit)).scalars().all()
+        return [LotteryMyBetItem(
+            betId=b.id,
+            issueNumber=b.issue_number,
+            gameType=b.game_type,
+            betType=b.bet_type,
+            betSelect=b.bet_select,
+            betAmount=float(b.bet_amount),
+            feeAmount=float(b.fee_amount),
+            netAmount=float(b.net_amount),
+            winAmount=float(b.win_amount),
+            status=b.status,
+            placedAt=b.placed_at.strftime("%Y-%m-%d %H:%M:%S"),
+            settledAt=b.settled_at.strftime("%Y-%m-%d %H:%M:%S") if b.settled_at else None,
+        ) for b in bets]

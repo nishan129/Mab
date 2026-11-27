@@ -1,0 +1,26 @@
+from app.services.lottery_service import GAME_DURATIONS
+
+
+def test_game_catalog_includes_backend_supported_rounds(client):
+    response = client.post("/api/get/game/list", json={})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == 200
+    games = payload["data"]["games"]
+    indexed = {game["gameId"]: game for game in games}
+
+    # These IDs come from the live backend's round configuration, not a UI fallback list.
+    assert set(GAME_DURATIONS).issubset(indexed)
+    assert all(indexed[game_id]["category"] == "LOTTERY" for game_id in GAME_DURATIONS)
+    assert all(indexed[game_id]["provider"] == "INTERNAL" for game_id in GAME_DURATIONS)
+
+
+def test_game_catalog_filters_use_real_categories_and_hot_flag(client):
+    lottery_response = client.post("/api/get/game/list", json={"category": "LOTTERY"})
+    hot_response = client.post("/api/get/game/list", json={"category": "HOT"})
+
+    assert lottery_response.json()["status"] == 200
+    assert all(game["category"] == "LOTTERY" for game in lottery_response.json()["data"]["games"])
+    assert hot_response.json()["status"] == 200
+    assert all(game["isHot"] is True for game in hot_response.json()["data"]["games"])

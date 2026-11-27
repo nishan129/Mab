@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <defs>
+    <linearGradient id="g-sa" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#065F46"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+  </defs>
+  <circle cx="50" cy="50" r="46" fill="url(#g-sa)" stroke="#FBBF24" stroke-width="2.5"/>
+  <circle cx="50" cy="48" r="20" fill="#FBBF24" opacity="0.2"/>
+  <path d="M42,54 C42,42 50,34 50,34 C50,34 58,42 58,54 C58,62 42,62 42,54 Z" fill="#FBBF24" stroke="#FFFFFF" stroke-width="1.5"/>
+  <circle cx="50" cy="46" r="5" fill="#EF4444"/>
+  <text x="50" y="78" fill="#FDE68A" font-size="9" font-weight="900" font-family="system-ui, sans-serif" text-anchor="middle" letter-spacing="1">RSA</text>
+</svg>

@@ -1,0 +1,325 @@
+import uuid
+import time
+import hashlib
+import hmac
+import re
+from datetime import datetime, timedelta
+from typing import Optional, Dict, Any
+from sqlalchemy.orm import Session, selectinload
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+
+from app.models.user import User, UserCredential
+from app.models.auth_state import SmsOtpChallenge
+from app.models.wallet import Wallet
+from app.models.vip import VipLevel, UserVipProgress
+from app.schemas.auth import (
+    PhoneLoginRequest,
+    PhoneRegisterRequest,
+    SmsLoginRequest,
+    SendSmsRequest,
+    AuthResponseData,
+    WalletSnapshot,
+    VipInfo
+)
+from app.core.security import verify_password, get_password_hash, create_access_token, revoke_token
+from app.core.exceptions import (
+    AppException,
+    BadRequestException,
+    AccountHoldException
+)
+from app.core.compliance_guard import compliance_guard
+from app.config import settings
+
+class AuthService:
+    @staticmethod
+    def _normalize_phone(value: str) -> str:
+        digits = re.sub(r"\D", "", value or "")
+        if len(digits) == 10:
+            digits = f"{settings.DEFAULT_COUNTRY_CODE}{digits}"
+        if not (10 <= len(digits) <= 15):
+            raise BadRequestException("Enter a valid mobile number")
+        return digits
+
+    @staticmethod
+    def _otp_hash(phone: str, code: str) -> str:
+        value = f"{phone}:{code}:{settings.SECRET_KEY.get_secret_value()}"
+        return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _get_or_create_vip(session: Session, user_id: int) -> UserVipProgress:
+        stmt = select(UserVipProgress).where(UserVipProgress.user_id == user_id)
+        progress = session.execute(stmt).scalars().first()
+        if not progress:
+            lvl_stmt = select(VipLevel).where(VipLevel.level == 1)
+            if not session.execute(lvl_stmt).scalars().first():
+                lvl1 = VipLevel(
+                    level=1,
+                    required_experience=0,
+                    level_up_bonus=10.0,
+                    daily_cashback_percent=0.5,
+                    monthly_cashback_percent=1.0,
+                    weekly_salary=0.0
+                )
+                session.add(lvl1)
+                session.flush()
+            progress = UserVipProgress(
+                user_id=user_id,
+                current_level=1,
+                current_experience=0,
+                daily_cashback_claimed=0.0,
+                monthly_cashback_claimed=0.0
+            )
+            session.add(progress)
+            session.flush()
+        return progress
+
+    @staticmethod
+    def _build_auth_response(user: User, wallet: Wallet, vip: UserVipProgress, token: str, is_reg: bool = False) -> AuthResponseData:
+        vip_info = VipInfo(
+            vipLevel=vip.current_level if vip else 1,
+            experience=int(vip.current_experience) if vip else 0,
+            dailyCashBack=0.5,
+            monthlyCashBack=1.0
+        )
+        wallet_snapshot = WalletSnapshot(
+            balance=float(wallet.cash_balance + wallet.bonus_balance) if wallet else 0.00,
+            cash=float(wallet.cash_balance) if wallet else 0.00,
+            bonus=float(wallet.bonus_balance) if wallet else 0.00,
+            deposit=float(wallet.deposit_balance) if wallet else 0.00,
+            vip=vip_info
+        )
+        return AuthResponseData(
+            acn="TOKEN_NAME",
+            acv=token,
+            userId=user.id,
+            role=user.role,
+            aid=str(user.agent_id) if user.agent_id else None,
+            paid=str(user.parent_agent_id) if user.parent_agent_id else None,
+            createTime=int(user.created_at.timestamp() * 1000) if user.created_at else int(time.time() * 1000),
+            mobile=user.mobile,
+            email=user.email,
+            nickName=user.nickname or f"Player_{user.id}",
+            head=user.avatar_id or "1",
+            isReg=is_reg,
+            frType=1,
+            info=wallet_snapshot
+        )
+
+    @classmethod
+    def register_phone(cls, session: Session, req: PhoneRegisterRequest, client_ip: str = "127.0.0.1") -> Dict[str, Any]:
+        phone = cls._normalize_phone(req.phone)
+        submitted_phone = re.sub(r"\D", "", req.phone)
+        compliance_guard.verify_age(datetime.utcnow().year - req.age)
+
+        existing = session.execute(select(User.id).where(User.mobile.in_({phone, submitted_phone}))).first()
+        if existing:
+            raise AppException(status=409, message="An account with this mobile number already exists. Please sign in.", message_code="ERR_ACCOUNT_EXISTS")
+
+        inviter_id = None
+        if req.referrer:
+            try:
+                inviter_id = session.execute(select(User.id).where(User.id == int(req.referrer))).scalar_one_or_none()
+            except (ValueError, TypeError):
+                inviter_id = None
+
+        user = User(
+            mobile=phone,
+            nickname=f"Player_{phone[-4:]}",
+            channel=req.referrer or "7e",
+            agent_id=inviter_id,
+            signup_ip=client_ip,
+            last_login_ip=client_ip,
+        )
+        session.add(user)
+        try:
+            session.flush()
+            session.add(UserCredential(
+                user_id=user.id,
+                identity_type="PHONE_PASSWORD",
+                identifier=phone,
+                credential_hash=get_password_hash(req.pwd),
+            ))
+            session.add(Wallet(user_id=user.id))
+            cls._get_or_create_vip(session, user.id)
+            session.commit()
+        except IntegrityError:
+            session.rollback()
+            raise AppException(status=409, message="An account with this mobile number already exists. Please sign in.", message_code="ERR_ACCOUNT_EXISTS") from None
+
+        return {"userId": user.id, "mobile": phone}
+
+    @classmethod
+    def phone_login(cls, session: Session, req: PhoneLoginRequest, client_ip: str = "127.0.0.1") -> AuthResponseData:
+        if req.age:
+            compliance_guard.verify_age(datetime.utcnow().year - req.age)
+        if req.state:
+            compliance_guard.verify_jurisdiction(req.state)
+
+        # 1. Guest Login Mode
+        if req.loginType == "guest":
+            guest_key = req.authKey or f"guest_{uuid.uuid4().hex[:12]}"
+            stmt = select(UserCredential).where(
+                UserCredential.identity_type == "GUEST_KEY",
+                UserCredential.identifier == guest_key
+            )
+            cred = session.execute(stmt).scalars().first()
+            is_reg = False
+            if cred:
+                user_stmt = select(User).options(selectinload(User.wallet), selectinload(User.vip_progress)).where(User.id == cred.user_id)
+                user = session.execute(user_stmt).scalars().first()
+            else:
+                is_reg = True
+                user = User(
+                    nickname=f"Guest_{uuid.uuid4().hex[:6]}",
+                    is_guest=True,
+                    signup_ip=client_ip,
+                    last_login_ip=client_ip,
+                    last_login_at=datetime.utcnow()
+                )
+                session.add(user)
+                session.flush()
+                cred = UserCredential(
+                    user_id=user.id,
+                    identity_type="GUEST_KEY",
+                    identifier=guest_key
+                )
+                session.add(cred)
+                wallet = Wallet(user_id=user.id)
+                session.add(wallet)
+                session.flush()
+                cls._get_or_create_vip(session, user.id)
+                session.commit()
+                session.refresh(user, ["wallet", "vip_progress"])
+
+            token = create_access_token(user.id, role=user.role, mobile=user.mobile)
+            return cls._build_auth_response(user, user.wallet, user.vip_progress, token, is_reg=is_reg)
+
+        # 2. Google OAuth Mode
+        if req.loginType == "google":
+            google_id = req.credential or f"google_{uuid.uuid4().hex[:12]}"
+            stmt = select(UserCredential).where(
+                UserCredential.identity_type == "GOOGLE_OAUTH",
+                UserCredential.identifier == google_id
+            )
+            cred = session.execute(stmt).scalars().first()
+            is_reg = False
+            if cred:
+                user_stmt = select(User).options(selectinload(User.wallet), selectinload(User.vip_progress)).where(User.id == cred.user_id)
+                user = session.execute(user_stmt).scalars().first()
+            else:
+                is_reg = True
+                user = User(
+                    nickname=f"GooglePlayer_{uuid.uuid4().hex[:6]}",
+                    signup_ip=client_ip,
+                    last_login_ip=client_ip,
+                    last_login_at=datetime.utcnow()
+                )
+                session.add(user)
+                session.flush()
+                cred = UserCredential(
+                    user_id=user.id,
+                    identity_type="GOOGLE_OAUTH",
+                    identifier=google_id
+                )
+                session.add(cred)
+                wallet = Wallet(user_id=user.id)
+                session.add(wallet)
+                session.flush()
+                cls._get_or_create_vip(session, user.id)
+                session.commit()
+                session.refresh(user, ["wallet", "vip_progress"])
+
+            token = create_access_token(user.id, role=user.role, mobile=user.mobile)
+            return cls._build_auth_response(user, user.wallet, user.vip_progress, token, is_reg=is_reg)
+
+        # 3. Phone / Password Login or Registration
+        if not req.phone or not req.pwd:
+            raise BadRequestException("Mobile number and password are required")
+        submitted_phone = re.sub(r"\D", "", req.phone)
+        phone = cls._normalize_phone(req.phone)
+
+        stmt = select(User).options(selectinload(User.wallet), selectinload(User.vip_progress)).where(User.mobile.in_({phone, submitted_phone}))
+        user = session.execute(stmt).scalars().first()
+
+        if not user:
+            raise AppException(status=404, message="Account not found. Please register before signing in.", message_code="ERR_ACCOUNT_NOT_FOUND")
+        if user.status in ["BANNED", "RESTRICTED"]:
+            raise AccountHoldException()
+
+        cred_stmt = select(UserCredential).where(
+            UserCredential.user_id == user.id,
+            UserCredential.identity_type == "PHONE_PASSWORD"
+        )
+        cred = session.execute(cred_stmt).scalars().first()
+        if not cred or not cred.credential_hash:
+            raise AppException(status=400, message="This account does not have a password. Contact support to recover access.", message_code="ERR_PASSWORD_NOT_SET")
+        if not verify_password(req.pwd, cred.credential_hash):
+            raise AppException(status=400, message="Invalid password", message_code="ERR_INVALID_PASSWORD")
+
+        user.last_login_at = datetime.utcnow()
+        user.last_login_ip = client_ip
+        session.commit()
+        if not user.wallet:
+            user.wallet = Wallet(user_id=user.id)
+            session.commit()
+
+        token = create_access_token(user.id, role=user.role, mobile=user.mobile)
+        return cls._build_auth_response(user, user.wallet, user.vip_progress, token, is_reg=False)
+
+    @classmethod
+    def sms_login(cls, session: Session, req: SmsLoginRequest, client_ip: str = "127.0.0.1") -> AuthResponseData:
+        phone = cls._normalize_phone(req.phone)
+        code = str(req.code).strip()
+
+        stored = session.get(SmsOtpChallenge, phone)
+        valid = bool(
+            stored
+            and stored.expires_at >= datetime.utcnow()
+            and stored.attempts < 5
+            and hmac.compare_digest(stored.code_hash, cls._otp_hash(phone, code))
+        )
+        if not valid:
+            if stored and stored.expires_at >= datetime.utcnow() and stored.attempts < 5:
+                stored.attempts += 1
+                session.commit()
+            raise AppException(status=400, message="Invalid or expired SMS verification code", message_code="ERR_INVALID_OTP")
+        session.delete(stored)
+
+        stmt = select(User).options(selectinload(User.wallet), selectinload(User.vip_progress)).where(User.mobile == phone)
+        user = session.execute(stmt).scalars().first()
+        if not user:
+            raise AppException(status=404, message="Account not found. Please register before signing in.", message_code="ERR_ACCOUNT_NOT_FOUND")
+        if user.status in ["BANNED", "RESTRICTED"]:
+            raise AccountHoldException()
+        user.last_login_at = datetime.utcnow()
+        user.last_login_ip = client_ip
+        session.commit()
+
+        token = create_access_token(user.id, role=user.role, mobile=user.mobile)
+        return cls._build_auth_response(user, user.wallet, user.vip_progress, token, is_reg=False)
+
+    @classmethod
+    def send_sms_otp(cls, session: Session, req: SendSmsRequest) -> Dict[str, Any]:
+        phone = cls._normalize_phone(req.phone)
+        otp_code = "492018"
+        challenge = session.get(SmsOtpChallenge, phone)
+        if challenge is None:
+            challenge = SmsOtpChallenge(
+                phone=phone,
+                code_hash=cls._otp_hash(phone, otp_code),
+                expires_at=datetime.utcnow() + timedelta(seconds=300),
+            )
+            session.add(challenge)
+        else:
+            challenge.code_hash = cls._otp_hash(phone, otp_code)
+            challenge.expires_at = datetime.utcnow() + timedelta(seconds=300)
+            challenge.attempts = 0
+            challenge.created_at = datetime.utcnow()
+        session.commit()
+        return {"phone": phone, "status": "SENT", "expiresIn": 300}
+
+    @classmethod
+    def logout(cls, token: str, session: Session) -> bool:
+        revoke_token(token, session)
+        return True

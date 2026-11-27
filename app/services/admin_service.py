@@ -1,0 +1,573 @@
+from datetime import datetime
+from typing import List, Dict, Any, Optional
+from sqlalchemy.orm import Session, selectinload
+from sqlalchemy import select, func, or_, update, case
+from sqlalchemy.exc import IntegrityError
+from decimal import Decimal
+
+from app.models.user import User
+from app.models.wallet import Wallet, WalletTransaction
+from app.models.payment import PaymentOrder, WithdrawalOrder, WithdrawalLedger, PayoutMethod
+from app.models.betting import Bet
+from app.models.compliance import AuditLog
+from app.models.inventory import MailMessage
+from app.schemas.admin import AdminUserUpdate, SystemStatsResponse
+from app.services.wallet_service import WalletService
+from app.core.exceptions import BadRequestException
+
+
+class AdminService:
+    @classmethod
+    def log_action(
+        cls,
+        session: Session,
+        admin_id: Optional[int],
+        action: str,
+        target_type: str,
+        target_id: str,
+        details: Optional[str] = None,
+        ip_address: Optional[str] = None
+    ):
+        log = AuditLog(
+            admin_id=admin_id,
+            action=action,
+            target_type=target_type,
+            target_id=target_id,
+            details=details,
+            ip_address=ip_address
+        )
+        session.add(log)
+        session.flush()
+
+    @classmethod
+    def list_users(cls, session: Session, page: int = 1, page_size: int = 20, search: Optional[str] = None, status: Optional[str] = None) -> Dict[str, Any]:
+        offset = (page - 1) * page_size
+        filters = []
+        if search:
+            term = search.strip()
+            if term:
+                clauses = [User.mobile.ilike(f"%{term}%"), User.nickname.ilike(f"%{term}%")]
+                if term.isdigit():
+                    clauses.append(User.id == int(term))
+                filters.append(or_(*clauses))
+        if status and status.upper() in {"ACTIVE", "RESTRICTED", "BANNED"}:
+            filters.append(User.status == status.upper())
+        stmt = (
+            select(User)
+            .options(selectinload(User.wallet), selectinload(User.vip_progress))
+            .where(*filters)
+            .order_by(User.id.desc())
+            .offset(offset)
+            .limit(page_size)
+        )
+        users = session.execute(stmt).scalars().all()
+        total_stmt = select(func.count(User.id)).where(*filters)
+        total_count = session.execute(total_stmt).scalar() or 0
+
+        user_list = [
+            {
+                "id": u.id,
+                "userId": u.id,
+                "mobile": u.mobile,
+                "email": u.email,
+                "nickname": u.nickname,
+                "nickName": u.nickname,
+                "status": u.status,
+                "role": u.role,
+                "channel": u.channel,
+                "balance": float(u.wallet.cash_balance + u.wallet.bonus_balance) if u.wallet else 0.0,
+                "cash": float(u.wallet.cash_balance) if u.wallet else 0.0,
+                "bonus": float(u.wallet.bonus_balance) if u.wallet else 0.0,
+                "wallet": {
+                    "cashBalance": float(u.wallet.cash_balance),
+                    "bonusBalance": float(u.wallet.bonus_balance),
+                    "totalDeposited": float(u.wallet.total_deposited),
+                    "totalWithdrawn": float(u.wallet.total_withdrawn),
+                    "wageringRequirement": float(u.wallet.wager_requirement),
+                } if u.wallet else {"cashBalance": 0, "bonusBalance": 0, "totalDeposited": 0, "totalWithdrawn": 0, "wageringRequirement": 0},
+                "vipLevel": u.vip_progress.current_level if u.vip_progress else 1,
+                "createdAt": u.created_at.strftime("%Y-%m-%d %H:%M:%S") if u.created_at else None
+            }
+            for u in users
+        ]
+        return {"users": user_list, "totalCount": total_count, "page": page, "pageSize": page_size}
+
+    @classmethod
+    def get_user_detail(cls, session: Session, user_id: int) -> Dict[str, Any]:
+        user = session.execute(select(User).options(selectinload(User.wallet), selectinload(User.vip_progress)).where(User.id == user_id)).scalars().first()
+        if not user:
+            raise BadRequestException("User not found")
+        wallet = user.wallet
+        transactions = cls.list_transactions(session, user_id=user_id, page=1, page_size=25)["transactions"]
+        return {
+            "userId": user.id, "mobile": user.mobile, "email": user.email, "nickname": user.nickname,
+            "role": user.role, "status": user.status, "channel": user.channel,
+            "createdAt": user.created_at.isoformat() if user.created_at else None,
+            "wallet": {"cashBalance": float(wallet.cash_balance), "bonusBalance": float(wallet.bonus_balance),
+                       "depositBalance": float(wallet.deposit_balance), "withdrawableBalance": float(wallet.withdrawable_balance),
+                       "frozenWithdrawal": float(wallet.frozen_withdrawal), "totalDeposited": float(wallet.total_deposited),
+                       "totalWithdrawn": float(wallet.total_withdrawn), "wagerRequirement": float(wallet.wager_requirement)} if wallet else None,
+            "transactions": transactions,
+        }
+
+    @classmethod
+    def update_user(cls, session: Session, admin_id: int, req: AdminUserUpdate) -> Dict[str, Any]:
+        # Serialize role mutations behind a stable active-admin row. This prevents two
+        # concurrent demotions from both passing the last-admin check.
+        if req.role:
+            session.execute(
+                select(User.id).where(User.role == "ADMIN", User.status == "ACTIVE")
+                .order_by(User.id.asc()).limit(1).with_for_update()
+            ).first()
+        stmt = select(User).where(User.id == req.userId).with_for_update()
+        user = session.execute(stmt).scalars().first()
+        if not user:
+            raise BadRequestException("User not found")
+        if req.role and user.id == admin_id and req.role != user.role:
+            raise BadRequestException("You cannot change your own administrator role")
+        if req.role == "PLAYER" and user.role == "ADMIN":
+            active_admin_ids = session.execute(
+                select(User.id).where(User.role == "ADMIN", User.status == "ACTIVE").order_by(User.id.asc()).with_for_update()
+            ).scalars().all()
+            admin_count = len(active_admin_ids)
+            if admin_count <= 1:
+                raise BadRequestException("The last active administrator cannot be demoted")
+        if user.id == admin_id and req.status and req.status.upper() != user.status:
+            raise BadRequestException("You cannot change your own administrator account status")
+
+        old_status = user.status
+        old_role = user.role
+        if req.status:
+            user.status = req.status.upper()
+        if req.role:
+            user.role = req.role
+
+        cls.log_action(
+            session=session,
+            admin_id=admin_id,
+            action="UPDATE_USER_ROLE" if old_role != user.role else "UPDATE_USER_STATUS",
+            target_type="USER",
+            target_id=str(user.id),
+            details=f"Role changed from {old_role} to {user.role}; status changed from {old_status} to {user.status}. Notes: {req.notes or 'None'}"
+        )
+        session.commit()
+        return {"userId": user.id, "status": user.status, "role": user.role}
+
+    @classmethod
+    def list_pending_deposits(cls, session: Session) -> List[Dict[str, Any]]:
+        stmt = (
+            select(PaymentOrder)
+            .options(selectinload(PaymentOrder.user))
+            .where(PaymentOrder.status == "PENDING", PaymentOrder.utr_number.is_not(None))
+            .order_by(PaymentOrder.created_at.desc())
+        )
+        orders = session.execute(stmt).scalars().all()
+        return [
+            {
+                "orderId": o.order_id,
+                "userId": o.user_id,
+                "userPhone": o.user.mobile if o.user else None,
+                "amount": float(o.amount),
+                "payChannel": o.pay_channel,
+                "utrNumber": o.utr_number,
+                "status": o.status,
+                "createdAt": (o.utr_submitted_at or o.created_at).strftime("%Y-%m-%d %H:%M:%S") if (o.utr_submitted_at or o.created_at) else ""
+            }
+            for o in orders
+        ]
+
+    @classmethod
+    def list_deposits(cls, session: Session, status: Optional[str] = None, page: int = 1, page_size: int = 50) -> Dict[str, Any]:
+        stmt = select(PaymentOrder).options(selectinload(PaymentOrder.user)).order_by(PaymentOrder.created_at.desc())
+        count_stmt = select(func.count(PaymentOrder.order_id))
+        if status and status.upper() != "ALL":
+            stmt = stmt.where(PaymentOrder.status == status.upper())
+            count_stmt = count_stmt.where(PaymentOrder.status == status.upper())
+        total = session.execute(count_stmt).scalar() or 0
+        orders = session.execute(stmt.offset((page - 1) * page_size).limit(page_size)).scalars().all()
+        rows = [{"orderId": o.order_id, "userId": o.user_id, "username": o.user.nickname if o.user else None,
+                 "userPhone": o.user.mobile if o.user else None, "amount": float(o.amount), "currency": o.currency, "payChannel": o.pay_channel,
+                 "utrNumber": o.utr_number, "status": o.status, "createdAt": o.created_at.isoformat() if o.created_at else None,
+                 "utrSubmittedAt": o.utr_submitted_at.isoformat() if o.utr_submitted_at else None,
+                 "gatewayReference": o.gateway_reference, "qrCode": o.qr_code,
+                 "expireTime": o.expire_time.isoformat() if o.expire_time else None,
+                 "confirmedAt": o.confirmed_at.isoformat() if o.confirmed_at else None,
+                 "reviewRemark": o.review_remark} for o in orders]
+        return {"deposits": rows, "totalCount": total, "page": page, "pageSize": page_size}
+
+    @classmethod
+    def list_transactions(cls, session: Session, user_id: Optional[int] = None, page: int = 1, page_size: int = 50) -> Dict[str, Any]:
+        offset = (page - 1) * page_size
+        result: List[Dict[str, Any]] = []
+        ledger_stmt = select(WalletTransaction).options(selectinload(WalletTransaction.user)).order_by(WalletTransaction.created_at.desc())
+        if user_id:
+            ledger_stmt = ledger_stmt.where(WalletTransaction.user_id == user_id)
+        for row in session.execute(ledger_stmt.limit(500)).scalars():
+            result.append({"id": f"adjustment-{row.id}", "userId": row.user_id, "username": row.user.nickname if row.user else None,
+                           "type": row.transaction_type, "amount": float(row.amount), "status": "COMPLETED", "reference": row.reason,
+                           "createdAt": row.created_at.isoformat(), "balanceAfter": float(row.balance_after)})
+        withdrawal_ledger_stmt = select(WithdrawalLedger).options(selectinload(WithdrawalLedger.user)).where(WithdrawalLedger.transaction_type == "WITHDRAWAL_REFUND").order_by(WithdrawalLedger.created_at.desc())
+        if user_id:
+            withdrawal_ledger_stmt = withdrawal_ledger_stmt.where(WithdrawalLedger.user_id == user_id)
+        for row in session.execute(withdrawal_ledger_stmt.limit(500)).scalars():
+            result.append({"id": f"withdrawal-ledger-{row.id}", "userId": row.user_id, "username": row.user.nickname if row.user else None,
+                           "type": row.transaction_type, "amount": float(row.amount), "status": "COMPLETED", "reference": row.description,
+                           "createdAt": row.created_at.isoformat(), "balanceAfter": float(row.balance_after)})
+        deposits_stmt = select(PaymentOrder).options(selectinload(PaymentOrder.user)).where(PaymentOrder.status.in_(["APPROVED", "SUCCESS"]))
+        if user_id:
+            deposits_stmt = deposits_stmt.where(PaymentOrder.user_id == user_id)
+        for row in session.execute(deposits_stmt.order_by(PaymentOrder.created_at.desc()).limit(500)).scalars():
+            result.append({"id": f"deposit-{row.order_id}", "userId": row.user_id, "username": row.user.nickname if row.user else None,
+                           "type": "DEPOSIT", "amount": float(row.amount), "status": row.status, "reference": row.utr_number or row.order_id,
+                           "createdAt": (row.confirmed_at or row.utr_submitted_at or row.created_at).isoformat()})
+        withdrawals_stmt = select(WithdrawalOrder).options(selectinload(WithdrawalOrder.user)).where(WithdrawalOrder.status.in_(["SUCCESS", "PAID", "APPROVED", "REJECTED", "IN_REVIEW", "PROCESSING"]))
+        if user_id:
+            withdrawals_stmt = withdrawals_stmt.where(WithdrawalOrder.user_id == user_id)
+        for row in session.execute(withdrawals_stmt.order_by(WithdrawalOrder.created_at.desc()).limit(500)).scalars():
+            result.append({"id": f"withdrawal-{row.order_id}", "userId": row.user_id, "username": row.user.nickname if row.user else None,
+                           "type": "WITHDRAWAL", "amount": -float(row.amount), "status": row.status,
+                           "reference": row.order_id, "createdAt": (row.settled_at or row.created_at).isoformat()})
+        bets_stmt = select(Bet).options(selectinload(Bet.user)).where(Bet.status.in_(["SETTLED", "CANCELLED"]))
+        if user_id:
+            bets_stmt = bets_stmt.where(Bet.user_id == user_id)
+        for row in session.execute(bets_stmt.order_by(Bet.placed_at.desc()).limit(500)).scalars():
+            result.append({"id": f"bet-{row.id}", "userId": row.user_id, "username": row.user.nickname if row.user else None,
+                           "type": "GAME_BET", "amount": float(row.win_amount) - float(row.bet_amount) + float(row.refund_amount),
+                           "status": row.status, "reference": row.game_name, "createdAt": (row.settled_at or row.placed_at).isoformat()})
+        result.sort(key=lambda item: item.get("createdAt") or "", reverse=True)
+        total = len(result)
+        return {"transactions": result[offset:offset + page_size], "totalCount": total, "page": page, "pageSize": page_size}
+
+    @classmethod
+    def _record_wallet_transaction(cls, session: Session, user_id: int, admin_id: int, amount: Decimal, transaction_type: str, reason: str) -> WalletTransaction:
+        wallet = session.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().first()
+        row = WalletTransaction(user_id=user_id, admin_id=admin_id, amount=amount, balance_after=Decimal(wallet.cash_balance), transaction_type=transaction_type, reason=reason)
+        session.add(row)
+        session.flush()
+        return row
+
+    @classmethod
+    def adjust_wallet(cls, session: Session, admin_id: int, user_id: int, amount: Decimal, reason: str, request_key: str) -> Dict[str, Any]:
+        prior = session.execute(select(WalletTransaction).where(WalletTransaction.request_key == request_key)).scalars().first()
+        if prior:
+            if prior.user_id != user_id or Decimal(prior.amount) != amount or prior.reason != reason.strip() or prior.admin_id != admin_id:
+                raise BadRequestException("Adjustment request key was already used for a different request")
+            return {"userId": user_id, "cashBalance": float(prior.balance_after), "adjustment": float(prior.amount), "duplicate": True}
+        user = session.execute(select(User).where(User.id == user_id)).scalars().first()
+        wallet = session.execute(select(Wallet).where(Wallet.user_id == user_id).with_for_update()).scalars().first()
+        if not user or not wallet:
+            raise BadRequestException("User wallet not found")
+        new_balance = Decimal(wallet.cash_balance) + amount
+        if new_balance < 0:
+            raise BadRequestException("Adjustment would make the cash wallet negative")
+        wallet.cash_balance = new_balance
+        ledger = cls._record_wallet_transaction(session, user_id, admin_id, amount, "ADMIN_CREDIT" if amount > 0 else "ADMIN_DEBIT", reason.strip())
+        ledger.request_key = request_key
+        cls.log_action(session, admin_id, "WALLET_ADJUSTMENT", "USER", str(user_id), f"Cash balance adjusted by {amount:+.2f}; reason: {reason.strip()}")
+        try:
+            session.commit()
+        except IntegrityError:
+            session.rollback()
+            prior = session.execute(select(WalletTransaction).where(WalletTransaction.request_key == request_key)).scalars().first()
+            if prior and prior.user_id == user_id and Decimal(prior.amount) == amount and prior.reason == reason.strip() and prior.admin_id == admin_id:
+                return {"userId": user_id, "cashBalance": float(prior.balance_after), "adjustment": float(prior.amount), "duplicate": True}
+            raise BadRequestException("Adjustment request was already processed")
+        return {"userId": user_id, "cashBalance": float(new_balance), "adjustment": float(amount)}
+
+    @classmethod
+    def verify_deposit_utr(
+        cls,
+        session: Session,
+        admin_id: int,
+        order_id: str,
+        approved: bool,
+        rejection_reason: Optional[str] = None,
+        verified_utr: Optional[str] = None,
+        verified_amount: Optional[Decimal] = None,
+    ) -> Dict[str, Any]:
+        stmt = select(PaymentOrder).where(PaymentOrder.order_id == order_id).with_for_update()
+        order = session.execute(stmt).scalars().first()
+        if not order:
+            raise BadRequestException("Payment order not found")
+        if order.status != "PENDING":
+            raise BadRequestException("Only pending deposits can be reviewed")
+
+        if approved:
+            if not order.utr_number:
+                raise BadRequestException("A submitted UTR is required before approval")
+            if not verified_utr or verified_utr.strip().upper() != order.utr_number.strip().upper():
+                raise BadRequestException("Confirm the submitted UTR against the payment proof before approval")
+            if verified_amount is None or verified_amount != Decimal(order.amount):
+                raise BadRequestException("Verified payment amount must exactly match the deposit order amount")
+            settled = WalletService.settle_deposit(session, order_id)
+            if not settled:
+                raise BadRequestException("Failed to settle deposit order")
+            cls.log_action(
+                session=session,
+                admin_id=admin_id,
+                action="APPROVE_DEPOSIT_UTR",
+                target_type="PAYMENT_ORDER",
+                target_id=order_id,
+                details=f"Approved deposit of ₹{order.amount} for UTR/transaction ID {order.utr_number}; verified amount ₹{verified_amount}"
+            )
+            session.add(MailMessage(user_id=order.user_id, title="Deposit approved", content=f"Your deposit of ₹{order.amount} has been approved and added to your wallet."))
+            cls._record_wallet_transaction(session, order.user_id, admin_id, Decimal(order.amount), "DEPOSIT_APPROVAL", f"Approved deposit {order_id}; UTR {order.utr_number}")
+            credited_wallet = session.execute(select(Wallet).where(Wallet.user_id == order.user_id)).scalars().first()
+            if not credited_wallet:
+                raise BadRequestException("Wallet missing after deposit settlement")
+            balance_update = {
+                "cash": float(credited_wallet.cash_balance), "deposit": float(credited_wallet.deposit_balance),
+                "bonus": float(credited_wallet.bonus_balance), "wagerReq": float(credited_wallet.wager_requirement),
+                "balance": float(credited_wallet.cash_balance + credited_wallet.bonus_balance),
+            }
+            session.commit()
+            return {"orderId": order_id, "userId": order.user_id, "status": "APPROVED", "amount": float(order.amount),
+                    "utrNumber": order.utr_number, "transactionId": order.utr_number, "approvedAt": order.confirmed_at.isoformat(),
+                    "wallet": balance_update, "message": "Deposit approved and credited to wallet"}
+        else:
+            if not rejection_reason or len(rejection_reason.strip()) < 5:
+                raise BadRequestException("A rejection remark of at least five characters is required")
+            order.status = "REJECTED"
+            order.review_remark = rejection_reason.strip()
+            cls.log_action(
+                session=session,
+                admin_id=admin_id,
+                action="REJECT_DEPOSIT_UTR",
+                target_type="PAYMENT_ORDER",
+                target_id=order_id,
+                details=f"Rejected deposit: {rejection_reason.strip()}"
+            )
+            session.add(MailMessage(user_id=order.user_id, title="Deposit not approved", content=f"Your deposit of ₹{order.amount} was not approved. Remark: {rejection_reason.strip()}"))
+            session.commit()
+            return {"orderId": order_id, "userId": order.user_id, "status": "REJECTED", "message": "Deposit rejected", "remark": rejection_reason.strip()}
+
+    @classmethod
+    def list_pending_withdrawals(cls, session: Session) -> List[Dict[str, Any]]:
+        stmt = (
+            select(WithdrawalOrder)
+            .options(selectinload(WithdrawalOrder.payout_method), selectinload(WithdrawalOrder.user))
+            .where(WithdrawalOrder.status.in_(["IN_REVIEW", "APPROVED", "PROCESSING", "SUCCESS", "PAID", "REJECTED"]))
+            .order_by(WithdrawalOrder.speedup_requested.desc(), WithdrawalOrder.created_at.asc())
+        )
+        orders = session.execute(stmt).scalars().all()
+        return [
+            {
+                "orderId": o.order_id,
+                "userId": o.user_id,
+                "username": o.user.nickname if o.user else None,
+                "userPhone": o.user.mobile if o.user else None,
+                "amount": float(o.amount),
+                "speedupRequested": o.speedup_requested,
+                "status": o.status,
+                "rejectionReason": o.rejection_reason,
+                "reviewedAt": o.reviewed_at.isoformat() if o.reviewed_at else None,
+                "paidAt": o.paid_at.isoformat() if o.paid_at else None,
+                "payoutDestination": {
+                    "type": o.payout_method.type,
+                    "holder": o.payout_method.account_holder,
+                    "accountNumber": ("••••" + (WalletService.decrypt_account(o.payout_method.account_number) or "")[-4:]) if o.payout_method.type == "BANK" else None,
+                    "ifsc": o.payout_method.ifsc_code,
+                    "upiId": cls._mask_upi(o.payout_method.upi_id),
+                    "bankName": o.payout_method.bank_name,
+                } if o.payout_method else None,
+                "createdAt": o.created_at.strftime("%Y-%m-%d %H:%M:%S")
+            }
+            for o in orders
+        ]
+
+    @classmethod
+    def review_withdrawal(
+        cls,
+        session: Session,
+        admin_id: int,
+        order_id: str,
+        action: str,
+        rejection_reason: Optional[str] = None
+    ) -> Dict[str, Any]:
+        stmt = select(WithdrawalOrder).where(WithdrawalOrder.order_id == order_id).with_for_update()
+        order = session.execute(stmt).scalars().first()
+        if not order:
+            raise BadRequestException("Withdrawal order not found")
+        if order.status != "IN_REVIEW":
+            raise BadRequestException("Withdrawal is not in review")
+
+        wallet_stmt = select(Wallet).where(Wallet.user_id == order.user_id).with_for_update()
+        wallet = session.execute(wallet_stmt).scalars().first()
+        if not wallet:
+            raise BadRequestException("User wallet not found")
+
+        amount = Decimal(order.amount)
+        if action.upper() == "APPROVE":
+            order.status = "APPROVED"
+            order.reviewed_at = datetime.utcnow()
+            order.reviewed_by = admin_id
+            cls.log_action(
+                session=session,
+                admin_id=admin_id,
+                action="APPROVE_WITHDRAWAL",
+                target_type="WITHDRAWAL_ORDER",
+                target_id=order_id,
+                details=f"Approved withdrawal request for ₹{amount:.2f}; transfer not yet verified"
+            )
+        elif action.upper() == "REJECT":
+            order.status = "REJECTED"
+            if not rejection_reason or len(rejection_reason.strip()) < 5:
+                raise BadRequestException("A rejection reason of at least five characters is required")
+            order.rejection_reason = rejection_reason.strip()
+            order.reviewed_by = admin_id
+            order.reviewed_at = datetime.utcnow()
+            cash_refund = Decimal(order.cash_reserved_amount if order.cash_reserved_amount is not None else order.amount)
+            bonus_refund = Decimal(order.bonus_reserved_amount or 0)
+            session.execute(update(Wallet).where(Wallet.user_id == order.user_id).values(
+                frozen_withdrawal=case((Wallet.frozen_withdrawal >= amount, Wallet.frozen_withdrawal - amount), else_=Decimal("0.00")),
+                cash_balance=Wallet.cash_balance + cash_refund,
+                bonus_balance=Wallet.bonus_balance + bonus_refund,
+            ))
+            session.refresh(wallet)
+            session.add(WithdrawalLedger(user_id=order.user_id, withdrawal_id=order_id, transaction_type="WITHDRAWAL_REFUND",
+                amount=amount, balance_after=Decimal(wallet.cash_balance) + Decimal(wallet.bonus_balance), description=f"Withdrawal refunded: {order.rejection_reason}"))
+            cls.log_action(
+                session=session,
+                admin_id=admin_id,
+                action="REJECT_WITHDRAWAL",
+                target_type="WITHDRAWAL_ORDER",
+                target_id=order_id,
+                details=f"Rejected withdrawal of ₹{amount:.2f}: {order.rejection_reason}"
+            )
+        else:
+            raise BadRequestException("Action must be APPROVE or REJECT")
+
+        session.commit()
+        return {"orderId": order_id, "userId": order.user_id, "amount": float(amount), "status": order.status,
+                "rejectionReason": order.rejection_reason, "message": f"Withdrawal {order.status}"}
+
+    @classmethod
+    def mark_withdrawal_paid(cls, session: Session, admin_id: int, order_id: str) -> Dict[str, Any]:
+        order = session.execute(select(WithdrawalOrder).where(WithdrawalOrder.order_id == order_id).with_for_update()).scalars().first()
+        if not order:
+            raise BadRequestException("Withdrawal order not found")
+        if order.status not in {"APPROVED", "PROCESSING"}:
+            raise BadRequestException("Only approved or processing withdrawals can be marked paid")
+        wallet = session.execute(select(Wallet).where(Wallet.user_id == order.user_id).with_for_update()).scalars().first()
+        if not wallet:
+            raise BadRequestException("User wallet not found")
+        amount = Decimal(order.amount)
+        order.status = "PAID"
+        order.paid_at = datetime.utcnow()
+        order.settled_at = order.paid_at
+        wallet.frozen_withdrawal = max(Decimal("0.00"), Decimal(wallet.frozen_withdrawal) - amount)
+        wallet.total_withdrawn = Decimal(wallet.total_withdrawn) + amount
+        wallet.withdrawal_count += 1
+        cls.log_action(session=session, admin_id=admin_id, action="MARK_WITHDRAWAL_PAID", target_type="WITHDRAWAL_ORDER",
+            target_id=order_id, details=f"Recorded verified transfer of ₹{amount:.2f}")
+        session.commit()
+        return {"orderId": order_id, "userId": order.user_id, "amount": float(amount), "status": "PAID"}
+
+    @classmethod
+    def mark_withdrawal_processing(cls, session: Session, admin_id: int, order_id: str) -> Dict[str, Any]:
+        order = session.execute(select(WithdrawalOrder).where(WithdrawalOrder.order_id == order_id).with_for_update()).scalars().first()
+        if not order:
+            raise BadRequestException("Withdrawal order not found")
+        if order.status != "APPROVED":
+            raise BadRequestException("Only approved withdrawals can enter processing")
+        order.status = "PROCESSING"
+        cls.log_action(session=session, admin_id=admin_id, action="PROCESS_WITHDRAWAL", target_type="WITHDRAWAL_ORDER",
+            target_id=order_id, details=f"Started transfer processing for ₹{Decimal(order.amount):.2f}")
+        session.commit()
+        return {"orderId": order_id, "userId": order.user_id, "amount": float(order.amount), "status": "PROCESSING"}
+
+    @classmethod
+    def fail_withdrawal(cls, session: Session, admin_id: int, order_id: str, reason: str) -> Dict[str, Any]:
+        order = session.execute(select(WithdrawalOrder).where(WithdrawalOrder.order_id == order_id).with_for_update()).scalars().first()
+        if not order:
+            raise BadRequestException("Withdrawal order not found")
+        if order.status not in {"APPROVED", "PROCESSING"}:
+            raise BadRequestException("Only approved or processing withdrawals can be failed")
+        if not reason or len(reason.strip()) < 5:
+            raise BadRequestException("A payment failure reason of at least five characters is required")
+        wallet = session.execute(select(Wallet).where(Wallet.user_id == order.user_id).with_for_update()).scalars().first()
+        if not wallet:
+            raise BadRequestException("User wallet not found")
+        amount = Decimal(order.amount)
+        order.status = "FAILED"
+        order.rejection_reason = reason.strip()
+        order.reviewed_at = datetime.utcnow()
+        order.reviewed_by = admin_id
+        cash_refund = Decimal(order.cash_reserved_amount if order.cash_reserved_amount is not None else order.amount)
+        bonus_refund = Decimal(order.bonus_reserved_amount or 0)
+        wallet.frozen_withdrawal = max(Decimal("0.00"), Decimal(wallet.frozen_withdrawal) - amount)
+        wallet.cash_balance = Decimal(wallet.cash_balance) + cash_refund
+        wallet.bonus_balance = Decimal(wallet.bonus_balance) + bonus_refund
+        session.add(WithdrawalLedger(user_id=order.user_id, withdrawal_id=order_id, transaction_type="REFUND",
+            amount=amount, balance_after=Decimal(wallet.cash_balance) + Decimal(wallet.bonus_balance), description=f"Failed withdrawal transfer refunded: {reason.strip()}"))
+        cls.log_action(session=session, admin_id=admin_id, action="FAIL_WITHDRAWAL", target_type="WITHDRAWAL_ORDER",
+            target_id=order_id, details=f"Failed and refunded withdrawal ₹{amount:.2f}: {reason.strip()}")
+        session.commit()
+        return {"orderId": order_id, "userId": order.user_id, "amount": float(amount), "status": "FAILED", "rejectionReason": reason.strip()}
+
+    @classmethod
+    def get_withdrawal_detail(cls, session: Session, order_id: str) -> Dict[str, Any]:
+        order = session.execute(select(WithdrawalOrder).options(selectinload(WithdrawalOrder.user), selectinload(WithdrawalOrder.payout_method)).where(WithdrawalOrder.order_id == order_id)).scalars().first()
+        if not order:
+            raise BadRequestException("Withdrawal order not found")
+        method = order.payout_method
+        wallet = session.execute(select(Wallet).where(Wallet.user_id == order.user_id)).scalars().first()
+        return {"orderId": order.order_id, "userId": order.user_id,
+            "username": order.user.nickname if order.user else None, "userPhone": order.user.mobile if order.user else None,
+            "userEmail": order.user.email if order.user else None, "userRole": order.user.role if order.user else None,
+            "userCreatedAt": order.user.created_at.isoformat() if order.user and order.user.created_at else None,
+            "amount": float(order.amount), "availableBalance": float(order.available_balance if order.available_balance is not None else (wallet.cash_balance if wallet else 0)),
+            "status": order.status, "createdAt": order.created_at.isoformat() if order.created_at else None,
+            "reviewedAt": order.reviewed_at.isoformat() if order.reviewed_at else None, "paidAt": order.paid_at.isoformat() if order.paid_at else None,
+            "rejectionReason": order.rejection_reason,
+            "payoutDestination": {"type": method.type, "holder": method.account_holder, "bankName": method.bank_name,
+                "accountNumber": cls._full_account(method.account_number), "ifsc": method.ifsc_code, "upiId": method.upi_id} if method else None}
+
+    @staticmethod
+    def _full_account(value: Optional[str]) -> Optional[str]:
+        return WalletService.decrypt_account(value)
+
+    @staticmethod
+    def _mask_upi(value: Optional[str]) -> Optional[str]:
+        if not value or "@" not in value:
+            return value
+        local, handle = value.split("@", 1)
+        return f"{local[:2]}{'*' * max(2, len(local) - 2)}@{handle}"
+
+    @classmethod
+    def get_system_stats(cls, session: Session) -> SystemStatsResponse:
+        total_users = session.execute(select(func.count(User.id))).scalar() or 0
+        active_users = session.execute(select(func.count(User.id)).where(User.status == "ACTIVE")).scalar() or 0
+        inactive_users = total_users - active_users
+        
+        total_deposits = session.execute(select(func.sum(PaymentOrder.amount)).where(PaymentOrder.status.in_(("APPROVED", "SUCCESS")))).scalar() or 0.0
+        total_withdrawals = session.execute(select(func.sum(WithdrawalOrder.amount)).where(WithdrawalOrder.status.in_(["SUCCESS", "PAID"]))).scalar() or 0.0
+        
+        total_bets = session.execute(select(func.sum(Bet.bet_amount)).where(Bet.status == "SETTLED")).scalar() or 0.0
+        total_wins = session.execute(select(func.sum(Bet.win_amount)).where(Bet.status == "SETTLED")).scalar() or 0.0
+        
+        pending_deposits = session.execute(select(func.count(PaymentOrder.order_id)).where(PaymentOrder.status == "PENDING", PaymentOrder.utr_number.is_not(None))).scalar() or 0
+        pending_withdrawals = session.execute(select(func.count(WithdrawalOrder.order_id)).where(WithdrawalOrder.status == "IN_REVIEW")).scalar() or 0
+        pending_payments = session.execute(select(func.count(PaymentOrder.order_id)).where(PaymentOrder.status == "PENDING")).scalar() or 0
+        approved_payments = session.execute(select(func.count(PaymentOrder.order_id)).where(PaymentOrder.status == "APPROVED")).scalar() or 0
+        rejected_payments = session.execute(select(func.count(PaymentOrder.order_id)).where(PaymentOrder.status == "REJECTED")).scalar() or 0
+        total_wallet_balance = session.execute(select(func.sum(Wallet.cash_balance + Wallet.bonus_balance))).scalar() or 0
+
+        ggr = float(total_bets) - float(total_wins)
+
+        return SystemStatsResponse(
+            totalUsers=total_users,
+            activeUsers=active_users,
+            totalDepositsAmount=float(total_deposits),
+            totalWithdrawalsAmount=float(total_withdrawals),
+            totalBetsAmount=float(total_bets),
+            totalWinsAmount=float(total_wins),
+            grossGamingRevenue=round(ggr, 2),
+            pendingDepositsCount=pending_deposits,
+            pendingWithdrawalsCount=pending_withdrawals,
+            inactiveUsers=inactive_users,
+            pendingPaymentsCount=pending_payments,
+            approvedPaymentsCount=approved_payments,
+            rejectedPaymentsCount=rejected_payments,
+            totalWalletBalance=float(total_wallet_balance)
+        )

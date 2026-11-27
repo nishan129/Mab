@@ -1,0 +1,460 @@
+import time
+import uuid
+import math
+import re
+import secrets
+import hashlib
+import base64
+from cryptography.fernet import Fernet
+from decimal import Decimal
+from datetime import datetime, timedelta
+from typing import List, Dict, Any, Optional
+from pathlib import Path
+from sqlalchemy.orm import Session
+from sqlalchemy import select, func
+from sqlalchemy.exc import IntegrityError
+
+from app.models.user import User
+from app.models.wallet import Wallet
+from app.models.payment import PaymentOrder, DepositUtrClaim, PayoutMethod, WithdrawalOrder, WithdrawalLedger
+from app.schemas.wallet import (
+    PayChannelInfo,
+    DepositInfoResponse,
+    CreateScrRequest,
+    CreateScrResponse,
+    AddUtrRequest,
+    WithdrawalInfoResponse,
+    PayoutMethodItem,
+    AddPayoutMethodRequest,
+    WithdrawalApplyRequest
+)
+from app.core.exceptions import AppException, BadRequestException
+from app.core.websocket_manager import ws_manager
+from app.core.compliance_guard import compliance_guard
+from app.config import settings
+
+QR_CODES_DIR = Path(__file__).resolve().parents[2] / "Qr Codes"
+
+
+def available_qr_codes() -> List[Path]:
+    if not QR_CODES_DIR.is_dir():
+        return []
+    return sorted(
+        path for path in QR_CODES_DIR.iterdir()
+        if path.is_file() and path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}
+    )
+
+
+class WalletService:
+    @staticmethod
+    def _encrypt_account(value: Optional[str]) -> Optional[str]:
+        if not value:
+            return value
+        if value.startswith("enc:v1:"):
+            return value
+        key = WalletService._payout_encryption_key()
+        return "enc:v1:" + Fernet(key).encrypt(value.encode()).decode()
+
+    @staticmethod
+    def decrypt_account(value: Optional[str]) -> Optional[str]:
+        if not value or not value.startswith("enc:v1:"):
+            return value  # Legacy rows are readable and are encrypted on next edit.
+        key = WalletService._payout_encryption_key()
+        try:
+            return Fernet(key).decrypt(value[7:].encode()).decode()
+        except Exception:
+            raise AppException(status=500, message="Stored payout account could not be decrypted", message_code="ERR_PAYOUT_DATA")
+
+    @staticmethod
+    def _payout_encryption_key() -> bytes:
+        configured = settings.WITHDRAWAL_ENCRYPTION_KEY
+        if configured:
+            key = configured.get_secret_value().encode()
+            try:
+                Fernet(key)
+                return key
+            except Exception:
+                raise AppException(status=500, message="WITHDRAWAL_ENCRYPTION_KEY must be a valid Fernet key", message_code="ERR_PAYOUT_KEY")
+        return base64.urlsafe_b64encode(hashlib.sha256(settings.SECRET_KEY.get_secret_value().encode()).digest())
+
+    @staticmethod
+    def get_deposit_info() -> DepositInfoResponse:
+        channels = [
+            PayChannelInfo(id="UPI_PAYTM", name="Paytm UPI", min=100.0, max=50000.0, bonusPercent=0.0),
+            PayChannelInfo(id="UPI_PHONEPE", name="PhonePe UPI", min=200.0, max=100000.0, bonusPercent=0.0),
+            PayChannelInfo(id="QR_CODE", name="Direct QR", min=100.0, max=20000.0, bonusPercent=0.0)
+        ]
+        return DepositInfoResponse(
+            channels=channels,
+            presetAmounts=[100, 300, 500, 1000, 2000, 5000, 10000],
+            firstRechargeReward={"cashback": 0.0, "minDeposit": 0}
+        )
+
+    @classmethod
+    def create_deposit_order(cls, session: Session, user_id: int, req: CreateScrRequest, idempotency_key: Optional[str] = None) -> CreateScrResponse:
+        channels = {item.id: item for item in cls.get_deposit_info().channels}
+        channel = channels.get(req.payChannel.upper())
+        if not math.isfinite(req.amount) or channel is None:
+            raise BadRequestException("Select a valid UPI deposit channel and amount")
+        if req.currency and req.currency.upper() != "INR":
+            raise BadRequestException("Only INR deposits are supported")
+        if req.amount < channel.min or req.amount > channel.max:
+            raise BadRequestException(f"Deposit amount must be between INR {channel.min:.0f} and INR {channel.max:.0f}")
+
+        qr_codes = available_qr_codes()
+        if not qr_codes:
+            raise AppException(status=503, message="UPI QR codes are temporarily unavailable", message_code="ERR_QR_UNAVAILABLE")
+
+        if idempotency_key:
+            existing = session.execute(select(PaymentOrder).where(PaymentOrder.idempotency_key == idempotency_key)).scalars().first()
+            if existing:
+                if (existing.user_id != user_id or Decimal(existing.amount) != Decimal(str(req.amount))
+                        or existing.pay_channel != req.payChannel.upper()):
+                    raise BadRequestException("Idempotency key has already been used")
+                return CreateScrResponse(
+                    orderId=existing.order_id,
+                    payUrl=existing.pay_url or "",
+                    qrCodeData=f"/api/pay/deposit/qr/{existing.qr_code}" if existing.qr_code else "",
+                    expireTime=int(existing.expire_time.timestamp() * 1000)
+                )
+
+        order_id = f"ORD{datetime.utcnow().strftime('%Y%m%d%H%M%S')}{uuid.uuid4().hex[:6].upper()}"
+        qr_code = secrets.choice(qr_codes).name
+        expire_time = datetime.utcnow() + timedelta(minutes=15)
+        order = PaymentOrder(
+            order_id=order_id,
+            user_id=user_id,
+            amount=req.amount,
+            currency=req.currency or "INR",
+            pay_channel=req.payChannel.upper(),
+            status="PENDING",
+            idempotency_key=idempotency_key,
+            pay_url="",
+            qr_code=qr_code,
+            expire_time=expire_time
+        )
+        session.add(order)
+        session.commit()
+        return CreateScrResponse(
+            orderId=order_id,
+            payUrl="",
+            qrCodeData=f"/api/pay/deposit/qr/{qr_code}",
+            expireTime=int(expire_time.timestamp() * 1000)
+        )
+
+    @classmethod
+    def add_utr(cls, session: Session, user_id: int, req: AddUtrRequest) -> Dict[str, Any]:
+        order = session.execute(select(PaymentOrder).where(PaymentOrder.order_id == req.orderId)).scalars().first()
+        if not order:
+            raise BadRequestException("Payment order not found")
+        if order.user_id != user_id:
+            raise BadRequestException("Unauthorized access to this order")
+
+        utr = req.utr.strip().upper()
+        if not re.fullmatch(r"[A-Z0-9]{10,30}", utr):
+            raise BadRequestException("Invalid bank reference / UTR number")
+        if order.status != "PENDING" or order.utr_number:
+            raise BadRequestException("This deposit has already been submitted or reviewed")
+        if session.execute(select(PaymentOrder.order_id).where(func.upper(PaymentOrder.utr_number) == utr)).first():
+            raise BadRequestException("This UTR has already been used")
+
+        session.add(DepositUtrClaim(utr_normalized=utr))
+        order.utr_number = utr
+        order.utr_submitted_at = datetime.utcnow()
+        try:
+            session.commit()
+        except IntegrityError:
+            session.rollback()
+            raise BadRequestException("This UTR has already been used")
+        return {
+            "orderId": order.order_id,
+            "utr": utr,
+            "status": order.status,
+            "message": "UTR reference submitted successfully. Processing clearance."
+        }
+
+    @classmethod
+    def settle_deposit(cls, session: Session, order_id: str) -> bool:
+        order = session.execute(select(PaymentOrder).where(PaymentOrder.order_id == order_id).with_for_update()).scalars().first()
+        if not order or order.status != "PENDING" or not order.utr_number:
+            return False
+        wallet = session.execute(select(Wallet).where(Wallet.user_id == order.user_id).with_for_update()).scalars().first()
+        if not wallet:
+            return False
+
+        deposit_amt = Decimal(order.amount)
+        order.status = "APPROVED"
+        order.confirmed_at = datetime.utcnow()
+        wallet.deposit_balance = Decimal(wallet.deposit_balance) + deposit_amt
+        wallet.cash_balance = Decimal(wallet.cash_balance) + deposit_amt
+        wallet.total_deposited = Decimal(wallet.total_deposited) + deposit_amt
+        wallet.deposit_count += 1
+        wallet.wager_requirement = Decimal(wallet.wager_requirement) + deposit_amt
+        return True
+
+    @classmethod
+    def get_withdrawal_info(cls, session: Session, user_id: int) -> WithdrawalInfoResponse:
+        wallet_stmt = select(Wallet).where(Wallet.user_id == user_id)
+        wallet = session.execute(wallet_stmt).scalars().first()
+
+        methods_stmt = select(PayoutMethod).where(
+            PayoutMethod.user_id == user_id,
+            PayoutMethod.is_deleted == False
+        )
+        methods = session.execute(methods_stmt).scalars().all()
+        day_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+        daily_used = session.execute(select(func.coalesce(func.sum(WithdrawalOrder.amount), 0)).where(
+            WithdrawalOrder.user_id == user_id, WithdrawalOrder.created_at >= day_start,
+            WithdrawalOrder.status.not_in(["REJECTED", "CANCELLED", "FAILED"])) ).scalar_one()
+
+        pay_types = [
+            PayoutMethodItem(
+                id=m.id,
+                type=m.type,
+                accountHolder=m.account_holder,
+                accountNumber=("••••" + (WalletService.decrypt_account(m.account_number) or "")[-4:]) if m.type == "BANK" else None,
+                ifsc=m.ifsc_code,
+                upiId=m.upi_id,
+                bankName=m.bank_name,
+                phone=m.phone
+            )
+            for m in methods
+        ]
+
+        return WithdrawalInfoResponse(
+            withdrawableBalance=float(wallet.cash_balance + wallet.bonus_balance) if wallet and Decimal(wallet.wager_requirement) <= 0 else 0.0,
+            wagerRequirementRemaining=float(wallet.wager_requirement) if wallet else 0.0,
+            dailyLimit=100000.0,
+            dailyUsed=float(daily_used),
+            minWithdrawal=200.0,
+            maxWithdrawal=50000.0,
+            feePercent=0.0,
+            payTypes=pay_types
+        )
+
+    @classmethod
+    def bind_payout_method(cls, session: Session, user_id: int, req: AddPayoutMethodRequest) -> PayoutMethodItem:
+        method = PayoutMethod(
+            user_id=user_id,
+            type=req.type.upper(),
+            account_holder=req.accountHolder.strip(),
+            bank_name=req.bankName.strip() if req.bankName else None,
+            account_number=cls._encrypt_account(req.accountNumber),
+            ifsc_code=req.ifsc,
+            upi_id=req.upiId,
+            phone=req.phone
+        )
+        session.add(method)
+        session.commit()
+        session.refresh(method)
+
+        return PayoutMethodItem(
+            id=method.id,
+            type=method.type,
+            accountHolder=method.account_holder,
+            accountNumber=("••••" + (cls.decrypt_account(method.account_number) or "")[-4:]) if method.type == "BANK" else None,
+            ifsc=method.ifsc_code,
+            upiId=method.upi_id,
+            bankName=method.bank_name,
+            phone=method.phone
+        )
+
+    @classmethod
+    def delete_payout_method(cls, session: Session, user_id: int, method_id: int) -> bool:
+        stmt = select(PayoutMethod).where(PayoutMethod.id == method_id, PayoutMethod.user_id == user_id)
+        method = session.execute(stmt).scalars().first()
+        if not method:
+            raise BadRequestException("Payout method not found")
+        method.is_deleted = True
+        session.commit()
+        return True
+
+    @classmethod
+    def apply_withdrawal(cls, session: Session, user_id: int, req: WithdrawalApplyRequest, idempotency_key: Optional[str] = None) -> Dict[str, Any]:
+        amount = Decimal(req.amount).quantize(Decimal("0.01"))
+        if amount < Decimal("200.00") or amount > Decimal("50000.00"):
+            raise BadRequestException("Withdrawal amount must be between ₹200.00 and ₹50,000.00")
+
+        if idempotency_key:
+            existing = session.execute(select(WithdrawalOrder).where(WithdrawalOrder.idempotency_key == idempotency_key)).scalars().first()
+            if existing:
+                if existing.user_id != user_id or Decimal(existing.amount) != amount or existing.payout_method_id != req.payTypeId:
+                    raise BadRequestException("Idempotency key has already been used")
+                return {"orderId": existing.order_id, "amount": float(existing.amount), "status": existing.status,
+                        "paymentMethod": existing.payout_method.type if existing.payout_method else "UNKNOWN",
+                        "requestedAt": existing.created_at.isoformat() if existing.created_at else None,
+                        "message": "Your withdrawal request has been submitted successfully and is awaiting admin approval.", "created": False}
+
+        m_stmt = select(PayoutMethod).where(PayoutMethod.id == req.payTypeId, PayoutMethod.user_id == user_id, PayoutMethod.is_deleted == False)
+        method = session.execute(m_stmt).scalars().first()
+        if not method:
+            raise BadRequestException("Selected payout destination is invalid or removed")
+
+        wallet_stmt = select(Wallet).where(Wallet.user_id == user_id).with_for_update()
+        wallet = session.execute(wallet_stmt).scalars().first()
+        if not wallet:
+            raise BadRequestException("Wallet not found")
+
+        # Re-check after acquiring the wallet lock so concurrent retries with the
+        # same idempotency key cannot reserve twice.
+        if idempotency_key:
+            existing = session.execute(select(WithdrawalOrder).where(WithdrawalOrder.idempotency_key == idempotency_key)).scalars().first()
+            if existing:
+                if existing.user_id != user_id or Decimal(existing.amount) != amount or existing.payout_method_id != req.payTypeId:
+                    raise BadRequestException("Idempotency key has already been used")
+                session.rollback()
+                return {"orderId": existing.order_id, "amount": float(existing.amount), "status": existing.status,
+                        "message": "Your withdrawal request has been submitted successfully and is awaiting admin approval.", "created": False}
+
+        day_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+        daily_used = Decimal(session.execute(select(func.coalesce(func.sum(WithdrawalOrder.amount), 0)).where(
+            WithdrawalOrder.user_id == user_id, WithdrawalOrder.created_at >= day_start,
+            WithdrawalOrder.status.not_in(["REJECTED", "CANCELLED", "FAILED"])) ).scalar_one())
+        if daily_used + amount > Decimal("100000.00"):
+            raise BadRequestException("Daily withdrawal limit of ₹100,000.00 exceeded")
+
+        if Decimal(wallet.wager_requirement) > 0:
+            raise AppException(
+                status=400,
+                message=f"Mandatory wagering requirement of ₹{wallet.wager_requirement:.2f} remaining. Please complete gameplay turnover before withdrawal.",
+                message_code="ERR_WAGER_REQ_REMAINING"
+            )
+
+        available_balance = Decimal(wallet.cash_balance) + Decimal(wallet.bonus_balance)
+        if available_balance < amount:
+            raise BadRequestException(f"Insufficient wallet balance available for withdrawal (Available: ₹{available_balance:.2f})")
+
+        cash_reserved = min(Decimal(wallet.cash_balance), amount)
+        bonus_reserved = amount - cash_reserved
+        wallet.cash_balance = Decimal(wallet.cash_balance) - cash_reserved
+        wallet.bonus_balance = Decimal(wallet.bonus_balance) - bonus_reserved
+        wallet.frozen_withdrawal = Decimal(wallet.frozen_withdrawal) + amount
+        available_before = available_balance
+
+        order_id = f"WTH{datetime.utcnow().strftime('%Y%m%d%H%M%S')}{uuid.uuid4().hex[:6].upper()}"
+        withdrawal_order = WithdrawalOrder(
+            order_id=order_id,
+            user_id=user_id,
+            payout_method_id=method.id,
+            amount=amount,
+            available_balance=available_before,
+            cash_reserved_amount=cash_reserved,
+            bonus_reserved_amount=bonus_reserved,
+            fee_amount=0.00,
+            status="IN_REVIEW",
+            idempotency_key=idempotency_key,
+        )
+        session.add(withdrawal_order)
+        session.flush()
+        session.add(WithdrawalLedger(user_id=user_id, withdrawal_id=order_id, transaction_type="WITHDRAWAL",
+            amount=-amount, balance_after=Decimal(wallet.cash_balance) + Decimal(wallet.bonus_balance), description="Withdrawal funds reserved for admin review"))
+        session.commit()
+
+        return {
+            "orderId": order_id,
+            "amount": amount,
+            "paymentMethod": method.type,
+            "requestedAt": withdrawal_order.created_at.isoformat() if withdrawal_order.created_at else datetime.utcnow().isoformat(),
+            "status": "IN_REVIEW",
+            "message": "Your withdrawal request has been submitted successfully and is awaiting admin approval.", "created": True
+        }
+
+    @classmethod
+    def speedup_withdrawal(cls, session: Session, user_id: int, order_id: str) -> Dict[str, Any]:
+        stmt = select(WithdrawalOrder).where(WithdrawalOrder.order_id == order_id, WithdrawalOrder.user_id == user_id)
+        order = session.execute(stmt).scalars().first()
+        if not order:
+            raise BadRequestException("Withdrawal order not found")
+        order.speedup_requested = True
+        session.commit()
+        return {"orderId": order_id, "status": order.status, "speedup": True, "message": "Withdrawal priority expedited"}
+
+    @classmethod
+    def cancel_withdrawal(cls, session: Session, user_id: int, order_id: str) -> Dict[str, Any]:
+        order_stmt = select(WithdrawalOrder).where(
+            WithdrawalOrder.order_id == order_id,
+            WithdrawalOrder.user_id == user_id
+        ).with_for_update()
+        order = session.execute(order_stmt).scalars().first()
+        if not order:
+            raise BadRequestException("Withdrawal order not found")
+        if order.status != "IN_REVIEW":
+            raise BadRequestException("Only pending unapproved withdrawals can be cancelled")
+
+        wallet_stmt = select(Wallet).where(Wallet.user_id == user_id).with_for_update()
+        wallet = session.execute(wallet_stmt).scalars().first()
+
+        amount = Decimal(order.amount)
+        cash_refund = Decimal(order.cash_reserved_amount if order.cash_reserved_amount is not None else order.amount)
+        bonus_refund = Decimal(order.bonus_reserved_amount or 0)
+        wallet.frozen_withdrawal = max(Decimal("0.00"), Decimal(wallet.frozen_withdrawal) - amount)
+        wallet.cash_balance = Decimal(wallet.cash_balance) + cash_refund
+        wallet.bonus_balance = Decimal(wallet.bonus_balance) + bonus_refund
+        order.status = "CANCELLED"
+        session.add(WithdrawalLedger(user_id=user_id, withdrawal_id=order_id, transaction_type="REFUND",
+            amount=amount, balance_after=Decimal(wallet.cash_balance) + Decimal(wallet.bonus_balance), description="User cancelled pending withdrawal; reserved funds returned"))
+        session.commit()
+
+        return {"orderId": order_id, "status": "CANCELLED", "message": "Withdrawal cancelled and funds restored to active balance"}
+
+    @classmethod
+    def get_vault_info(cls, session: Session, user_id: int) -> Dict[str, Any]:
+        stmt = select(Wallet).where(Wallet.user_id == user_id)
+        wallet = session.execute(stmt).scalars().first()
+        if not wallet:
+            raise BadRequestException("Wallet not found")
+
+        vault_bal = float(wallet.gullak_balance)
+        daily_est = round(vault_bal * 0.001, 2)  # 0.1% daily interest
+
+        return {
+            "vaultBalance": vault_bal,
+            "cashBalance": float(wallet.cash_balance),
+            "interestRate": "0.10% Daily (36.5% APR)",
+            "dailyInterestEst": daily_est,
+            "settlementTime": "00:00 Daily"
+        }
+
+    @classmethod
+    def transfer_to_vault(cls, session: Session, user_id: int, amount: float) -> Dict[str, Any]:
+        if amount <= 0:
+            raise BadRequestException("Amount must be greater than zero")
+
+        stmt = select(Wallet).where(Wallet.user_id == user_id)
+        wallet = session.execute(stmt).scalars().first()
+        if not wallet or float(wallet.cash_balance) < amount:
+            raise BadRequestException("Insufficient cash balance to transfer to Safe Vault")
+
+        wallet.cash_balance = float(wallet.cash_balance) - amount
+        wallet.gullak_balance = float(wallet.gullak_balance) + amount
+        session.commit()
+        session.refresh(wallet)
+
+        return {
+            "vaultBalance": float(wallet.gullak_balance),
+            "cashBalance": float(wallet.cash_balance),
+            "transferred": amount,
+            "message": f"Successfully deposited ₹{amount:.2f} into Total Savings Vault!"
+        }
+
+    @classmethod
+    def transfer_from_vault(cls, session: Session, user_id: int, amount: float) -> Dict[str, Any]:
+        if amount <= 0:
+            raise BadRequestException("Amount must be greater than zero")
+
+        stmt = select(Wallet).where(Wallet.user_id == user_id)
+        wallet = session.execute(stmt).scalars().first()
+        if not wallet or float(wallet.gullak_balance) < amount:
+            raise BadRequestException("Insufficient funds in Safe Vault")
+
+        wallet.gullak_balance = float(wallet.gullak_balance) - amount
+        wallet.cash_balance = float(wallet.cash_balance) + amount
+        session.commit()
+        session.refresh(wallet)
+
+        return {
+            "vaultBalance": float(wallet.gullak_balance),
+            "cashBalance": float(wallet.cash_balance),
+            "transferred": amount,
+            "message": f"Successfully transferred ₹{amount:.2f} from Safe Vault back to active balance!"
+        }

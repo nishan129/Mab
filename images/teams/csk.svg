@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <defs>
+    <linearGradient id="g-csk" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#D97706"/>
+    </linearGradient>
+  </defs>
+  <circle cx="50" cy="50" r="46" fill="url(#g-csk)" stroke="#1E3A8A" stroke-width="2.5"/>
+  <path d="M36,42 Q42,32 54,32 Q66,32 62,44 Q60,52 50,56 L46,62 L42,54 Z" fill="#1E3A8A"/>
+  <circle cx="54" cy="40" r="2.5" fill="#FBBF24"/>
+  <text x="50" y="78" fill="#FFFFFF" font-size="8" font-weight="900" font-family="system-ui, sans-serif" text-anchor="middle" letter-spacing="0.5">CHENNAI</text>
+</svg>

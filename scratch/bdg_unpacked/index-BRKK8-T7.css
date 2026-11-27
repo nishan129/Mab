@@ -1,0 +1,43 @@
+@charset "utf-8";
+
+.van-toast[data-v-ffb14677] { word-break: break-word !important; }
+
+.cg-default.van-button[data-v-ffb14677] { font-weight: 700; font-size: 0.4rem; }
+
+.cg-default.van-button .van-button__icon[data-v-ffb14677] { height: 100%; display: flex; -webkit-box-align: center; align-items: center; }
+
+.cg-default.van-button .van-button__icon > img[data-v-ffb14677] { height: 80%; }
+
+@media (orientation: landscape) {
+  html.landscape[data-v-ffb14677] { font-size: 9vh !important; }
+}
+
+.luckyWinners__container > h1[data-v-ffb14677] { position: relative; margin-bottom: 0.34667rem; padding-left: 0.26667rem; font-size: 0.48rem; font-weight: 700; color: var(--darkTextW, var(--text_color_L1)); }
+
+.luckyWinners__container > h1[data-v-ffb14677]::before { content: ""; position: absolute; top: 50%; left: 0px; transform: translateY(-50%); width: 0.08rem; height: 0.4rem; background: var(--main-color); }
+
+.luckyWinners__container-wrapper[data-v-ffb14677] { height: 8.66667rem; overflow: hidden; }
+
+.luckyWinners__container-wrapper__item[data-v-ffb14677] { display: flex; -webkit-box-align: center; align-items: center; width: 100%; height: 1.6rem; margin-bottom: 0.13333rem; padding: 0.26667rem 0.24rem; border-radius: 0.13333rem; background: var(--darkBg, var(--bg_color_L2)); }
+
+.luckyWinners__container-wrapper__item-img[data-v-ffb14677] { margin-right: 0.17333rem; }
+
+.luckyWinners__container-wrapper__item-img img[data-v-ffb14677] { width: 1.06667rem; height: 1.06667rem; border-radius: 50%; }
+
+.luckyWinners__container-wrapper__item-info[data-v-ffb14677] { width: 2.24rem; margin-right: 0.21333rem; }
+
+.luckyWinners__container-wrapper__item-info h1[data-v-ffb14677] { color: var(--darkTextW, var(--text_color_L1)); font-size: 0.32rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; width: 100%; }
+
+.luckyWinners__container-wrapper__item-info span[data-v-ffb14677] { color: var(--text_color_L2); font-size: 0.29333rem; }
+
+.luckyWinners__container-wrapper__item-winType[data-v-ffb14677] { display: flex; -webkit-box-align: center; align-items: center; width: 1.68rem; height: 1.09333rem; margin-right: 0.22667rem; position: relative; }
+
+.luckyWinners__container-wrapper__item-winType img[data-v-ffb14677] { width: 100%; height: 100%; background: var(--main_gradient-color2); border-radius: 0.21333rem; box-shadow: var(--BoxShadowColor-20); object-fit: cover; }
+
+.luckyWinners__container-wrapper__item-winType span[data-v-ffb14677] { display: inline-block; width: 0.74667rem; font-weight: 700; font-size: 0.21333rem; color: rgb(255, 255, 255); position: absolute; left: 0.2rem; top: 0.16rem; word-break: keep-all; }
+
+.luckyWinners__container-wrapper__item-winAmount[data-v-ffb14677] { text-align: center; display: flex; -webkit-box-orient: vertical; -webkit-box-direction: normal; flex-direction: column; }
+
+.luckyWinners__container-wrapper__item-winAmount h1[data-v-ffb14677] { color: var(--text_color_L1); font-size: 0.34667rem; font-weight: 600; margin-bottom: 0.13333rem; }
+
+.luckyWinners__container-wrapper__item-winAmount span[data-v-ffb14677] { color: var(--text_color_L2); font-size: 0.32rem; }

@@ -1,0 +1,76 @@
+"""Create the first admin account interactively without a default credential.
+
+Run from the project root with the configured DATABASE_URL:
+    .venv\\Scripts\\python.exe scripts\\bootstrap_admin.py
+"""
+from __future__ import annotations
+
+import getpass
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from sqlalchemy import select
+
+from app.core.security import get_password_hash
+from app.database import SessionLocal
+from app.models.user import User, UserCredential
+from app.models.wallet import Wallet
+
+
+def main() -> int:
+    phone = re.sub(r"\D", "", input("Admin mobile number (include country code): ").strip())
+    if not 10 <= len(phone) <= 15:
+        print("Enter 10 to 15 digits, including country code.")
+        return 2
+    password = getpass.getpass("New admin password (minimum 12 characters): ")
+    confirmation = getpass.getpass("Confirm password: ")
+    if len(password) < 12 or password != confirmation:
+        print("Passwords must match and contain at least 12 characters.")
+        return 2
+
+    with SessionLocal() as session:
+        try:
+            user = session.execute(select(User).where(User.mobile == phone).with_for_update()).scalars().first()
+            if user:
+                if user.role == "ADMIN":
+                    print("An admin account already exists for that mobile number. No changes were made.")
+                    return 3
+                confirmation_text = input(f"Account {user.id} exists as {user.role}. Type PROMOTE to grant it admin access: ")
+                if confirmation_text != "PROMOTE":
+                    print("No changes were made.")
+                    return 3
+                user.role = "ADMIN"
+                user.status = "ACTIVE"
+                credential = session.execute(select(UserCredential).where(
+                    UserCredential.user_id == user.id,
+                    UserCredential.identity_type == "PHONE_PASSWORD",
+                )).scalars().first()
+                if credential:
+                    credential.identifier = phone
+                    credential.credential_hash = get_password_hash(password)
+                else:
+                    session.add(UserCredential(user_id=user.id, identity_type="PHONE_PASSWORD", identifier=phone,
+                                               credential_hash=get_password_hash(password)))
+                if not user.wallet:
+                    session.add(Wallet(user_id=user.id))
+            else:
+                user = User(mobile=phone, nickname=f"Admin_{phone[-4:]}", role="ADMIN", status="ACTIVE", age_verified=True)
+                session.add(user)
+                session.flush()
+                session.add(UserCredential(user_id=user.id, identity_type="PHONE_PASSWORD", identifier=phone,
+                                           credential_hash=get_password_hash(password)))
+                session.add(Wallet(user_id=user.id))
+            session.commit()
+            print(f"Admin account created for mobile ending {phone[-4:]} (user ID {user.id}).")
+            print("Sign in through the normal login page, then open /admin.")
+            return 0
+        except Exception:
+            session.rollback()
+            raise
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

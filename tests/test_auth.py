@@ -1,0 +1,70 @@
+from starlette.testclient import TestClient
+
+
+def test_phone_registration_and_login(client: TestClient):
+    reg_payload = {
+        "phone": "919876543210",
+        "pwd": "password123",
+        "isLogin": True,
+        "age": 22,
+        "state": "Maharashtra"
+    }
+    res = client.post("/api/account/phone/login", json=reg_payload)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == 200
+    assert data["data"]["userId"] is not None
+    assert data["data"]["mobile"] == "919876543210"
+    assert data["data"]["acv"] is not None
+    token = data["data"]["acv"]
+
+    login_res = client.post("/api/account/phone/login", json=reg_payload)
+    assert login_res.status_code == 200
+    login_data = login_res.json()
+    assert login_data["status"] == 200
+    assert login_data["data"]["mobile"] == "919876543210"
+
+    info_res = client.post("/api/account/info", headers={"Token": token})
+    assert info_res.status_code == 200
+    info_data = info_res.json()
+    assert info_data["status"] == 200
+    assert info_data["data"]["mobile"] == "919876543210"
+    assert info_data["data"]["info"]["balance"] == 1777.00
+
+    bad_res = client.post("/api/account/phone/login", json={
+        "phone": "919876543210",
+        "pwd": "wrong_password"
+    })
+    assert bad_res.json()["status"] == 400
+
+
+def test_guest_mode_login(client: TestClient):
+    payload = {
+        "loginType": "guest",
+        "authKey": "persisted_guest_key_123"
+    }
+    res = client.post("/api/account/phone/login", json=payload)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == 200
+    assert data["data"]["userId"] is not None
+    assert data["data"]["acv"] is not None
+
+    token = data["data"]["acv"]
+    info_res = client.post("/api/account/info", headers={"Token": token})
+    assert info_res.json()["status"] == 200
+
+
+def test_sms_otp_flow(client: TestClient):
+    sms_res = client.post("/api/account/sendSMS", json={"phone": "919888877777"})
+    assert sms_res.status_code == 200
+    assert sms_res.json()["status"] == 200
+
+    login_res = client.post("/api/account/phone/sms/login", json={
+        "phone": "919888877777",
+        "code": 492018
+    })
+    assert login_res.status_code == 200
+    data = login_res.json()
+    assert data["status"] == 200
+    assert data["data"]["mobile"] == "919888877777"

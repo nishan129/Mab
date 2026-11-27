@@ -1,0 +1,145 @@
+type MessageHandler = (data: any) => void;
+type ConnectionHandler = (connected: boolean) => void;
+
+class WebSocketService {
+  private ws: WebSocket | null = null;
+  private token: string | null = null;
+  private pingTimer: any = null;
+  private reconnectTimer: any = null;
+  private listeners: Set<MessageHandler> = new Set();
+  private connectionListeners: Set<ConnectionHandler> = new Set();
+  private isConnecting: boolean = false;
+  private reconnectAttempt = 0;
+  private connected = false;
+
+  public connect(token: string) {
+    if (!token) return;
+    if (this.ws && this.token === token && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+
+    this.close(false);
+    this.token = token;
+
+    try {
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${protocol}//${window.location.host}/ws/og/ws/${token}`;
+      this.isConnecting = true;
+      this.ws = new WebSocket(wsUrl);
+
+      this.ws.onopen = () => {
+        this.isConnecting = false;
+        this.reconnectAttempt = 0;
+        this.setConnected(true);
+        this.startHeartbeat();
+        try {
+          this.ws?.send(JSON.stringify({ code: 'INIT' }));
+        } catch {
+          // Ignore
+        }
+      };
+
+      this.ws.onmessage = (event) => {
+        try {
+          const parsed = JSON.parse(event.data);
+          this.notifyListeners(parsed);
+        } catch {
+          // Non-JSON or string message
+          this.notifyListeners({ raw: event.data });
+        }
+      };
+
+      this.ws.onclose = (event) => {
+        this.isConnecting = false;
+        this.setConnected(false);
+        this.stopHeartbeat();
+        if (event.code === 1008 || event.code === 4001) {
+          this.token = null;
+          return;
+        }
+        // Retry with capped backoff to avoid a reconnect storm during outages.
+        if (this.token && localStorage.getItem('7e_token')) {
+          this.reconnectAttempt += 1;
+          const delay = Math.min(30000, 1000 * (2 ** Math.min(this.reconnectAttempt, 5))) + Math.floor(Math.random() * 500);
+          this.reconnectTimer = setTimeout(() => {
+            this.connect(this.token!);
+          }, delay);
+        }
+      };
+
+      this.ws.onerror = (err) => {
+        console.warn('WebSocket connection notice:', err);
+      };
+    } catch (e) {
+      this.isConnecting = false;
+    }
+  }
+
+  private startHeartbeat() {
+    this.stopHeartbeat();
+    this.pingTimer = setInterval(() => {
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        this.ws.send(JSON.stringify({ code: 'PING', time: Date.now() }));
+      }
+    }, 25000);
+  }
+
+  private stopHeartbeat() {
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  public subscribe(handler: MessageHandler): () => void {
+    this.listeners.add(handler);
+    return () => {
+      this.listeners.delete(handler);
+    };
+  }
+
+  public subscribeConnection(handler: ConnectionHandler): () => void {
+    this.connectionListeners.add(handler);
+    return () => this.connectionListeners.delete(handler);
+  }
+
+  public isConnected(): boolean {
+    return this.connected;
+  }
+
+  private setConnected(connected: boolean) {
+    if (this.connected === connected) return;
+    this.connected = connected;
+    this.connectionListeners.forEach((listener) => {
+      try { listener(connected); } catch (error) { console.error('WebSocket connection subscriber failed:', error); }
+    });
+  }
+
+  private notifyListeners(data: any) {
+    this.listeners.forEach((listener) => {
+      try {
+        listener(data);
+      } catch (err) {
+        console.error('Error in WS subscriber:', err);
+      }
+    });
+  }
+
+  public close(clearToken = true) {
+    if (clearToken) this.token = null;
+    this.setConnected(false);
+    this.stopHeartbeat();
+    if (this.ws) {
+      this.ws.onclose = null;
+      this.ws.onerror = null;
+      this.ws.close();
+      this.ws = null;
+    }
+  }
+}
+
+export const wsService = new WebSocketService();

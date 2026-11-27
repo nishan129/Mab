@@ -1,0 +1,176 @@
+import logging
+import time
+import asyncio
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.exceptions import RequestValidationError
+from sqlalchemy import text
+
+from app.config import settings
+from app.database import engine, verify_database_ready, SessionLocal
+from app.core.exceptions import AppException, app_exception_handler, validation_exception_handler, http_exception_handler, unhandled_exception_handler
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+# Import Routers
+from app.api.v1.auth import router as auth_router
+from app.api.v1.account import router as account_router
+from app.api.v1.cashier import router as cashier_router
+from app.api.v1.games import router as games_router
+from app.api.v1.bets import router as bets_router
+from app.api.v1.fantasy import router as fantasy_router
+from app.api.v1.vip import router as vip_router
+from app.api.v1.mail import router as mail_router
+from app.api.v1.festivals import router as festivals_router
+from app.api.v1.telemetry import router as telemetry_router
+from app.api.v1.compliance import router as compliance_router
+from app.api.v1.admin import router as admin_router
+from app.api.v1.cricket import router as cricket_router
+from app.api.v1.lottery import router as lottery_router
+from app.api.v1.activity import router as activity_router
+from app.api.v1.promotion import router as promotion_router
+from app.api.v1.live_wins import router as live_wins_router
+from app.websocket.endpoint import router as ws_router
+from app.services.lottery_service import LotteryService
+from app.services.cricket_service import CricketService
+from app.core.websocket_manager import ws_manager
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+logger = logging.getLogger("sat_gaming")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    if not settings.TESTING:
+        verify_database_ready()
+    async def lottery_clock():
+        while True:
+            db = SessionLocal()
+            try:
+                for event in LotteryService.tick(db):
+                    if event.get("code") == "UPD_BALANCE":
+                        data = event["data"]
+                        await ws_manager.push_balance_update(data["userId"], data["cash"], data["deposit"], data["bonus"], data["wagerReq"], data["balance"])
+                    else:
+                        await ws_manager.broadcast_json(event)
+            except Exception:
+                logger.exception("Lottery clock tick failed")
+                db.rollback()
+            finally:
+                db.close()
+            await asyncio.sleep(1)
+
+    clock_task = None if settings.TESTING else asyncio.create_task(lottery_clock())
+
+    def sync_cricket_once():
+        with SessionLocal() as db:
+            # One provider request per database cluster even when multiple app workers run.
+            acquired = db.execute(text("SELECT pg_try_advisory_xact_lock(:lock_key)"), {"lock_key": 2026112301}).scalar()
+            if not acquired:
+                return None
+            return CricketService.sync_live_matches(db)
+
+    async def cricket_clock():
+        interval = max(30, settings.CRICKET_SYNC_INTERVAL_SECONDS)
+        while True:
+            if settings.CRICKET_API_KEY.strip():
+                try:
+                    result = await asyncio.to_thread(sync_cricket_once)
+                    if result is None:
+                        await asyncio.sleep(interval)
+                        continue
+                    for match in result.get("matches", []):
+                        await ws_manager.broadcast_json({"code": "CRICKET_MATCH_UPDATED", "data": {"match": match}})
+                    for settlement in result.get("settlements", []):
+                        await ws_manager.push_balance_update(
+                            settlement["userId"], settlement["cash"], settlement["deposit"],
+                            settlement["bonus"], settlement["wagerReq"], settlement["balance"],
+                        )
+                except AppException as exc:
+                    logger.warning("Cricket provider sync unavailable (%s): %s", exc.message_code or "provider_error", exc.message)
+                except Exception:
+                    logger.exception("Cricket provider sync failed")
+            await asyncio.sleep(interval)
+
+    cricket_task = None if settings.TESTING or not settings.CRICKET_API_KEY.strip() else asyncio.create_task(cricket_clock())
+    try:
+        yield
+    finally:
+        if clock_task:
+            clock_task.cancel()
+            try:
+                await clock_task
+            except asyncio.CancelledError:
+                pass
+        if cricket_task:
+            cricket_task.cancel()
+            try:
+                await cricket_task
+            except asyncio.CancelledError:
+                pass
+        engine.dispose()
+
+
+app = FastAPI(
+    title=settings.PROJECT_NAME,
+    version=settings.VERSION,
+    description="Enterprise REST & WebSocket backend recreated from 7E.GAME / 7E.plus REA reverse-engineering analysis.",
+    lifespan=lifespan
+)
+
+# Exception handlers for standard 7E response contracts
+app.add_exception_handler(AppException, app_exception_handler)
+app.add_exception_handler(RequestValidationError, validation_exception_handler)
+app.add_exception_handler(StarletteHTTPException, http_exception_handler)
+app.add_exception_handler(Exception, unhandled_exception_handler)
+
+# CORS Middleware
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.BACKEND_CORS_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+
+
+# Mount API Routers
+app.include_router(auth_router, prefix=settings.API_V1_STR)
+app.include_router(account_router, prefix=settings.API_V1_STR)
+app.include_router(cashier_router)
+app.include_router(games_router)
+app.include_router(bets_router)
+app.include_router(fantasy_router)
+app.include_router(vip_router, prefix=settings.API_V1_STR)
+app.include_router(mail_router)
+app.include_router(festivals_router)
+app.include_router(telemetry_router)
+app.include_router(compliance_router, prefix=settings.API_V1_STR)
+app.include_router(admin_router, prefix=settings.API_V1_STR)
+app.include_router(cricket_router, prefix=settings.API_V1_STR)
+app.include_router(lottery_router)
+app.include_router(activity_router)
+app.include_router(promotion_router)
+app.include_router(live_wins_router)
+app.include_router(ws_router)
+
+
+@app.get("/health", tags=["Monitoring"])
+async def health_check():
+    return {
+        "status": "HEALTHY",
+        "version": settings.VERSION,
+        "timestamp": int(time.time() * 1000)
+    }
+
+
+@app.get("/", tags=["Root"])
+async def root():
+    return {
+        "name": settings.PROJECT_NAME,
+        "version": settings.VERSION,
+        "docs": "/docs",
+        "redoc": "/redoc"
+    }
