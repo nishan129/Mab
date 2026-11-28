@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 from sqlalchemy import desc, select, text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.config import settings
 from app.core.compliance_guard import ComplianceGuard
@@ -642,7 +642,7 @@ class CricketService(CricketLiveMixin):
     @classmethod
     def get_user_bets(cls, session: Session, user_id: int, market_type: Optional[str] = None,
                       status: Optional[str] = None, limit: int = 20, offset: int = 0) -> Dict[str, Any]:
-        query = session.query(CricketBet).filter(CricketBet.user_id == user_id)
+        query = session.query(CricketBet).options(selectinload(CricketBet.match)).filter(CricketBet.user_id == user_id)
         if market_type and market_type.upper() != "ALL":
             query = query.filter(CricketBet.market_type == market_type.upper())
         if status and status.upper() != "ALL":
@@ -651,7 +651,7 @@ class CricketService(CricketLiveMixin):
         bets = query.order_by(desc(CricketBet.placed_at)).limit(limit).offset(offset).all()
         results = []
         for bet in bets:
-            match = session.get(CricketMatch, bet.match_id)
+            match = bet.match
             results.append({
                 "id": bet.id, "betUuid": bet.bet_uuid, "matchId": bet.match_id,
                 "marketType": bet.market_type, "selectedTeam": bet.selected_team,

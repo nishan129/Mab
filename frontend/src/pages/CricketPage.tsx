@@ -154,12 +154,13 @@ export const CricketPage: React.FC = () => {
     () =>
       wsService.subscribeConnection((connected: boolean) => {
         setWsConnected(connected);
-        if (connected && !wasConnectedRef.current && activeTabRef.current !== 'MY_BETS') {
-          void loadMatches(false);
+        if (connected && !wasConnectedRef.current) {
+          if (activeTabRef.current === 'MY_BETS') void loadMyBets();
+          else void loadMatches(false);
         }
         wasConnectedRef.current = connected;
       }),
-    [loadMatches]
+    [loadMatches, loadMyBets]
   );
 
   // Subscribe once; read the current tab from a ref so we never resubscribe or use a stale tab.
@@ -184,12 +185,33 @@ export const CricketPage: React.FC = () => {
     []
   );
 
-  // Polling fallback only while the socket is down.
+  // Poll the active data only while disconnected; pause in background tabs.
   useEffect(() => {
-    if (activeTab === 'MY_BETS' || wsConnected) return;
-    const id = window.setInterval(() => void loadMatches(false), 30_000);
-    return () => window.clearInterval(id);
-  }, [activeTab, wsConnected, loadMatches]);
+    if (wsConnected) return;
+    const refresh = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (activeTab === 'MY_BETS') void loadMyBets();
+      else void loadMatches(false);
+    };
+    const id = window.setInterval(refresh, 4000);
+    const onVisible = () => { if (document.visibilityState === 'visible') refresh(); };
+    window.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', refresh);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', refresh);
+    };
+  }, [activeTab, wsConnected, loadMatches, loadMyBets]);
+
+  useEffect(() => {
+    const resync = () => {
+      if (activeTabRef.current === 'MY_BETS') void loadMyBets();
+      else void loadMatches(false);
+    };
+    window.addEventListener('realtime-resync', resync);
+    return () => window.removeEventListener('realtime-resync', resync);
+  }, [loadMatches, loadMyBets]);
 
   /* -------------------------------- Handlers -------------------------------- */
 

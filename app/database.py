@@ -26,8 +26,9 @@ engine: Engine = create_engine(
     echo=settings.DB_ECHO,
     pool_pre_ping=True,
     pool_recycle=1800,
-    pool_size=5,
-    max_overflow=10,
+    # Keep total connections bounded for small hosted Postgres plans.
+    pool_size=3,
+    max_overflow=2,
     connect_args={"connect_timeout": 5, "application_name": "sat-gaming-api"},
 )
 

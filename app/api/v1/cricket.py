@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request
 from typing import Optional
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
@@ -9,6 +9,9 @@ from app.schemas.common import success_response
 from app.services.cricket_service import CricketService
 from app.core.dependencies import get_current_user
 from app.config import settings
+from app.core.websocket_manager import ws_manager
+from app.models.wallet import Wallet
+from sqlalchemy import select
 
 router = APIRouter(prefix="/cricket", tags=["Cricket Arena & Match Betting"])
 
@@ -81,6 +84,7 @@ def get_cricket_fantasy_data(match_id: str, db: Session = Depends(get_db)):
 def place_cricket_bet(
     req: CricketBetRequest,
     request: Request,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -97,6 +101,13 @@ def place_cricket_bet(
         idempotency_key=req.idempotencyKey,
         ip_address=client_ip
     )
+    wallet = db.execute(select(Wallet).where(Wallet.user_id == current_user.id)).scalars().first()
+    if wallet:
+        background_tasks.add_task(ws_manager.push_balance_update, current_user.id,
+            float(wallet.cash_balance), float(wallet.deposit_balance), float(wallet.bonus_balance),
+            float(wallet.wager_requirement), float(wallet.total_balance))
+    background_tasks.add_task(ws_manager.send_personal_json, current_user.id,
+        {"type": "bet_update", "code": "BET_UPDATE", "data": {"bet": result}})
     return success_response(data=result, message="Cricket wager processed successfully")
 
 

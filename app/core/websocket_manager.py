@@ -32,7 +32,10 @@ class WebSocketManager:
             dead_sockets = []
             for connection in self.active_connections[user_id]:
                 try:
-                    await connection.send_text(json.dumps(message))
+                    payload = dict(message)
+                    if "code" in payload and "type" not in payload:
+                        payload["type"] = payload["code"].lower()
+                    await connection.send_text(json.dumps(payload))
                 except Exception as e:
                     logger.warning(f"Error sending message to user {user_id}: {e}")
                     dead_sockets.append(connection)

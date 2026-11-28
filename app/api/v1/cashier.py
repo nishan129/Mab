@@ -5,6 +5,7 @@ import mimetypes
 import logging
 from sqlalchemy.orm import Session
 from sqlalchemy import select
+from starlette.concurrency import run_in_threadpool
 from app.models.wallet import Wallet
 from app.models.payment import WithdrawalOrder, PayoutMethod
 from app.models.inventory import MailMessage
@@ -142,7 +143,7 @@ async def apply_withdrawal(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    result = WalletService.apply_withdrawal(db, current_user.id, req, idempotency_key=x_idempotency_key)
+    result = await run_in_threadpool(WalletService.apply_withdrawal, db, current_user.id, req, idempotency_key=x_idempotency_key)
     if result.get("created"):
         # The withdrawal and reservation are committed atomically by the service.
         # Failure to persist a secondary notice must not turn a successful financial
@@ -184,8 +185,8 @@ async def cancel_withdrawal(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    result = WalletService.cancel_withdrawal(db, current_user.id, req.orderId)
-    wallet = db.execute(select(Wallet).where(Wallet.user_id == current_user.id)).scalars().first()
+    result = await run_in_threadpool(WalletService.cancel_withdrawal, db, current_user.id, req.orderId)
+    wallet = await run_in_threadpool(lambda: db.execute(select(Wallet).where(Wallet.user_id == current_user.id)).scalars().first())
     if wallet:
         await ws_manager.push_balance_update(current_user.id, float(wallet.cash_balance), float(wallet.deposit_balance), float(wallet.bonus_balance), float(wallet.wager_requirement), float(wallet.total_balance))
     message = f"Withdrawal {req.orderId} was cancelled and the reserved funds were returned to your wallet."

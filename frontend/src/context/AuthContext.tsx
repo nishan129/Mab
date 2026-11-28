@@ -120,11 +120,14 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const handleAuthExpired = () => {
       logout();
     };
+    const handleRealtimeResync = () => { if (localStorage.getItem('7e_token')) void refreshAccount(); };
     window.addEventListener('auth-expired', handleAuthExpired);
+    window.addEventListener('realtime-resync', handleRealtimeResync);
 
     return () => {
       unsubWs();
       window.removeEventListener('auth-expired', handleAuthExpired);
+      window.removeEventListener('realtime-resync', handleRealtimeResync);
     };
   }, [token, refreshAccount]);
 

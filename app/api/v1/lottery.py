@@ -15,6 +15,7 @@ from app.core.dependencies import get_current_user
 from app.core.websocket_manager import ws_manager
 from app.models.wallet import Wallet
 from sqlalchemy import select
+from starlette.concurrency import run_in_threadpool
 
 router = APIRouter(prefix="/api/v1/lottery", tags=["Lottery & Win Go"])
 
@@ -35,8 +36,8 @@ async def place_lottery_bet(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    res = LotteryService.place_bet(db, current_user.id, req, idempotency_key=idempotency_key)
-    wallet = db.execute(select(Wallet).where(Wallet.user_id == current_user.id)).scalars().first()
+    res = await run_in_threadpool(LotteryService.place_bet, db, current_user.id, req, idempotency_key=idempotency_key)
+    wallet = await run_in_threadpool(lambda: db.execute(select(Wallet).where(Wallet.user_id == current_user.id)).scalars().first())
     if wallet:
         await ws_manager.push_balance_update(
             current_user.id,

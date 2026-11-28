@@ -1,62 +1,81 @@
+import asyncio
 import json
 import logging
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from starlette.concurrency import run_in_threadpool
 from app.core.security import decode_token
 from app.core.websocket_manager import ws_manager
 from app.database import SessionLocal
+from app.config import settings
 from sqlalchemy.exc import SQLAlchemyError
 
 logger = logging.getLogger(__name__)
-
 router = APIRouter(prefix="", tags=["Real-Time WebSocket Gateway"])
 
 
-@router.websocket("/ws/og/ws/{acv}")
-async def websocket_gateway_endpoint(websocket: WebSocket, acv: str):
-    # 1. Validate session token <acv>
-    try:
+async def _serve(websocket: WebSocket, token: str | None):
+    origin = websocket.headers.get("origin")
+    allowed = {str(value).rstrip("/") for value in settings.BACKEND_CORS_ORIGINS}
+    if origin and origin.rstrip("/") not in allowed:
+        await websocket.close(code=1008)
+        return
+    if not token:
+        await websocket.close(code=1008)
+        return
+    def validate_token():
+        # Unit tests use isolated SQLite dependency overrides; avoid touching the
+        # production engine and still verify the JWT signature and expiry.
+        if settings.TESTING:
+            return decode_token(token)
         with SessionLocal() as session:
-            payload = decode_token(acv, session)
+            return decode_token(token, session)
+    try:
+        payload = await run_in_threadpool(validate_token)
     except SQLAlchemyError:
-        logger.error("WebSocket token validation could not reach PostgreSQL")
+        logger.exception("WebSocket authentication database check failed")
         await websocket.close(code=1011)
         return
     if not payload:
-        logger.warning("WebSocket handshake rejected: invalid token")
         await websocket.close(code=1008)
         return
-
     try:
         user_id = int(payload.get("sub"))
     except (ValueError, TypeError):
         await websocket.close(code=1008)
         return
 
-    # 2. Register connection
     await ws_manager.connect(user_id, websocket)
-
     try:
         while True:
-            text_data = await websocket.receive_text()
-            
-            # 3. Heartbeat processing
-            if text_data.strip().lower() == "ping":
-                await websocket.send_text("pong")
-                continue
-
             try:
-                msg = json.loads(text_data)
-                code = msg.get("code")
-                if code == "PING":
-                    await websocket.send_text(json.dumps({"code": "PONG"}))
-                elif code == "INIT":
-                    # Send INIT response sync
-                    await ws_manager.send_init_event(websocket)
-            except json.JSONDecodeError:
-                pass
-
+                raw = await asyncio.wait_for(websocket.receive_text(), timeout=22)
+                if raw.strip().lower() == "ping":
+                    await websocket.send_text("pong")
+                    continue
+                try:
+                    msg = json.loads(raw)
+                    if msg.get("code") == "PING" or msg.get("type") == "ping":
+                        await websocket.send_json({"code": "PONG", "type": "pong"})
+                    elif msg.get("code") == "INIT":
+                        await ws_manager.send_init_event(websocket)
+                except (json.JSONDecodeError, AttributeError):
+                    continue
+            except asyncio.TimeoutError:
+                await websocket.send_json({"type": "ping"})
     except WebSocketDisconnect:
+        pass
+    except Exception:
+        logger.exception("WebSocket connection failed for user %s", user_id)
+    finally:
         ws_manager.disconnect(user_id, websocket)
-    except Exception as e:
-        logger.error(f"WebSocket error for user {user_id}: {e}")
-        ws_manager.disconnect(user_id, websocket)
+
+
+@router.websocket("/ws")
+async def websocket_endpoint(websocket: WebSocket, token: str | None = None):
+    await _serve(websocket, token)
+
+
+# Preserve compatibility with clients still using the original route.
+@router.websocket("/ws/og/ws/{acv}")
+async def websocket_gateway_endpoint(websocket: WebSocket, acv: str):
+    await _serve(websocket, acv)

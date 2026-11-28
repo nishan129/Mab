@@ -137,7 +137,7 @@ export const CricketBettingModal: React.FC<CricketBettingModalProps> = ({
   onBetPlaced,
   onOpenHistory,
 }) => {
-  const { wallet, isAuthenticated } = useAuth();
+  const { wallet, isAuthenticated, updateBalanceLocally } = useAuth();
   const [selection, setSelection] = useState<Selection | null>(null);
   const [stake, setStake] = useState('500');
   const [multiplier, setMultiplier] = useState(1);
@@ -180,7 +180,16 @@ export const CricketBettingModal: React.FC<CricketBettingModalProps> = ({
     }
     setIsPlacing(true);
     setError(null);
+    const previousCash = wallet?.cash ?? 0;
+    const previousBonus = wallet?.bonus ?? 0;
+    const optimisticLiability = selection.side === 'LAY' ? numericStake * (selection.odds - 1) : numericStake;
+    let optimisticallyUpdated = false;
     try {
+      if (wallet) {
+        const cashSpend = Math.min(previousCash, optimisticLiability);
+        updateBalanceLocally(previousCash - cashSpend, previousBonus - (optimisticLiability - cashSpend));
+        optimisticallyUpdated = true;
+      }
       await cricketService.placeBet({
         matchId: match.id,
         marketType: selection.marketType,
@@ -193,6 +202,7 @@ export const CricketBettingModal: React.FC<CricketBettingModalProps> = ({
       onBetPlaced?.();
       return true;
     } catch (submitError) {
+      if (optimisticallyUpdated) updateBalanceLocally(previousCash, previousBonus);
       setError(submitError instanceof Error ? submitError.message : 'Bet could not be placed.');
       return false;
     } finally {
