@@ -34,6 +34,9 @@ import logging
 from datetime import datetime
 from typing import Any, Callable, Dict, Optional, Set
 
+from sqlalchemy import or_ 
+from datetime import timedelta
+
 from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
@@ -47,9 +50,11 @@ logger = logging.getLogger("cricket_live")
 router = APIRouter(prefix="/cricket/live", tags=["cricket-live"])
 
 
-def _signature(m: Dict[str, Any]) -> tuple:
+def _signature(m):
+    mk = m["markets"]
+    def mkt(x): return (x["status"], x["homeOdds"], x["awayOdds"], x["winningTeam"], x["orderPlacementEnabled"])
     return (m["category"], m["statusText"], m["home"]["score"], m["away"]["score"], m["liveSummary"],
-            m["markets"]["tossWinner"]["winningTeam"], m["markets"]["matchWinner"]["winningTeam"])
+            m["isLive"], mkt(mk["tossWinner"]), mkt(mk["matchWinner"]))
 
 
 class LiveScoreBroadcaster:
@@ -101,7 +106,8 @@ def _poll_once(session_factory: Callable, watermark: Optional[datetime]):
             sync_error = exc
         query = session.query(CricketMatch).filter(CricketMatch.id.like(f"{PROVIDER_MATCH_PREFIX}%"))
         if watermark:
-            query = query.filter(CricketMatch.updated_at > watermark)
+            query = query.filter(or_(CricketMatch.updated_at > watermark - timedelta(seconds=5),
+                                 CricketMatch.is_completed.is_(False)))
         rows = query.all()
         payload = [CricketService._to_match_dict(row) for row in rows]
         new_mark = max((row.updated_at for row in rows if row.updated_at), default=watermark)

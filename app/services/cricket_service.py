@@ -1,12 +1,14 @@
 import logging
 import json
 import math
+from re import match
 import uuid
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
+from alembic.command import history
 import httpx
 from sqlalchemy import desc, select, text
 from sqlalchemy.exc import IntegrityError
@@ -23,6 +25,12 @@ from app.models.wallet import Wallet
 from app.services.cricket_exchange import calculate as calculate_exchange_bet, predict_match, prices as exchange_prices
 # Live-score engine: _score_for, _to_match_dict, sync_live_matches and their helpers live here.
 from app.services.cricket_live_mixin import CricketLiveMixin 
+
+from app.services.cricket_exchange import (calculate as calculate_exchange_bet, calculate_exact,
+    predict_match, prices as exchange_prices, build_ratings_map, lay_from_back, settle as settle_bet, void_refund)
+from app.services.cricket_live_mixin import (CricketLiveMixin, PROVIDER_MATCH_PREFIX,
+    CRICAPI_CURRENT_MATCHES, CRICAPI_MATCH_INFO)
+MAX_LAY_LIABILITY = Decimal(str(getattr(settings, "CRICKET_MAX_LIABILITY", 100000)))
 
 logger = logging.getLogger("cricket_service")
 PROVIDER_MATCH_PREFIX = "cric_api_"
@@ -162,16 +170,6 @@ class CricketService(CricketLiveMixin):
                 "potentialProfitLossByWinner": {team: round(float(value), 2) for team, value in pnl.items()},
                 "maximumLiability": round(sum(float(b.liability) for b in bets), 2)}
 
-    @staticmethod
-    def _find_winner(value: Any, home_code: str, home_name: str, away_code: str, away_name: str) -> Optional[str]:
-        name = str(value or "").strip().casefold()
-        if not name:
-            return None
-        if name == home_code.casefold() or name == home_name.casefold() or home_name.casefold() in name:
-            return home_code
-        if name == away_code.casefold() or name == away_name.casefold() or away_name.casefold() in name:
-            return away_code
-        return None
 
     @staticmethod
     def _parse_datetime(value: Any) -> Optional[datetime]:
@@ -319,14 +317,13 @@ class CricketService(CricketLiveMixin):
         }
 
     @staticmethod
-    def _quote_from_back(back: Optional[float]) -> Dict[str, Optional[float]]:
+    def _quote_from_back(back):
         if back is None:
             return {"back": None, "lay": None}
-        fair = float(back) / (1 - 0.04 / 2)
-        return {"back": float(back), "lay": round(fair * (1 + 0.04 / 2), 3)}
+        return {"back": float(back), "lay": lay_from_back(back)}
 
     @staticmethod
-    def _apply_prediction_prices(session: Session, match: CricketMatch) -> Optional[Dict[str, Any]]:
+    def _apply_prediction_prices(session: Session, match: CricketMatch, ratings_map=None) -> Optional[Dict[str, Any]]:
         initial = cricket_market_bettability(
             match, "MATCH_WINNER", None, None, None,
             winner=match.match_winner, market_status=match.match_status,
@@ -336,8 +333,11 @@ class CricketService(CricketLiveMixin):
             if match.match_status not in {"SETTLED", "VOID"}:
                 match.match_status = "SUSPENDED"
             return None
-        history = session.query(CricketMatch).filter(CricketMatch.is_completed.is_(True), CricketMatch.match_winner.is_not(None)).all()
-        prediction = predict_match(history, match)
+        if ratings_map is None:
+            history = session.query(CricketMatch).filter(
+                CricketMatch.is_completed.is_(True), CricketMatch.match_winner.is_not(None)).all()
+            ratings_map = build_ratings_map(history)
+        prediction = predict_match([], match, ratings_map)
         try:
             home = exchange_prices(prediction["probabilities"][match.home_code.upper()])
             away = exchange_prices(prediction["probabilities"][match.away_code.upper()])
@@ -370,8 +370,11 @@ class CricketService(CricketLiveMixin):
         elif category and category.upper() != "ALL":
             query = query.filter(CricketMatch.category == category.upper())
         matches = query.all()
+        history = session.query(CricketMatch).filter(
+                        CricketMatch.is_completed.is_(True), CricketMatch.match_winner.is_not(None)).all()
+        ratings_map = build_ratings_map(history)
         for match in matches:
-            cls._apply_prediction_prices(session, match)
+            cls._apply_prediction_prices(session, match, ratings_map)
         # Keep live/today first, then upcoming (nearest first), then historical
         # results newest first. The timestamp is stored in UTC-naive form.
         today = datetime.now(timezone.utc).astimezone(CRICKET_LOCAL_TZ).date()
@@ -387,8 +390,7 @@ class CricketService(CricketLiveMixin):
             return (1, 0, -scheduled.replace(tzinfo=timezone.utc).timestamp())
         matches.sort(key=ordering)
         response = [cls._to_match_dict(match) for match in matches]
-        if any(session.is_modified(match, include_collections=False) for match in matches):
-            session.commit()
+        session.rollback()          
         return response
 
     @classmethod
@@ -407,75 +409,50 @@ class CricketService(CricketLiveMixin):
         return response
 
     @classmethod
-    def _settle_market(cls, session: Session, match: CricketMatch, market_type: str, winning_team: Optional[str], void: bool = False) -> List[Dict[str, Any]]:
-        events: List[Dict[str, Any]] = []
-        bets = session.execute(
-            select(CricketBet).where(CricketBet.match_id == match.id, CricketBet.market_type == market_type, CricketBet.status == "PENDING").with_for_update()
-        ).scalars().all()
+    def _settle_market(cls, session, match, market_type, winning_team, void=False):
+        events = []
+        if not void and not winning_team:
+            return events                      # never settle without a verified result
+        bets = session.execute(select(CricketBet).where(
+            CricketBet.match_id == match.id, CricketBet.market_type == market_type,
+            CricketBet.status == "PENDING").with_for_update()).scalars().all()
         for bet in bets:
             wallet = session.execute(select(Wallet).where(Wallet.user_id == bet.user_id).with_for_update()).scalars().first()
             if not wallet:
-                logger.error("Cannot settle cricket bet %s because the user wallet is missing", bet.bet_uuid)
+                logger.error("Cannot settle cricket bet %s: wallet missing", bet.bet_uuid)
                 continue
-            now = datetime.utcnow()
+            now, stake = datetime.utcnow(), Decimal(bet.bet_amount)
             if void:
-                refund = Decimal(bet.bet_amount)
+                refund = void_refund(bet.cash_stake, bet.bonus_stake)      # exactly what was debited (LAY: liability!)
                 wallet.cash_balance = Decimal(wallet.cash_balance) + Decimal(bet.cash_stake)
                 wallet.bonus_balance = Decimal(wallet.bonus_balance) + Decimal(bet.bonus_stake)
-                wallet.wager_requirement = Decimal(wallet.wager_requirement) + Decimal(bet.bet_amount)
-                wallet.lifetime_bet = max(Decimal("0.00"), Decimal(wallet.lifetime_bet) - Decimal(bet.bet_amount))
-                bet.refund_amount = refund
-                bet.win_amount = Decimal("0.00")
-                bet.multiplier = 0
-                bet.status = "REFUNDED"
-                bet.winning_team = None
-                master_status = "CANCELLED"
+                wallet.wager_requirement = Decimal(wallet.wager_requirement) + stake
+                wallet.lifetime_bet = max(Decimal("0.00"), Decimal(wallet.lifetime_bet) - stake)
+                bet.refund_amount, bet.win_amount, bet.multiplier = refund, Decimal("0.00"), 0
+                bet.status, bet.winning_team, pnl, master_status = "REFUNDED", None, Decimal("0.00"), "CANCELLED"
             else:
-                won = bet.selected_team.casefold() == str(winning_team).casefold()
-                stake = Decimal(bet.bet_amount)
-                liability = Decimal(bet.liability)
-                if bet.bet_type == "BACK":
-                    pnl = (stake * (Decimal(str(bet.odds)) - 1)).quantize(Decimal("0.01")) if won else -stake
-                    payout = (stake * Decimal(str(bet.odds))).quantize(Decimal("0.01")) if won else Decimal("0.00")
-                else:
-                    # The lay liability was reserved at placement. When the selection loses,
-                    # release that reserve and credit the layer's stake-sized profit.
-                    pnl = -liability if won else stake
-                    payout = Decimal("0.00") if won else (liability + stake).quantize(Decimal("0.01"))
+                selection_won = bet.selected_team.casefold() == str(winning_team).casefold()
+                pnl, payout = settle_bet(bet.bet_type, stake, Decimal(str(bet.odds)), Decimal(bet.liability), selection_won)
                 if payout:
                     wallet.cash_balance = Decimal(wallet.cash_balance) + payout
                 if pnl > 0:
                     wallet.lifetime_win = Decimal(wallet.lifetime_win) + pnl
                     wallet.best_win = max(Decimal(wallet.best_win), pnl)
                     wallet.best_multiplier = max(Decimal(wallet.best_multiplier), Decimal(str(bet.odds)))
-                bet.actual_profit_loss = pnl
-                bet.win_amount = payout
-                bet.refund_amount = Decimal("0.00")
-                bet.multiplier = Decimal(str(bet.odds)) if ((bet.bet_type == "BACK" and won) or (bet.bet_type == "LAY" and not won)) else Decimal("0.00")
-                bet.status = "WON" if pnl > 0 else "LOST"
-                bet.winning_team = winning_team
-                master_status = "SETTLED"
+                bet.actual_profit_loss, bet.win_amount, bet.refund_amount = pnl, payout, Decimal("0.00")
+                bet.multiplier = Decimal(str(bet.odds)) if pnl > 0 else Decimal("0.00")
+                bet.status, bet.winning_team, master_status = ("WON" if pnl > 0 else "LOST"), winning_team, "SETTLED"
             bet.settled_at = now
             if bet.master_bet_id:
                 master = session.execute(select(Bet).where(Bet.id == bet.master_bet_id).with_for_update()).scalars().first()
                 if master:
-                    master.status = master_status
-                    master.win_amount = bet.win_amount
-                    master.refund_amount = bet.refund_amount
-                    master.actual_profit_loss = Decimal("0.00") if void else pnl
+                    master.status, master.win_amount, master.refund_amount = master_status, bet.win_amount, bet.refund_amount
+                    master.actual_profit_loss, master.multiplier, master.settled_at = pnl, bet.multiplier, now
                     master.result = "VOID" if void else str(winning_team)
-                    master.multiplier = bet.multiplier
-                    master.settled_at = now
-            events.append({
-                "userId": bet.user_id,
-                "betId": bet.id,
-                "status": bet.status,
-                "cash": float(wallet.cash_balance),
-                "deposit": float(wallet.deposit_balance),
-                "bonus": float(wallet.bonus_balance),
-                "wagerReq": float(wallet.wager_requirement),
-                "balance": float(wallet.cash_balance + wallet.bonus_balance),
-            })
+            events.append({"userId": bet.user_id, "betId": bet.id, "status": bet.status,
+                            "cash": float(wallet.cash_balance), "deposit": float(wallet.deposit_balance),
+                            "bonus": float(wallet.bonus_balance), "wagerReq": float(wallet.wager_requirement),
+                            "balance": float(wallet.cash_balance + wallet.bonus_balance)})
         return events
 
     @classmethod
@@ -562,8 +539,12 @@ class CricketService(CricketLiveMixin):
         if not wallet:
             raise BadRequestException("Player wallet not found")
         amount = Decimal(str(bet_amount)).quantize(Decimal("0.01"))
-        calculation = calculate_exchange_bet(bet_type, float(amount), float(market_odds))
-        reserved = Decimal(str(calculation["liability"])).quantize(Decimal("0.01"))
+        # calculation = calculate_exchange_bet(bet_type, float(amount), float(market_odds))
+        calculation = calculate_exact(bet_type, amount, Decimal(str(market_odds)))
+        reserved = calculation["liability"]
+        if reserved > MAX_LAY_LIABILITY:
+            raise BadRequestException("Maximum liability per bet exceeded")
+        # reserved = Decimal(str(calculation["liability"])).quantize(Decimal("0.01"))
         cash_stake = min(Decimal(wallet.cash_balance), reserved)
         bonus_stake = reserved - cash_stake
         if cash_stake + Decimal(wallet.bonus_balance) < reserved:
@@ -580,7 +561,7 @@ class CricketService(CricketLiveMixin):
             bet_uuid=f"cric_{uuid.uuid4().hex}", user_id=user_id, match_id=match.id,
             market_type=market_type, selected_team=team, odds=float(market_odds),
             bet_type=bet_type, bet_amount=amount, cash_stake=cash_stake, bonus_stake=bonus_stake,
-            liability=reserved, potential_profit=Decimal(str(calculation["potentialProfit"])),
+            liability=reserved, potential_profit=calculation["potentialProfit"],
             win_amount=Decimal("0.00"), refund_amount=Decimal("0.00"), multiplier=0,
             status="PENDING", winning_team=None, idempotency_key=idempotency_key,
             ip_address=ip_address, placed_at=datetime.utcnow(), settled_at=None,
@@ -603,7 +584,7 @@ class CricketService(CricketLiveMixin):
             game_type=market_type, round_number=match.id,
             selected_option=f"{team} · {bet_type}",
             idempotency_key=idempotency_key,
-            bet_amount=amount, win_amount=Decimal("0.00"), refund_amount=Decimal("0.00"),
+            bet_amount=reserved, win_amount=Decimal("0.00"), refund_amount=Decimal("0.00"),
             multiplier=Decimal("0.00"), status="PENDING", placed_at=bet.placed_at, settled_at=None,
         )
         session.add(master)

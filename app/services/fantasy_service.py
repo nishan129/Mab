@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from typing import List, Dict, Any, Optional, Tuple
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy import select
-
+from decimal import Decimal
 from app.models.fantasy import FantasyMatch, FantasyContest, FantasyEntry
 from app.models.wallet import Wallet
 from app.schemas.fantasy import (
@@ -88,7 +88,8 @@ class FantasyService:
     @classmethod
     def join_contest(cls, session: Session, user_id: int, req: JoinContestRequest) -> Dict[str, Any]:
         stmt = select(FantasyContest).where(FantasyContest.contest_id == req.contestId)
-        contest = session.execute(stmt).scalars().first()
+        contest = session.execute(select(FantasyContest).where(FantasyContest.contest_id == req.contestId)
+                          .with_for_update()).scalars().first()
         if not contest:
             raise BadRequestException("Fantasy contest not found")
 
@@ -98,7 +99,13 @@ class FantasyService:
         fee = float(contest.entry_fee)
 
         wallet_stmt = select(Wallet).where(Wallet.user_id == user_id)
-        wallet = session.execute(wallet_stmt).scalars().first()
+        wallet = session.execute(select(Wallet).where(Wallet.user_id == user_id).with_for_update()).scalars().first()
+        fee = Decimal(str(contest.entry_fee)).quantize(Decimal("0.01"))
+        cash = min(Decimal(wallet.cash_balance), fee); bonus = fee - cash
+        if Decimal(wallet.bonus_balance) < bonus:
+            raise BadRequestException(f"Insufficient funds for entry fee (Required: ₹{fee:.2f})")
+        wallet.cash_balance = Decimal(wallet.cash_balance) - cash
+        wallet.bonus_balance = Decimal(wallet.bonus_balance) - bonus
         if not wallet:
             raise BadRequestException("User wallet not found")
 
