@@ -1,120 +1,174 @@
+"""Catalog + launching. Method names/return keys mirror your existing GameService."""
+import logging
+import threading
+import time
+import uuid
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import AppException
-from app.models.game import Game
-from app.schemas.betting import GameLaunchRequest, GameLaunchResponse, PlayGameRequest
+from app.clock import utcnow
+from app.config import settings
+from app.engines import engine_for
+from app.exceptions import AppException
+from app.games_config import GAME_DURATIONS, lock_seconds
+from app.models import Game, GameSession
+from app.money import from_cents
+from app.services.round_services import RoundService
+
+log = logging.getLogger("edugame.games")
+
+
+def _like_escape(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 class GameService:
-    @staticmethod
-    def ensure_internal_game_catalog(session: Session) -> None:
-        """Materialize catalog entries for the lottery rounds with a real backend engine."""
-        from app.services.lottery_service import GAME_DURATIONS
+    _cache: Dict[tuple, tuple] = {}
+    _cache_lock = threading.Lock()
 
-        game_types = list(GAME_DURATIONS)
-        existing = set(session.execute(select(Game.id).where(Game.id.in_(game_types))).scalars().all()) if game_types else set()
-        pending = []
-        for game_type, duration in GAME_DURATIONS.items():
-            if game_type in existing:
+    # ---- catalog ---------------------------------------------------------------------
+    @classmethod
+    def invalidate_cache(cls) -> None:
+        with cls._cache_lock:
+            cls._cache.clear()
+
+    @classmethod
+    def ensure_internal_game_catalog(cls, session: Session) -> int:
+        """Idempotent seeding. Game.id is the primary key, so duplicates are impossible; each insert
+        is in its own savepoint so a concurrent first-start race just skips the loser."""
+        existing = set(session.execute(select(Game.id)).scalars())
+        created = 0
+        for game_id, duration in GAME_DURATIONS.items():
+            if game_id in existing:
                 continue
             minutes, seconds = divmod(duration, 60)
             cadence = f"{minutes} min" if minutes else f"{seconds} sec"
-            if game_type.startswith("wingo_"):
-                name = f"Win Go {cadence}"
-            elif game_type.startswith("5d_"):
-                name = f"5D {cadence}"
-            elif game_type.startswith("k3_"):
-                name = f"K3 {cadence}"
-            else:
-                name = f"MotoRace {cadence}"
-            pending.append(Game(
-                id=game_type,
-                name=name,
-                provider="INTERNAL",
-                category="LOTTERY",
-                is_hot=game_type in {"wingo_30s", "wingo_1min"},
-                is_new=False,
-                min_bet=1.00,
-                max_bet=50000.00,
-                rtp=98.00,
-                status="ACTIVE",
-            ))
-        if not pending:
-            return
-        session.add_all(pending)
-        try:
-            session.commit()
-        except IntegrityError:
-            # Concurrent first requests can attempt the same insert. The unique game
-            # IDs make one insert authoritative; the other request can safely reread.
-            session.rollback()
+            engine = engine_for(game_id)
+            try:
+                with session.begin_nested():
+                    session.add(Game(
+                        id=game_id, name=f"{engine.title} {cadence}", provider="INTERNAL", category="LOTTERY",
+                        is_hot=game_id in {"wingo_30s", "wingo_1min"}, is_new=False,
+                        min_bet=100, max_bet=5_000_000, rtp=round(engine.nominal_rtp * 100, 2), status="ACTIVE",
+                        duration_seconds=duration, lock_seconds=lock_seconds(duration)))
+                    session.flush()
+                created += 1
+            except IntegrityError:
+                pass
+        session.commit()
+        if created:
+            cls.invalidate_cache()
+            log.info("catalog seeded: %s new games", created)
+        return created
 
     @classmethod
-    def get_game_list(
-        cls,
-        session: Session,
-        category: Optional[str] = None,
-        provider: Optional[str] = None,
-        search: Optional[str] = None,
-    ) -> List[Dict[str, Any]]:
-        cls.ensure_internal_game_catalog(session)
+    def get_game_list(cls, session: Session, category: Optional[str] = None, provider: Optional[str] = None,
+                      search: Optional[str] = None) -> List[Dict[str, Any]]:
+        key = ((category or "").upper(), (provider or "").upper(), (search or "").strip().lower())
+        now = time.monotonic()
+        with cls._cache_lock:
+            hit = cls._cache.get(key)
+            if hit and hit[0] > now:
+                return [dict(g) for g in hit[1]]
+
         query = select(Game).where(Game.status == "ACTIVE")
         if category and category.upper() != "ALL":
-            query = query.where(Game.is_hot == True) if category.upper() == "HOT" else query.where(Game.category == category.upper())
+            query = query.where(Game.is_hot.is_(True)) if category.upper() == "HOT" \
+                else query.where(Game.category == category.upper())
         if provider:
             query = query.where(Game.provider == provider.upper())
-        if search:
-            query = query.where(Game.name.ilike(f"%{search}%"))
-
+        if search and search.strip():
+            query = query.where(Game.name.ilike(f"%{_like_escape(search.strip())}%", escape="\\"))
         games = session.execute(query.order_by(Game.category, Game.name, Game.id)).scalars().all()
-        return [
-            {
-                "gameId": game.id,
-                "gameName": game.name,
-                "provider": game.provider,
-                "category": game.category,
-                "iconUrl": game.icon_url,
-                "isHot": game.is_hot,
-                "isNew": game.is_new,
-                "minBet": float(game.min_bet),
-                "maxBet": float(game.max_bet),
-                "rtp": float(game.rtp),
-            }
-            for game in games
-        ]
+        data = [{
+            "gameId": g.id, "gameName": g.name, "provider": g.provider, "category": g.category,
+            "iconUrl": g.icon_url, "isHot": g.is_hot, "isNew": g.is_new,
+            "minBet": from_cents(g.min_bet), "maxBet": from_cents(g.max_bet), "rtp": float(g.rtp),
+        } for g in games]
+        with cls._cache_lock:
+            cls._cache[key] = (now + settings.catalog_cache_seconds, data)
+        return [dict(g) for g in data]
+
+    # ---- launching ---------------------------------------------------------------------
+    @staticmethod
+    def game_config(session: Session, game: Game, now: datetime) -> Dict[str, Any]:
+        return {
+            "gameName": game.name, "minBet": from_cents(game.min_bet), "maxBet": from_cents(game.max_bet),
+            "durationSeconds": game.duration_seconds, "lockSeconds": game.lock_seconds,
+            "rules": engine_for(game.id).describe(),
+            "currentRound": RoundService.current_round_info(session, game, now),
+        }
+
+    @classmethod
+    def launch_game(cls, session: Session, user_id: int, game_id: str, now: Optional[datetime] = None) -> Dict:
+        """user_id comes from the authenticated token (never from the request body)."""
+        now = now or utcnow()
+        game = session.get(Game, game_id)
+        if game is None:
+            raise AppException(404, "Game not found", "ERR_GAME_NOT_FOUND")
+        if game.status != "ACTIVE":
+            raise AppException(409, "Game is not available", "ERR_GAME_UNAVAILABLE")
+
+        find = select(GameSession).where(GameSession.user_id == user_id, GameSession.game_id == game_id,
+                                         GameSession.status == "ACTIVE")
+        active = session.execute(find).scalar_one_or_none()
+        launch_status = "RESUMED"
+        if active is not None and active.expires_at <= now:
+            active.status, active.ended_at = "ENDED", now
+            session.flush()                           # free the unique "one active session" slot first
+            active = None
+        if active is None:
+            launch_status = "LAUNCHED"
+            try:
+                with session.begin_nested():
+                    active = GameSession(id=str(uuid.uuid4()), user_id=user_id, game_id=game_id, status="ACTIVE",
+                                         created_at=now, expires_at=now + timedelta(minutes=settings.session_ttl_minutes))
+                    session.add(active)
+                    session.flush()
+            except IntegrityError:                    # concurrent launch won: reuse its session
+                active = session.execute(find).scalar_one()
+                launch_status = "RESUMED"
+        session.commit()
+        log.info("game %s user=%s game=%s session=%s", launch_status, user_id, game_id, active.id)
+        return {"gameId": game_id, "sessionId": active.id, "status": launch_status,
+                "expiresAt": active.expires_at.isoformat(), "config": cls.game_config(session, game, now)}
 
     @staticmethod
-    def launch_game(session: Session, user_id: int, req: GameLaunchRequest) -> GameLaunchResponse:
-        raise AppException(
-            status=503,
-            message="Game provider integration is not configured",
-            message_code="ERR_PROVIDER_UNAVAILABLE",
-        )
+    def end_session(session: Session, user_id: int, session_id: str) -> None:
+        gs = session.get(GameSession, session_id)
+        if gs is None or gs.user_id != user_id:
+            raise AppException(404, "Session not found", "ERR_SESSION_NOT_FOUND")
+        if gs.status == "ACTIVE":
+            gs.status, gs.ended_at = "ENDED", utcnow()
+            session.commit()
+
+    # ---- compatibility wrappers for your existing method names ------------------------------
+    @staticmethod
+    def single_wallet_debit(session: Session, user_id: int, game_id: str, bet_amount: int, transaction_id: str):
+        """Internal 'provider' wallet call. Prefer bet_service.place_bet (bet + debit in one transaction)."""
+        from app.services.wallet_service import WalletService
+        tx, replayed = WalletService.debit(session, user_id, bet_amount, transaction_id, reference=f"game:{game_id}")
+        session.commit()
+        return {"transactionId": tx.tx_id, "balance": from_cents(tx.balance_after), "duplicate": replayed}
 
     @staticmethod
-    def single_wallet_debit(session: Session, user_id: int, game_id: str, bet_amount: float, transaction_id: str) -> Dict[str, Any]:
-        raise AppException(
-            status=503,
-            message="Provider wallet callbacks are disabled until signed provider credentials are configured",
-            message_code="ERR_PROVIDER_UNAVAILABLE",
-        )
-
-    @staticmethod
-    def single_wallet_credit(session: Session, user_id: int, game_id: str, win_amount: float, transaction_id: str) -> Dict[str, Any]:
-        raise AppException(
-            status=503,
-            message="Provider wallet callbacks are disabled until signed provider credentials are configured",
-            message_code="ERR_PROVIDER_UNAVAILABLE",
-        )
-
-    @staticmethod
-    def play_game_simulation(session: Session, user_id: int, req: PlayGameRequest) -> Dict[str, Any]:
-        raise AppException(
-            status=503,
-            message="No result engine is configured for this game",
-            message_code="ERR_GAME_ENGINE_UNAVAILABLE",
-        )
+    def single_wallet_credit(session: Session, user_id: int, game_id: str, win_amount: int, transaction_id: str):
+        """Credits are only allowed for a bet that is WON, belongs to this user/game, and whose payout
+        equals win_amount - i.e. the result is validated before any money moves. `transaction_id` is the bet id."""
+        from app.models import Bet
+        from app.services.wallet_service import WalletService
+        try:
+            bet = session.get(Bet, int(transaction_id))
+        except ValueError:
+            bet = None
+        if bet is None or bet.user_id != user_id or bet.game_id != game_id or bet.status != "WON" \
+                or bet.payout != win_amount:
+            raise AppException(422, "No verified winning bet matches this credit", "ERR_PAYOUT_NOT_VERIFIED")
+        tx, replayed = WalletService.credit(session, user_id, win_amount, f"credit:bet:{bet.id}",
+                                            reference=f"bet:{bet.id}")
+        session.commit()
+        return {"transactionId": tx.tx_id, "balance": from_cents(tx.balance_after), "duplicate": replayed}

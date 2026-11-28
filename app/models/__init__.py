@@ -5,6 +5,8 @@ from app.models.wallet import Wallet, WalletTransaction
 from app.models.payment import PaymentOrder, DepositUtrClaim, PayoutMethod, WithdrawalOrder, WithdrawalLedger
 from app.models.betting import Bet
 from app.models.game import Game
+from app.models.gamesession import GameSession
+from app.models.round import Round
 from app.models.fantasy import FantasyMatch, FantasyContest, FantasyEntry
 from app.models.vip import VipLevel, UserVipProgress
 from app.models.inventory import UserBagItem, MailMessage, UserFavorite
@@ -29,6 +31,8 @@ __all__ = [
     "WithdrawalLedger",
     "Bet",
     "Game",
+    "GameSession",
+    "Round",
     "FantasyMatch",
     "FantasyContest",
     "FantasyEntry",

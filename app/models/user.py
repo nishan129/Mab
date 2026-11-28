@@ -36,6 +36,7 @@ class User(Base):
     payment_orders = relationship("PaymentOrder", back_populates="user", cascade="all, delete-orphan")
     withdrawal_orders = relationship("WithdrawalOrder", back_populates="user", cascade="all, delete-orphan")
     bets = relationship("Bet", back_populates="user", cascade="all, delete-orphan")
+    game_sessions = relationship("GameSession", back_populates="user", cascade="all, delete-orphan")
     fantasy_entries = relationship("FantasyEntry", back_populates="user", cascade="all, delete-orphan")
     bag_items = relationship("UserBagItem", back_populates="user", cascade="all, delete-orphan")
     favorites = relationship("UserFavorite", back_populates="user", cascade="all, delete-orphan")

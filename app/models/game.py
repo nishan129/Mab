@@ -1,5 +1,6 @@
 from datetime import datetime
 from sqlalchemy import Column, String, Numeric, Boolean, Integer, DateTime
+from sqlalchemy.orm import relationship
 from app.database import Base
 
 
@@ -18,3 +19,5 @@ class Game(Base):
     rtp = Column(Numeric(5, 2), default=96.50)  # Theoretical Return to Player %
     status = Column(String(20), default="ACTIVE")
     created_at = Column(DateTime, default=datetime.utcnow)
+
+    sessions = relationship("GameSession", back_populates="game", cascade="all, delete-orphan")

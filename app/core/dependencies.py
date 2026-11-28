@@ -15,11 +15,11 @@ def get_token_from_header(
     token_header: Optional[str] = Header(None, alias="Token"),
     auth_header: Optional[str] = Header(None, alias="Authorization")
 ) -> str:
-    # 7E Axios client sends `Token: <acv>`
+    
     if token_header:
         return token_header.strip()
     
-    # Standard Bearer fallback
+
     if auth_header and auth_header.startswith("Bearer "):
         return auth_header[7:].strip()
         
