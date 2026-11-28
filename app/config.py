@@ -25,7 +25,8 @@ class Settings(BaseSettings):
         "http://localhost:3000",
         "http://localhost:5173",
         "http://localhost:8000",
-        "*"
+        "https://mab-sigma.vercel.app/",
+        "https://mab-47ftpmloy-nishant-borkars-projects.vercel.app/",
     ]
     
     # Risk & Regulatory Compliance
