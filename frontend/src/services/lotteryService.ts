@@ -48,10 +48,10 @@ export interface LotteryBetReceipt {
 }
 
 export const lotteryService = {
-  current: (gameType: string) => api.get<LotteryPeriod>(`/api/v1/lottery/current-period?gameType=${gameType}`),
-  history: (gameType: string) => api.get<LotteryHistoryItem[]>(`/api/v1/lottery/history?gameType=${gameType}&limit=20`),
-  myBets: (gameType: string) => api.get<LotteryMyBet[]>(`/api/v1/lottery/my-bets?gameType=${gameType}&limit=50`),
-  trend: (gameType: string) => api.get<any>(`/api/v1/lottery/trend?gameType=${gameType}`),
-  placeBet: (payload: { gameType: string; issueNumber: string; betType: string; betSelect: string; amount: number; multiple: number }) =>
+  current: (gameType: string) => api.get<LotteryPeriod>(`/api/v1/lottery/current-period?gameType=${encodeURIComponent(gameType)}`),
+  history: (gameType: string) => api.get<LotteryHistoryItem[]>(`/api/v1/lottery/history?gameType=${encodeURIComponent(gameType)}&limit=100`),
+  myBets: (gameType: string) => api.get<LotteryMyBet[]>(`/api/v1/lottery/my-bets?gameType=${encodeURIComponent(gameType)}&limit=50`),
+  trend: (gameType: string) => api.get<unknown>(`/api/v1/lottery/trend?gameType=${encodeURIComponent(gameType)}`),
+  placeBet: (payload: { gameType: string; issueNumber: string; betType: string; betSelect: string; amount: string; multiple: string }) =>
     api.post<LotteryBetReceipt>('/api/v1/lottery/bet', payload, { 'X-Idempotency-Key': crypto.randomUUID() }),
 };

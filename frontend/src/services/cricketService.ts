@@ -2,6 +2,17 @@ import { api } from './api';
 import { CricketMatch, CricketBetResult, CricketBetItem } from '../types';
 
 export const cricketService = {
+  calculateBet(params: { betType: 'BACK' | 'LAY'; stake: string; odds: number }): Promise<{
+    liability: number;
+    potentialProfit: number;
+    maximumLoss: number;
+    betType: string;
+    stake: number;
+    odds: number;
+  }> {
+    return api.post('/api/cricket/bet/calculate', params);
+  },
+
   async getMatches(category?: string): Promise<{ matches: CricketMatch[]; total: number }> {
     const query = category && category !== 'ALL' ? `?category=${category}` : '';
     return api.get(`/api/cricket/matches${query}`);

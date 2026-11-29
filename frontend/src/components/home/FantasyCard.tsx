@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
-import confetti from 'canvas-confetti';
-import { Trophy, Clock, Users, Zap, CheckCircle2, AlertCircle, Sparkles } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Clock, Sparkles, Trophy, Users, Zap } from 'lucide-react';
 import { FantasyMatchCard } from '../../types';
 import { fantasyService } from '../../services/fantasyService';
 import { useAuth } from '../../context/AuthContext';
@@ -10,345 +9,82 @@ interface FantasyCardProps {
   onJoinSuccess?: () => void;
 }
 
-const SAMPLE_CRICKET_PLAYERS = [
-  { id: 'p1', name: 'Rohit Sharma', role: 'BAT', team: 'IND', credits: 9.5 },
-  { id: 'p2', name: 'Virat Kohli', role: 'BAT', team: 'IND', credits: 10.0 },
-  { id: 'p3', name: 'Suryakumar Yadav', role: 'BAT', team: 'IND', credits: 9.0 },
-  { id: 'p4', name: 'Hardik Pandya', role: 'ALL', team: 'IND', credits: 9.5 },
-  { id: 'p5', name: 'Rishabh Pant', role: 'WK', team: 'IND', credits: 8.5 },
-  { id: 'p6', name: 'Jasprit Bumrah', role: 'BOWL', team: 'IND', credits: 9.5 },
-  { id: 'p7', name: 'Travis Head', role: 'BAT', team: 'AUS', credits: 9.5 },
-  { id: 'p8', name: 'Mitchell Marsh', role: 'ALL', team: 'AUS', credits: 9.0 },
-  { id: 'p9', name: 'Glenn Maxwell', role: 'ALL', team: 'AUS', credits: 9.0 },
-  { id: 'p10', name: 'Pat Cummins', role: 'BOWL', team: 'AUS', credits: 9.0 },
-  { id: 'p11', name: 'Mitchell Starc', role: 'BOWL', team: 'AUS', credits: 9.0 },
-];
-
 export const FantasyCard: React.FC<FantasyCardProps> = ({ card, onJoinSuccess }) => {
-  const { isAuthenticated, wallet, refreshAccount } = useAuth();
-  const [showJoinModal, setShowJoinModal] = useState(false);
-  const [showSpinModal, setShowSpinModal] = useState(false);
-  const [spinResult, setSpinResult] = useState<string | null>(null);
-  const [isSpinning, setIsSpinning] = useState(false);
+  const { isAuthenticated, refreshAccount } = useAuth();
+  const [showJoin, setShowJoin] = useState(false);
+  const [showSpin, setShowSpin] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  // Team building state
-  const [teamName, setTeamName] = useState('My Champions XI');
-  const [selectedPlayers, setSelectedPlayers] = useState<string[]>(SAMPLE_CRICKET_PLAYERS.map(p => p.id));
-  const [captain, setCaptain] = useState<string>('p2'); // Virat Kohli
-  const [viceCaptain, setViceCaptain] = useState<string>('p6'); // Jasprit Bumrah
-  const [isJoining, setIsJoining] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
-
-  const fillPercent = Math.min(100, Math.round((card.mega.filledSpots / card.mega.maxSpots) * 100));
-
-  const handleSpinFreePass = async () => {
-    if (!isAuthenticated) {
-      alert('Please log in to spin the Free Pass wheel.');
-      return;
-    }
-    setIsSpinning(true);
-    setSpinResult(null);
+  const join = async () => {
+    if (!isAuthenticated) { setError('Log in to enter this contest.'); return; }
+    setBusy(true);
+    setError(null);
     try {
-      const res = await fantasyService.spinFreePass();
-      setSpinResult(res.message);
-      confetti({ particleCount: 80, spread: 70, origin: { y: 0.6 } });
+      const response = await fantasyService.joinContest({ contestId: card.mega.megaPoolId });
+      setMessage(response.status || 'Contest request completed.');
       await refreshAccount();
-    } catch (e: any) {
-      alert(e.message || 'Spin failed');
-    } finally {
-      setIsSpinning(false);
-    }
+      onJoinSuccess?.();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not join contest.');
+    } finally { setBusy(false); }
   };
 
-  const handleJoinContest = async () => {
-    if (!isAuthenticated) {
-      alert('Please log in to enter the fantasy contest.');
-      return;
-    }
-    const fee = parseFloat(card.mega.entryFee.amount);
-    if ((wallet?.balance ?? 0) < fee) {
-      setErrorMsg(`Insufficient funds. Entry fee is ₹${fee}. Please deposit funds first.`);
-      return;
-    }
-
-    if (selectedPlayers.length !== 11) {
-      setErrorMsg('Please select exactly 11 players for your squad.');
-      return;
-    }
-    if (!captain || !viceCaptain || captain === viceCaptain) {
-      setErrorMsg('Please select distinct Captain and Vice-Captain.');
-      return;
-    }
-
-    setIsJoining(true);
-    setErrorMsg(null);
+  const spin = async () => {
+    if (!isAuthenticated) { setError('Log in to request a free pass.'); return; }
+    setBusy(true);
+    setError(null);
     try {
-      await fantasyService.joinContest({
-        matchId: card.match.matchId,
-        megaPoolId: card.mega.megaPoolId,
-        teamName,
-        playerIds: selectedPlayers,
-        captainId: captain,
-        viceCaptainId: viceCaptain
-      });
-
-      setSuccessMsg('Successfully entered the contest! Good luck!');
-      confetti({ particleCount: 100, spread: 80, origin: { y: 0.5 } });
+      const response = await fantasyService.spinFreePass();
+      setMessage(response.message);
       await refreshAccount();
-      setTimeout(() => {
-        setShowJoinModal(false);
-        setSuccessMsg(null);
-        if (onJoinSuccess) onJoinSuccess();
-      }, 1800);
-    } catch (e: any) {
-      setErrorMsg(e.message || 'Failed to join contest');
-    } finally {
-      setIsJoining(false);
-    }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Free pass request failed.');
+    } finally { setBusy(false); }
   };
 
   return (
-    <div className="min-w-0 bg-[var(--casino-raised)] border border-[var(--casino-border)] rounded-3xl p-4 sm:p-5 shadow-xl hover:border-[var(--casino-border)] transition-all">
-      {/* Header / Competition */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-[var(--casino-border)] text-xs">
-        <span className="min-w-0 max-w-full truncate font-extrabold text-amber-400 bg-amber-500/10 px-3 py-1 rounded-full border border-amber-500/20">
-          {card.match.competitionName}
-        </span>
-        <div className="flex items-center gap-1.5 text-gray-400 font-semibold">
-          <Clock className="w-3.5 h-3.5 text-amber-400" />
-          <span>Starting Soon</span>
-        </div>
+    <div className="group relative min-w-0 overflow-hidden rounded-3xl border border-indigo-300/15 bg-gradient-to-br from-[#171b37] via-[#111629] to-[#101a24] p-4 shadow-[0_18px_50px_rgba(5,8,25,.42)] transition hover:border-indigo-300/35 sm:p-5">
+      <div aria-hidden className="pointer-events-none absolute -right-16 -top-20 h-52 w-52 rounded-full bg-violet-500/15 blur-3xl" />
+      <div className="relative flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-4 text-xs">
+        <span className="max-w-full truncate rounded-full border border-violet-300/20 bg-violet-400/10 px-3 py-1 font-extrabold text-violet-200">{card.match.competitionName}</span>
+        <div className="flex items-center gap-1.5 rounded-full border border-cyan-300/15 bg-cyan-300/[.07] px-2.5 py-1 font-semibold text-cyan-100"><Clock className="h-3.5 w-3.5 text-cyan-300" />{card.variant}</div>
       </div>
 
-      {/* Match Teams VS */}
-      <div className="py-4 flex items-center justify-between gap-1">
-        <div className="flex items-center gap-2 min-w-0">
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-amber-600 to-amber-800 flex items-center justify-center font-black text-white text-sm shadow-md">
-            {card.match.home.shortName}
-          </div>
-          <div className="min-w-0">
-            <h4 className="font-black text-white text-base">{card.match.home.shortName}</h4>
-            <p className="text-[11px] text-gray-400">Team Home</p>
-          </div>
-        </div>
-
-        <div className="flex flex-col items-center">
-          <span className="text-xs font-black text-rose-500 bg-rose-500/10 px-2 py-0.5 rounded-full border border-rose-500/20">
-            VS
-          </span>
-          <span className="text-[10px] text-gray-500 mt-1">T20 Derby</span>
-        </div>
-
-        <div className="flex items-center gap-2 flex-row-reverse text-right min-w-0">
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-amber-600 to-yellow-700 flex items-center justify-center font-black text-white text-sm shadow-md">
-            {card.match.away.shortName}
-          </div>
-          <div className="min-w-0">
-            <h4 className="font-black text-white text-base">{card.match.away.shortName}</h4>
-            <p className="text-[11px] text-gray-400">Team Away</p>
-          </div>
-        </div>
+      <div className="relative my-4 flex items-center justify-between gap-2 rounded-2xl border border-white/[.06] bg-gradient-to-r from-cyan-950/40 via-slate-900/70 to-fuchsia-950/40 px-3 py-4">
+        <div className="flex min-w-0 items-center gap-2.5"><div className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl border border-cyan-200/20 bg-gradient-to-br from-cyan-300/25 to-blue-500/15 text-sm font-black text-cyan-100 shadow-lg shadow-cyan-950/30">{card.match.home.shortName}</div><div className="min-w-0"><strong className="block truncate text-base font-black text-white">{card.match.home.shortName}</strong><span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Home</span></div></div>
+        <span className="rounded-full border border-white/10 bg-white/5 px-2 py-1 text-[10px] font-black text-slate-300">VS</span>
+        <div className="flex min-w-0 flex-row-reverse items-center gap-2.5 text-right"><div className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl border border-fuchsia-200/20 bg-gradient-to-br from-fuchsia-300/25 to-violet-500/15 text-sm font-black text-fuchsia-100 shadow-lg shadow-fuchsia-950/30">{card.match.away.shortName}</div><div className="min-w-0"><strong className="block truncate text-base font-black text-white">{card.match.away.shortName}</strong><span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Away</span></div></div>
       </div>
 
-      {/* Prize Pool Highlights */}
-      <div className="p-3.5 rounded-2xl bg-[var(--casino-raised)] border border-[var(--casino-border)] my-2">
-        <div className="flex items-center justify-between mb-2">
-          <div>
-            <span className="text-[10px] uppercase font-bold text-gray-400">Total Prize Pool</span>
-            <p className="text-xl font-black text-amber-400 flex items-center gap-1">
-              <Trophy className="w-5 h-5 text-amber-400" />
-              ₹{parseFloat(card.mega.currentPrizePool.amount).toLocaleString('en-IN')}
-            </p>
-          </div>
-
-          <div className="text-right">
-            <span className="text-[10px] uppercase font-bold text-gray-400">1st Place Prize</span>
-            <p className="text-lg font-black text-emerald-400">
-              ₹{parseFloat(card.mega.firstPlacePrize.amount).toLocaleString('en-IN')}
-            </p>
-          </div>
+      <div className="relative my-2 rounded-2xl border border-amber-300/15 bg-gradient-to-br from-amber-300/[.09] via-[#202032] to-emerald-400/[.07] p-3.5">
+        <div className="mb-2 flex items-center justify-between gap-3">
+          <div><span className="block text-[10px] font-bold uppercase tracking-wider text-amber-100/60">Prize pool</span><strong className="mt-1 flex items-center gap-1 text-xl font-black text-amber-200"><Trophy className="h-5 w-5 text-amber-300" />₹{card.mega.currentPrizePool.amount}</strong></div>
+          <div className="text-right"><span className="block text-[10px] font-bold uppercase tracking-wider text-emerald-100/60">First place</span><strong className="mt-1 block text-lg font-black text-emerald-300">₹{card.mega.firstPlacePrize.amount}</strong></div>
         </div>
-
-        {/* Progress bar */}
-        <div className="space-y-1">
-          <div className="w-full bg-[var(--casino-surface)] rounded-full h-2 overflow-hidden border border-[var(--casino-border)]">
-            <div
-              className="bg-gradient-to-r from-amber-500 to-amber-400 h-full rounded-full transition-all duration-500"
-              style={{ width: `${fillPercent}%` }}
-            />
-          </div>
-          <div className="flex items-center justify-between text-[10px] font-semibold text-gray-400">
-            <span className="flex items-center gap-1">
-              <Users className="w-3 h-3 text-gray-400" />
-              {card.mega.filledSpots.toLocaleString('en-IN')} spots filled
-            </span>
-            <span>{card.mega.maxSpots.toLocaleString('en-IN')} total</span>
-          </div>
-        </div>
+        <div className="flex items-center justify-between border-t border-white/[.07] pt-2 text-[10px] font-semibold text-slate-400"><span className="flex items-center gap-1"><Users className="h-3 w-3 text-cyan-300" />{card.mega.filledSpots} spots filled</span><span>{card.mega.maxSpots} total</span></div>
       </div>
 
-      {/* Action Footer */}
+      {error && <p role="alert" className="mt-3 flex items-center gap-2 text-xs text-rose-300"><AlertCircle className="h-4 w-4" />{error}</p>}
+      {message && <p role="status" className="mt-3 flex items-center gap-2 text-xs text-emerald-300"><CheckCircle2 className="h-4 w-4" />{message}</p>}
+
       <div className="flex items-center gap-2 pt-2">
-        {card.viewer.freePassAvailable && (
-          <button
-            onClick={() => setShowSpinModal(true)}
-            className="flex items-center gap-1.5 px-3 py-2.5 rounded-2xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 text-xs font-black transition-colors"
-          >
-            <Sparkles className="w-4 h-4 text-amber-400" />
-            <span>Spin Free Pass</span>
-          </button>
-        )}
-
-        <button
-          onClick={() => setShowJoinModal(true)}
-          className="flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-2xl bg-gradient-to-r from-amber-500 to-amber-500 hover:from-amber-400 hover:to-amber-400 text-black font-extrabold text-sm shadow-lg shadow-amber-500/20 active:scale-95 transition-all"
-        >
-          <Zap className="w-4 h-4 fill-black" />
-          <span>Join For ₹{card.mega.entryFee.amount}</span>
-        </button>
+        {card.viewer.freePassAvailable && <button onClick={() => { setShowSpin(true); setMessage(null); setError(null); }} className="flex items-center gap-1.5 rounded-2xl border border-violet-300/25 bg-violet-400/10 px-3 py-2.5 text-xs font-black text-violet-100 transition hover:bg-violet-400/20"><Sparkles className="h-4 w-4 text-violet-300" /><span>Free Pass</span></button>}
+        <button onClick={() => { setShowJoin(true); setMessage(null); setError(null); }} className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-amber-300 via-amber-400 to-orange-400 px-4 py-2.5 text-sm font-extrabold text-[#251605] shadow-lg shadow-amber-500/20 transition-all hover:brightness-110 active:scale-95"><Zap className="h-4 w-4 fill-current" />Join For ₹{card.mega.entryFee.amount}</button>
       </div>
 
-      {/* Free Pass Spin Modal */}
-      {showSpinModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
-          <div className="bg-[var(--casino-raised)] border border-[var(--casino-border)] rounded-3xl max-w-sm w-full p-6 text-center space-y-4 shadow-2xl animate-in zoom-in-95">
-            <div className="w-14 h-14 rounded-full bg-amber-500/20 text-amber-400 mx-auto flex items-center justify-center">
-              <Sparkles className="w-7 h-7" />
-            </div>
-
-            <h3 className="text-lg font-black text-white">Daily Free Pass Wheel</h3>
-            <p className="text-xs text-gray-300">
-              Spin to win free entry tickets or instant bonus cash into your wallet!
-            </p>
-
-            {spinResult ? (
-              <div className="p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-2xl text-emerald-300 text-sm font-bold flex items-center justify-center gap-2">
-                <CheckCircle2 className="w-5 h-5 text-emerald-400" />
-                <span>{spinResult}</span>
-              </div>
-            ) : (
-              <button
-                onClick={handleSpinFreePass}
-                disabled={isSpinning}
-                className="w-full py-3 rounded-2xl bg-gradient-to-r from-amber-400 to-amber-500 text-black font-black text-sm hover:from-amber-300 active:scale-95 transition-all shadow-xl shadow-amber-500/20"
-              >
-                {isSpinning ? 'Spinning...' : 'SPIN NOW 🎰'}
-              </button>
-            )}
-
-            <button
-              onClick={() => {
-                setShowSpinModal(false);
-                setSpinResult(null);
-              }}
-              className="w-full text-xs font-bold text-gray-400 hover:text-white pt-2"
-            >
-              Close
-            </button>
-          </div>
+      {(showJoin || showSpin) && <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#080918]/85 p-4 backdrop-blur-md">
+        <div role="dialog" aria-modal="true" className="w-full max-w-sm space-y-4 rounded-3xl border border-violet-200/20 bg-gradient-to-br from-[#202043] via-[#17192f] to-[#10222c] p-6 text-center shadow-[0_24px_100px_rgba(0,0,0,.7)]">
+          <div className="mx-auto grid h-12 w-12 place-items-center rounded-2xl border border-amber-200/20 bg-gradient-to-br from-amber-300/20 to-orange-500/10 text-amber-200">{showJoin ? <Trophy className="h-5 w-5" /> : <Sparkles className="h-5 w-5" />}</div>
+          <h3 className="text-lg font-black text-white">{showJoin ? 'Join contest?' : 'Request free pass?'}</h3>
+          <p className="text-xs leading-relaxed text-slate-300">{showJoin ? `The backend will process entry for ${card.match.displayName}. Entry fee: ₹${card.mega.entryFee.amount}.` : 'The backend will process your free pass request.'}</p>
+          {error && <p role="alert" className="text-xs text-rose-300">{error}</p>}
+          {message && <p role="status" className="text-xs text-emerald-300">{message}</p>}
+          <button onClick={() => void (showJoin ? join() : spin())} disabled={busy} className="w-full rounded-2xl bg-gradient-to-r from-amber-300 to-orange-400 py-3 text-sm font-black text-[#251605] shadow-lg shadow-amber-500/15 disabled:opacity-60">{busy ? 'Sending…' : showJoin ? 'Send join request' : 'Send request'}</button>
+          <button onClick={() => { setShowJoin(false); setShowSpin(false); }} className="w-full pt-1 text-xs font-bold text-gray-400 hover:text-white">Close</button>
         </div>
-      )}
-
-      {/* Join Contest Squad Builder Modal */}
-      {showJoinModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
-          <div className="bg-[var(--casino-raised)] border border-[var(--casino-border)] rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between pb-3 border-b border-[var(--casino-border)]">
-              <div>
-                <h3 className="text-lg font-black text-white">Select Your Fantasy Squad (11)</h3>
-                <p className="text-xs text-gray-400">IND vs AUS • Entry: ₹{card.mega.entryFee.amount}</p>
-              </div>
-              <button
-                onClick={() => setShowJoinModal(false)}
-                className="text-gray-400 hover:text-white text-lg font-bold"
-              >
-                ✕
-              </button>
-            </div>
-
-            {errorMsg && (
-              <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl text-rose-300 text-xs font-semibold flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
-                <span>{errorMsg}</span>
-              </div>
-            )}
-
-            {successMsg && (
-              <div className="p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-xl text-emerald-300 text-xs font-semibold flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
-                <span>{successMsg}</span>
-              </div>
-            )}
-
-            <div>
-              <label className="text-xs font-bold text-gray-300 block mb-1">Squad Name</label>
-              <input
-                type="text"
-                value={teamName}
-                onChange={(e) => setTeamName(e.target.value)}
-                className="w-full bg-[var(--casino-surface)] border border-[var(--casino-border)] rounded-xl px-3 py-2 text-sm text-white font-semibold focus:outline-none focus:border-amber-500"
-              />
-            </div>
-
-            {/* Players list with Captain / Vice Captain selectors */}
-            <div className="space-y-2">
-              <span className="text-xs font-bold text-gray-300 block">Select Captain (2x) & Vice-Captain (1.5x)</span>
-              <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
-                {SAMPLE_CRICKET_PLAYERS.map((player) => (
-                  <div
-                    key={player.id}
-                    className="flex items-center justify-between bg-[var(--casino-surface)] p-2.5 rounded-xl border border-[var(--casino-border)] text-xs"
-                  >
-                    <div>
-                      <span className="font-bold text-white mr-2">{player.name}</span>
-                      <span className="text-[10px] text-gray-400">({player.team} • {player.role})</span>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={() => setCaptain(player.id)}
-                        className={`px-2 py-0.5 rounded text-[10px] font-black ${
-                          captain === player.id
-                            ? 'bg-amber-500 text-black'
-                            : 'bg-[var(--casino-raised)] text-gray-400 hover:text-white'
-                        }`}
-                      >
-                        C (2x)
-                      </button>
-
-                      <button
-                        onClick={() => setViceCaptain(player.id)}
-                        className={`px-2 py-0.5 rounded text-[10px] font-black ${
-                          viceCaptain === player.id
-                            ? 'bg-amber-500 text-white'
-                            : 'bg-[var(--casino-raised)] text-gray-400 hover:text-white'
-                        }`}
-                      >
-                        VC (1.5x)
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Entry Summary */}
-            <div className="bg-[var(--casino-surface)] p-3 rounded-2xl border border-[var(--casino-border)] flex items-center justify-between text-xs font-bold">
-              <span className="text-gray-400">Wallet Balance: ₹{wallet?.balance?.toFixed(2) ?? '0.00'}</span>
-              <span className="text-emerald-400">Fee: ₹{card.mega.entryFee.amount}</span>
-            </div>
-
-            <button
-              onClick={handleJoinContest}
-              disabled={isJoining}
-              className="w-full py-3 rounded-2xl bg-gradient-to-r from-amber-500 to-amber-500 hover:from-amber-400 text-black font-black text-sm shadow-xl active:scale-95 transition-all"
-            >
-              {isJoining ? 'Joining Contest...' : `Pay ₹${card.mega.entryFee.amount} & Confirm Entry`}
-            </button>
-          </div>
-        </div>
-      )}
+      </div>}
     </div>
   );
 };

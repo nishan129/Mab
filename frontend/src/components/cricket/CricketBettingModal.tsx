@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { AlertCircle, CheckCircle2, Clock3, Coins, History, MapPin, Trophy, X } from 'lucide-react';
 import { CricketMarket, CricketMatch } from '../../types';
@@ -19,8 +19,6 @@ interface CricketBettingModalProps {
   onBetPlaced?: () => void;
   onOpenHistory?: () => void;
 }
-
-const currency = (amount: number) => `₹${amount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 function getQuote(market: CricketMarket, teamCode: string, side: MarketSide, match: CricketMatch): number | null {
   const team = teamCode === match.home.code ? 'home' : 'away';
@@ -137,81 +135,60 @@ export const CricketBettingModal: React.FC<CricketBettingModalProps> = ({
   onBetPlaced,
   onOpenHistory,
 }) => {
-  const { wallet, isAuthenticated, updateBalanceLocally } = useAuth();
+  const { isAuthenticated, refreshAccount } = useAuth();
   const [selection, setSelection] = useState<Selection | null>(null);
-  const [stake, setStake] = useState('500');
-  const [multiplier, setMultiplier] = useState(1);
+  const [stake, setStake] = useState('');
   const [stakeSheetOpen, setStakeSheetOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isPlacing, setIsPlacing] = useState(false);
+  const [calculation, setCalculation] = useState<{ liability: number; potentialProfit: number } | null>(null);
+  const [calculationError, setCalculationError] = useState<string | null>(null);
 
-  const numericStake = Number(stake) * multiplier;
-  const totalBalance = (wallet?.cash ?? 0) + (wallet?.bonus ?? 0);
   const selectedMarket = selection?.marketType === 'TOSS_WINNER' ? match.markets.tossWinner : match.markets.matchWinner;
   const selectedTeam = selection?.teamCode === match.away.code ? match.away : match.home;
-  const potentialProfit = useMemo(() => {
-    if (!selection || !Number.isFinite(numericStake) || numericStake <= 0) return 0;
-    return numericStake * (selection.odds - 1);
-  }, [selection, numericStake]);
-  const potentialWinnings = selection?.side === 'LAY' && Number.isFinite(numericStake) && numericStake > 0 ? numericStake : 0;
-  const totalReturn = selection?.side === 'BACK' && Number.isFinite(numericStake) && numericStake > 0 ? numericStake + potentialProfit : 0;
-  const layLiability = useMemo(() => {
-    if (!selection || selection.side !== 'LAY' || !Number.isFinite(numericStake) || numericStake <= 0) return 0;
-    return numericStake * (selection.odds - 1);
-  }, [selection, numericStake]);
-  const requiredBalance = selection?.side === 'LAY' ? layLiability : numericStake;
-  const maxStakeAmount = selection?.side === 'LAY' && selection.odds > 1
-    ? Math.min(50000, totalBalance / (selection.odds - 1))
-    : Math.min(50000, totalBalance);
   const orderReady = Boolean(selection && selectedMarket?.orderPlacementEnabled && selectedMarket.status === 'OPEN');
+
+  useEffect(() => {
+    if (!selection || !stake) {
+      setCalculation(null);
+      setCalculationError(null);
+      return;
+    }
+    let active = true;
+    setCalculationError(null);
+    cricketService.calculateBet({ betType: selection.side, stake, odds: selection.odds })
+      .then((result) => { if (active) setCalculation(result); })
+      .catch((calcError) => { if (active) { setCalculation(null); setCalculationError(calcError instanceof Error ? calcError.message : 'Could not calculate this bet.'); } });
+    return () => { active = false; };
+  }, [selection?.side, selection?.odds, stake]);
 
   const submitBet = async (): Promise<boolean> => {
     if (!isAuthenticated) {
       setError('Sign in to place a bet.');
       return false;
     }
-    if (!orderReady || !selection) {
-      setError('This exchange has no verified market price or order API available.');
-      return false;
-    }
-    if (!Number.isFinite(numericStake) || numericStake < 50 || numericStake > 50000 || requiredBalance > totalBalance) {
-      setError(requiredBalance > totalBalance ? 'Insufficient balance for this stake and market price.' : 'Bet amount must be between ₹50 and ₹50,000.');
-      return false;
-    }
+    if (!selection) return false;
     setIsPlacing(true);
     setError(null);
-    const previousCash = wallet?.cash ?? 0;
-    const previousBonus = wallet?.bonus ?? 0;
-    const optimisticLiability = selection.side === 'LAY' ? numericStake * (selection.odds - 1) : numericStake;
-    let optimisticallyUpdated = false;
     try {
-      if (wallet) {
-        const cashSpend = Math.min(previousCash, optimisticLiability);
-        updateBalanceLocally(previousCash - cashSpend, previousBonus - (optimisticLiability - cashSpend));
-        optimisticallyUpdated = true;
-      }
       await cricketService.placeBet({
         matchId: match.id,
         marketType: selection.marketType,
         selectedTeam: selection.teamCode,
         odds: selection.odds,
         betType: selection.side,
-        betAmount: numericStake,
+        betAmount: Number(stake),
         idempotencyKey: crypto.randomUUID(),
       });
       onBetPlaced?.();
+      void refreshAccount();
       return true;
     } catch (submitError) {
-      if (optimisticallyUpdated) updateBalanceLocally(previousCash, previousBonus);
       setError(submitError instanceof Error ? submitError.message : 'Bet could not be placed.');
       return false;
     } finally {
       setIsPlacing(false);
     }
-  };
-
-  const updateStake = (value: string) => {
-    if (/^\d{0,7}(\.\d{0,2})?$/.test(value)) setStake(value);
   };
 
   const teams = [match.home, match.away];
@@ -286,17 +263,13 @@ export const CricketBettingModal: React.FC<CricketBettingModalProps> = ({
       <BettingAmountSheet
         open={stakeSheetOpen && Boolean(selection)}
         selectedOption={selection ? `${selection.side} · ${selectedTeam.name} · ${selection.marketType === 'TOSS_WINNER' ? 'Toss Winner' : 'Match Winner'}` : ''}
-        amount={Number(stake) || 0}
-        multiplier={multiplier}
-        minAmount={50}
-        maxAmount={maxStakeAmount / multiplier}
+        amount={stake}
         busy={isPlacing}
-        disabled={!orderReady || !selection || !Number.isFinite(numericStake) || numericStake < 50 || numericStake > 50000 || requiredBalance > totalBalance}
+        disabled={!orderReady || !selection}
         feedback={error || undefined}
-        details={<div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--casino-border)] bg-[var(--casino-raised)] px-3 py-2.5 text-xs"><div className="min-w-0"><p className="text-slate-400">{selection?.odds.toFixed(2)} odds · Available {currency(totalBalance)}</p></div><div className="shrink-0 text-right"><p className="text-[9px] uppercase tracking-wide text-slate-500">{selection?.side === 'LAY' ? 'Win · Liability' : 'Profit · Return'}</p><p className={`font-extrabold tabular-nums ${selection?.side === 'LAY' ? 'text-rose-200' : 'text-emerald-200'}`}>{selection ? selection.side === 'LAY' ? `${currency(potentialWinnings)} · ${currency(layLiability)}` : `${currency(potentialProfit)} · ${currency(totalReturn)}` : '—'}</p></div></div>}
+        details={<div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--casino-border)] bg-[var(--casino-raised)] px-3 py-2.5 text-xs"><div className="min-w-0"><p className="text-slate-400">Backend quote · {selection?.odds}</p></div><div className="shrink-0 text-right"><p className="text-[9px] uppercase tracking-wide text-slate-500">{selection?.side === 'LAY' ? 'Potential profit · Liability' : 'Potential profit · Liability'}</p><p className="font-extrabold tabular-nums text-emerald-200">{calculation ? `₹${calculation.potentialProfit} · ₹${calculation.liability}` : calculationError || 'Waiting for backend calculation…'}</p></div></div>}
         confirmLabel={selection ? `Confirm ${selection.side} bet` : 'Select a market price'}
-        onAmountChange={(value) => updateStake(value ? String(value) : '')}
-        onMultiplierChange={setMultiplier}
+        onAmountChange={setStake}
         onClose={() => setStakeSheetOpen(false)}
         onConfirm={submitBet}
       />

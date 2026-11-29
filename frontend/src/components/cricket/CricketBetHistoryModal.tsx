@@ -3,14 +3,12 @@ import { motion } from 'framer-motion';
 import { 
   X, 
   History, 
-  Coins, 
   Trophy, 
   CheckCircle2, 
   XCircle, 
   Clock, 
   RotateCcw,
   ShieldCheck,
-  TrendingUp,
   Filter
 } from 'lucide-react';
 import { CricketBetItem } from '../../types';
@@ -45,11 +43,6 @@ export const CricketBetHistoryModal: React.FC<CricketBetHistoryModalProps> = ({ 
     loadHistory();
   }, [marketFilter, statusFilter]);
 
-  // Summary Metrics
-  const totalWagered = bets.reduce((acc, b) => acc + b.betAmount, 0);
-  const totalWon = bets.reduce((acc, b) => acc + b.winAmount, 0);
-  const netProfit = totalWon - totalWagered;
-
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/85 backdrop-blur-md p-0 sm:p-4 overflow-y-auto animate-in fade-in duration-200">
       <motion.div
@@ -80,24 +73,6 @@ export const CricketBetHistoryModal: React.FC<CricketBetHistoryModalProps> = ({ 
           >
             <X className="w-5 h-5" />
           </button>
-        </div>
-
-        {/* Stats Highlights Bar */}
-        <div className="grid grid-cols-3 gap-2 p-4 bg-[var(--casino-surface)] border-b border-[var(--casino-border)] text-xs">
-          <div className="p-2.5 rounded-xl bg-[var(--casino-raised)] border border-[var(--casino-border)] text-center">
-            <span className="text-[10px] text-gray-400 font-bold block">Total Staked</span>
-            <strong className="text-white font-black text-sm">₹{totalWagered.toFixed(2)}</strong>
-          </div>
-          <div className="p-2.5 rounded-xl bg-[var(--casino-raised)] border border-[var(--casino-border)] text-center">
-            <span className="text-[10px] text-gray-400 font-bold block">Total Returns</span>
-            <strong className="text-[#e9b949] font-black text-sm">₹{totalWon.toFixed(2)}</strong>
-          </div>
-          <div className="p-2.5 rounded-xl bg-[var(--casino-raised)] border border-[var(--casino-border)] text-center">
-            <span className="text-[10px] text-gray-400 font-bold block">Net Profit</span>
-            <strong className={`font-black text-sm ${netProfit >= 0 ? 'text-[#f5c451]' : 'text-rose-400'}`}>
-              {netProfit >= 0 ? `+₹${netProfit.toFixed(2)}` : `-₹${Math.abs(netProfit).toFixed(2)}`}
-            </strong>
-          </div>
         </div>
 
         {/* Filter Pills */}
