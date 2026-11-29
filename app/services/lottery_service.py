@@ -42,7 +42,6 @@ GAME_DURATIONS = {
     "k3_3min": 180,
     "k3_5min": 300,
     "k3_10min": 600,
-    "motorace_1min": 60,
 }
 
 # TRX Win Go is intentionally excluded until an actual chain data source and the
@@ -145,11 +144,6 @@ class LotteryService:
             dice = [cls._draw_int(period.server_seed, game_type, period.issue_number, f"die-{i}", 6) + 1 for i in range(3)]
             total = sum(dice)
             return {"number": total, "color": "odd" if total % 2 else "even", "size": "small" if total <= 10 else "big", "extra": json.dumps({"dice": dice, "sum": total}, separators=(",", ":"))}
-
-        if game_type == "motorace_1min":
-            positions = [cls._draw_int(period.server_seed, game_type, period.issue_number, f"rank-{i}", 10) for i in range(1, 4)]
-            first = positions[0]
-            return {"number": first, "color": "odd" if first % 2 else "even", "size": "small" if first < 6 else "big", "extra": json.dumps({"ranks": positions}, separators=(",", ":"))}
 
         raise AppException(status=503, message="No result engine is configured for this game", message_code="ERR_GAME_ENGINE_UNAVAILABLE")
 
@@ -322,16 +316,6 @@ class LotteryService:
             if bet_type == "PARITY":
                 return selection.lower() == ("odd" if period.result_number % 2 else "even")
 
-        if period.game_type == "motorace_1min":
-            ranks = data.get("ranks", [])
-            rank, value = selection.split(":", 1)
-            result = ranks[int(rank) - 1]
-            if bet_type == "RANK_NUMBER":
-                return result == int(value)
-            if bet_type == "RANK_SIZE":
-                return (value == "BIG" and result >= 6) or (value == "SMALL" and result < 6)
-            if bet_type == "RANK_PARITY":
-                return (value == "ODD" and result % 2 == 1) or (value == "EVEN" and result % 2 == 0)
         return False
 
     @classmethod
@@ -353,8 +337,6 @@ class LotteryService:
             multiplier = Decimal("9") if bet.bet_type == "POSITION_NUMBER" else Decimal("2")
         elif period.game_type.startswith("k3_"):
             multiplier = K3_TOTAL_MULTIPLIERS.get(period.result_number, Decimal("0")) if bet.bet_type == "TOTAL" else Decimal("2")
-        elif period.game_type == "motorace_1min":
-            multiplier = Decimal("9.8") if bet.bet_type == "RANK_NUMBER" else Decimal("2")
         return _money(net * multiplier)
 
     @staticmethod
@@ -376,9 +358,6 @@ class LotteryService:
             )
         elif game_type.startswith("k3_"):
             valid = (bet_type == "TOTAL" and selection.isdigit() and 3 <= int(selection) <= 18) or (bet_type == "SIZE" and selection in {"BIG", "SMALL"}) or (bet_type == "PARITY" and selection in {"ODD", "EVEN"})
-        elif game_type == "motorace_1min":
-            rank, sep, value = selection.partition(":")
-            valid = sep == ":" and rank in {"1", "2", "3"} and ((bet_type == "RANK_NUMBER" and value.isdigit() and 0 <= int(value) <= 9) or (bet_type == "RANK_SIZE" and value in {"BIG", "SMALL"}) or (bet_type == "RANK_PARITY" and value in {"ODD", "EVEN"}))
         else:
             valid = False
         if not valid:

@@ -4,6 +4,7 @@ import { ChevronRight, Zap } from 'lucide-react';
 import { LotteryCard } from '../games/LotteryCard';
 import { gameService } from '../../services/gameService';
 import { GameItem } from '../../types';
+import { orderLotteryGames } from '../../utils/lotteryGameOrder';
 
 const imageFor = (game: GameItem) => {
   const name = game.gameName.toLowerCase();
@@ -11,7 +12,6 @@ const imageFor = (game: GameItem) => {
   if (id.startsWith('wingo_') || name.includes('win go')) return '/images/games/wingo.png';
   if (id.startsWith('5d_') || name.startsWith('5d ')) return '/images/games/5d.png';
   if (id.startsWith('k3_') || name.startsWith('k3 ')) return '/images/games/k3.png';
-  if (id.startsWith('motorace_') || name.includes('motorace')) return '/images/games/motorace.png';
   return game.iconUrl || null;
 };
 
@@ -22,7 +22,7 @@ export const LotteryShowcase: React.FC = () => {
   useEffect(() => {
     let active = true;
     gameService.getGameList({ category: 'LOTTERY' })
-      .then((response) => { if (active) setGames(response.games || []); })
+      .then((response) => { if (active) setGames(orderLotteryGames((response.games || []).filter((game) => !/^(moto_|motorace_)/i.test(game.gameId)))); })
       .catch(() => { if (active) setGames([]); });
     return () => { active = false; };
   }, []);

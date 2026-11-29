@@ -44,7 +44,6 @@ def seed_database(session: Session):
             Game(id="trx_1min", name="Trx Win Go 1Min", provider="INTERNAL", category="LOTTERY", is_hot=True, rtp=98.0, icon_url="/images/games/trx.webp"),
             Game(id="k3_1min", name="K3 1Min", provider="INTERNAL", category="LOTTERY", is_hot=False, rtp=98.0, icon_url="/images/games/k3.webp"),
             Game(id="5d_1min", name="5D 1Min", provider="INTERNAL", category="LOTTERY", is_hot=False, rtp=98.0, icon_url="/images/games/5d.webp"),
-            Game(id="motorace_1min", name="MotoRace 1Min", provider="INTERNAL", category="LOTTERY", is_hot=False, rtp=98.0, icon_url="/images/games/motorace.webp"),
         ]
         session.add_all(games)
         session.flush()

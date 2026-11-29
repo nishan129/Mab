@@ -84,6 +84,7 @@ class GameService:
         if search and search.strip():
             query = query.where(Game.name.ilike(f"%{_like_escape(search.strip())}%", escape="\\"))
         games = session.execute(query.order_by(Game.category, Game.name, Game.id)).scalars().all()
+        games = [g for g in games if not g.id.lower().startswith(("moto_", "motorace_"))]
         data = [{
             "gameId": g.id, "gameName": g.name, "provider": g.provider, "category": g.category,
             "iconUrl": g.icon_url, "isHot": g.is_hot, "isNew": g.is_new,
@@ -96,10 +97,14 @@ class GameService:
     # ---- launching ---------------------------------------------------------------------
     @staticmethod
     def game_config(session: Session, game: Game, now: datetime) -> Dict[str, Any]:
+        try:
+            rules = engine_for(game.id).describe()
+        except ValueError:
+            rules = None
         return {
             "gameName": game.name, "minBet": from_cents(game.min_bet), "maxBet": from_cents(game.max_bet),
             "durationSeconds": game.duration_seconds, "lockSeconds": game.lock_seconds,
-            "rules": engine_for(game.id).describe(),
+            "rules": rules,
             "currentRound": RoundService.current_round_info(session, game, now),
         }
 
@@ -107,6 +112,8 @@ class GameService:
     def launch_game(cls, session: Session, user_id: int, game_id: str, now: Optional[datetime] = None) -> Dict:
         """user_id comes from the authenticated token (never from the request body)."""
         now = now or utcnow()
+        if game_id.lower().startswith(("moto_", "motorace_")):
+            raise AppException(404, "Game not found", "ERR_GAME_NOT_FOUND")
         game = session.get(Game, game_id)
         if game is None:
             raise AppException(404, "Game not found", "ERR_GAME_NOT_FOUND")

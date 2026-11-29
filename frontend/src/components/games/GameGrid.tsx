@@ -5,6 +5,7 @@ import { GameItem } from '../../types';
 import { useAuth } from '../../context/AuthContext';
 import { GameArenaModal } from './GameArenaModal';
 import { LotteryCard } from './LotteryCard';
+import { orderLotteryGames } from '../../utils/lotteryGameOrder';
 
 interface GameGridProps {
   games: GameItem[];
@@ -20,7 +21,6 @@ const getGameImage = (game: GameItem) => {
   if (id.startsWith('wingo_') || name.includes('win go')) return '/images/games/wingo.png';
   if (id.startsWith('5d_') || name.startsWith('5d ')) return '/images/games/5d.png';
   if (id.startsWith('k3_') || name.startsWith('k3 ')) return '/images/games/k3.png';
-  if (id.startsWith('motorace_') || name.includes('motorace')) return '/images/games/motorace.png';
   if (name.includes('aviator') || id.includes('aviator')) return '/images/games/Aviator.webp';
   if (name.includes('7up') || name.includes('7 up') || id.includes('7up')) return '/images/games/7down.webp';
   return game.iconUrl || null;
@@ -47,22 +47,24 @@ export const GameGrid: React.FC<GameGridProps> = ({ games, title = 'All games', 
   const [provider, setProvider] = useState('ALL');
   const [query, setQuery] = useState('');
   const [activeGame, setActiveGame] = useState<GameItem | null>(null);
+  const availableGames = useMemo(() => games.filter((g) => !/^(moto_|motorace_)/i.test(g.gameId)), [games]);
 
   const categories = useMemo(
-    () => ['ALL', 'HOT', ...Array.from(new Set(games.map((g) => g.category.toUpperCase()).filter((c) => c !== 'HOT')))],
-    [games]
+    () => ['ALL', 'HOT', ...Array.from(new Set(availableGames.map((g) => g.category.toUpperCase()).filter((c) => c !== 'HOT')))],
+    [availableGames]
   );
-  const providers = useMemo(() => ['ALL', ...Array.from(new Set(games.map((g) => g.provider.toUpperCase())))], [games]);
+  const providers = useMemo(() => ['ALL', ...Array.from(new Set(availableGames.map((g) => g.provider.toUpperCase())))], [availableGames]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return games.filter((g) => {
+    const matching = availableGames.filter((g) => {
       const okCat = category === 'ALL' || (category === 'HOT' ? g.isHot : g.category.toUpperCase() === category);
       const okProv = provider === 'ALL' || g.provider.toUpperCase() === provider;
       const okSearch = !q || g.gameName.toLowerCase().includes(q) || g.provider.toLowerCase().includes(q);
       return okCat && okProv && okSearch;
     });
-  }, [games, category, provider, query]);
+    return category === 'LOTTERY' ? orderLotteryGames(matching) : matching;
+  }, [availableGames, category, provider, query]);
 
   const reset = () => { setCategory('ALL'); setProvider('ALL'); setQuery(''); };
 
@@ -138,7 +140,7 @@ export const GameGrid: React.FC<GameGridProps> = ({ games, title = 'All games', 
         <div className={`grid gap-2.5 sm:gap-4 ${category === 'LOTTERY' ? 'grid-cols-3 sm:grid-cols-4 lg:grid-cols-6' : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6'}`}>
           {filtered.map((game) => {
             const img = getGameImage(game);
-            if (/^(wingo_|5d_|k3_|motorace_)/i.test(game.gameId)) {
+            if (/^(wingo_|5d_|k3_)/i.test(game.gameId)) {
               return <LotteryCard key={game.gameId} name={game.gameName} image={img} onClick={() => handlePlay(game)} />;
             }
             return (

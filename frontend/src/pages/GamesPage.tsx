@@ -5,13 +5,13 @@ import { GameGrid } from '../components/games/GameGrid';
 import { LotteryCard } from '../components/games/LotteryCard';
 import { gameService } from '../services/gameService';
 import { GameItem } from '../types';
+import { orderLotteryGames } from '../utils/lotteryGameOrder';
 
 const posterFor = (g: GameItem) => {
   const id = g.gameId.toLowerCase();
   if (id.startsWith('wingo_')) return '/images/games/wingo.png';
   if (id.startsWith('5d_')) return '/images/games/5d.png';
   if (id.startsWith('k3_')) return '/images/games/k3.png';
-  if (id.startsWith('motorace_')) return '/images/games/motorace.png';
   return g.iconUrl || null;
 };
 
@@ -37,7 +37,7 @@ export const GamesPage: React.FC = () => {
     try {
       const res = await gameService.getGameList();
       if (!Array.isArray(res?.games)) throw new Error('The game catalog response was unavailable.');
-      setGames(res.games);
+      setGames(orderLotteryGames(res.games.filter((game) => !/^(moto_|motorace_)/i.test(game.gameId))));
     } catch (error) {
       console.error('Failed to load games:', error);
       setLoadError(error instanceof Error ? error.message : 'Could not load the game catalog.');
@@ -49,7 +49,7 @@ export const GamesPage: React.FC = () => {
   useEffect(() => { void fetchGames(); }, [fetchGames]);
 
   const fastRounds = useMemo(
-    () => games.filter((g) => g.category.toUpperCase() === 'LOTTERY' && g.provider.toUpperCase() === 'INTERNAL').slice(0, 10),
+    () => orderLotteryGames(games.filter((g) => g.category.toUpperCase() === 'LOTTERY' && g.provider.toUpperCase() === 'INTERNAL')).slice(0, 10),
     [games]
   );
   const providerCount = useMemo(() => new Set(games.map((g) => g.provider.toUpperCase())).size, [games]);

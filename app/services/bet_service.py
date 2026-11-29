@@ -35,6 +35,9 @@ def place_bet(session: Session, user_id: int, session_id: str, game_id: str, bet
     now = now or utcnow()
     selection = str(selection)
 
+    if game_id.lower().startswith(("moto_", "motorace_")):
+        raise AppException(404, "Game not found", "ERR_GAME_NOT_FOUND")
+
     existing = _find(session, user_id, idempotency_key)               # double-click / network retry
     if existing is not None:
         return _replay(existing, game_id, bet_type, selection, amount)
