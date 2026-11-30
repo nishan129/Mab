@@ -9,14 +9,18 @@ def test_phone_registration_and_login(client: TestClient):
         "age": 22,
         "state": "Maharashtra"
     }
-    res = client.post("/api/account/phone/login", json=reg_payload)
-    assert res.status_code == 200
-    data = res.json()
-    assert data["status"] == 200
+    reg_res = client.post("/api/account/register", json={"phone": reg_payload["phone"], "pwd": reg_payload["pwd"], "age": reg_payload["age"]})
+    assert reg_res.json()["status"] == 200
+    data = reg_res.json()
     assert data["data"]["userId"] is not None
     assert data["data"]["mobile"] == "919876543210"
-    assert data["data"]["acv"] is not None
-    token = data["data"]["acv"]
+
+    res = client.post("/api/account/phone/login", json=reg_payload)
+    assert res.json()["status"] == 200
+    token = res.json()["data"]["acv"]
+    assert token == ""
+    cookie = res.headers.get("set-cookie", "").lower()
+    assert "httponly" in cookie and "samesite=lax" in cookie
 
     login_res = client.post("/api/account/phone/login", json=reg_payload)
     assert login_res.status_code == 200
@@ -29,7 +33,7 @@ def test_phone_registration_and_login(client: TestClient):
     info_data = info_res.json()
     assert info_data["status"] == 200
     assert info_data["data"]["mobile"] == "919876543210"
-    assert info_data["data"]["info"]["balance"] == 1777.00
+    assert info_data["data"]["info"]["balance"] == 0.0
 
     bad_res = client.post("/api/account/phone/login", json={
         "phone": "919876543210",
@@ -56,6 +60,7 @@ def test_guest_mode_login(client: TestClient):
 
 
 def test_sms_otp_flow(client: TestClient):
+    client.post("/api/account/register", json={"phone": "919888877777", "pwd": "pwd123password", "age": 22})
     sms_res = client.post("/api/account/sendSMS", json={"phone": "919888877777"})
     assert sms_res.status_code == 200
     assert sms_res.json()["status"] == 200

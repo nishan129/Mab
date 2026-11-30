@@ -4,6 +4,7 @@ from starlette.testclient import TestClient
 
 def test_admin_backoffice_operations(client: TestClient):
     # 1. Non-admin user login
+    client.post("/api/account/register", json={"phone": "919777888999", "pwd": "pwd123password", "age": 22})
     player_res = client.post("/api/account/phone/login", json={"phone": "919777888999", "pwd": "pwd123password"})
     player_token = player_res.json()["data"]["acv"]
 
@@ -24,23 +25,26 @@ def test_admin_backoffice_operations(client: TestClient):
     assert users_data["totalCount"] >= 1
 
     # 4. Create a deposit with UTR from player
+    client.post("/api/account/phone/login", json={"phone": "919777888999", "pwd": "pwd123password"})
     dep_res = client.post("/api/pay/scrNew/createscr", headers={"Token": player_token}, json={"amount": 1000, "payChannel": "UPI_PAYTM"})
     order_id = dep_res.json()["data"]["orderId"]
     client.post("/api/pay/add/utr", headers={"Token": player_token}, json={"orderId": order_id, "utr": "999888777666"})
 
     # 5. Admin lists pending deposits
+    client.post("/api/account/phone/login", json={"phone": "919999999999", "pwd": "AdminPassword123!"})
     pending_dep_res = client.get("/api/admin/deposits/pending", headers=admin_headers)
     assert pending_dep_res.status_code == 200
     assert any(o["orderId"] == order_id for o in pending_dep_res.json()["data"])
 
     # 6. Admin verifies and approves UTR
+    client.post("/api/account/phone/login", json={"phone": "919999999999", "pwd": "AdminPassword123!"})
     verify_res = client.post(
         "/api/admin/deposits/verify-utr",
         headers=admin_headers,
-        json={"orderId": order_id, "approved": True}
+        json={"orderId": order_id, "approved": True, "verifiedUtr": "999888777666", "verifiedAmount": 1000}
     )
     assert verify_res.status_code == 200
-    assert verify_res.json()["data"]["status"] == "SUCCESS"
+    assert verify_res.json()["data"]["status"] == "APPROVED"
 
     # 7. Check System Statistics
     stats_res = client.get("/api/admin/stats", headers=admin_headers)

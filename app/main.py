@@ -33,6 +33,7 @@ from app.api.v1.live_wins import router as live_wins_router
 from app.websocket.endpoint import router as ws_router
 from app.services.lottery_service import LotteryService
 from app.services.cricket_service import CricketService
+from app.services.game_service import GameService
 from app.core.websocket_manager import ws_manager
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
@@ -43,6 +44,9 @@ logger = logging.getLogger("sat_gaming")
 async def lifespan(app: FastAPI):
     if not settings.TESTING:
         verify_database_ready()
+        with SessionLocal() as db:
+            GameService.ensure_internal_game_catalog(db)
+    await ws_manager.start()
     async def lottery_clock():
         while True:
             db = SessionLocal()
@@ -60,7 +64,7 @@ async def lifespan(app: FastAPI):
                 db.close()
             await asyncio.sleep(1)
 
-    clock_task = None if settings.TESTING else asyncio.create_task(lottery_clock())
+    clock_task = None if settings.TESTING or not settings.ENABLE_BACKGROUND_CLOCK else asyncio.create_task(lottery_clock())
 
     def sync_cricket_once():
         with SessionLocal() as db:
@@ -92,7 +96,7 @@ async def lifespan(app: FastAPI):
                     logger.exception("Cricket provider sync failed")
             await asyncio.sleep(interval)
 
-    cricket_task = None if settings.TESTING or not settings.CRICKET_API_KEY.strip() else asyncio.create_task(cricket_clock())
+    cricket_task = None if settings.TESTING or not settings.ENABLE_BACKGROUND_CLOCK or not settings.CRICKET_API_KEY.strip() else asyncio.create_task(cricket_clock())
     try:
         yield
     finally:
@@ -108,6 +112,7 @@ async def lifespan(app: FastAPI):
                 await cricket_task
             except asyncio.CancelledError:
                 pass
+        await ws_manager.stop()
         engine.dispose()
 
 

@@ -1,8 +1,10 @@
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from typing import Optional
 import mimetypes
 import logging
+import json
+from decimal import Decimal, InvalidOperation
 from sqlalchemy.orm import Session
 from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
@@ -22,10 +24,38 @@ from app.schemas.wallet import (
     OrderActionRequest
 )
 from app.services.wallet_service import WalletService, available_qr_codes
+from app.services.payment_providers import STUB_GATEWAY_PROVIDER
+from app.config import settings
 from app.core.dependencies import get_current_user
 
 router = APIRouter(prefix="", tags=["Cashier & Payment Gateway"])
 logger = logging.getLogger("cashier_api")
+
+
+@router.post("/api/payments/stub/webhook", include_in_schema=False)
+async def stub_payment_webhook(request: Request, x_gateway_signature: str = Header("", alias="X-Gateway-Signature"),
+                              db: Session = Depends(get_db)):
+    secret = settings.PAYMENT_WEBHOOK_SECRET.get_secret_value() if settings.PAYMENT_WEBHOOK_SECRET else ""
+    if not secret:
+        raise HTTPException(status_code=503, detail="Payment webhook secret is not configured")
+    raw_body = await request.body()
+    if not STUB_GATEWAY_PROVIDER.verify_webhook(raw_body, x_gateway_signature, secret):
+        raise HTTPException(status_code=401, detail="Invalid payment webhook signature")
+    try:
+        payload = json.loads(raw_body)
+        amount = Decimal(str(payload["amount"]))
+        order_id = str(payload["orderId"])
+        reference = str(payload["gatewayReference"])
+        currency = str(payload.get("currency", "INR"))
+        status = str(payload["status"]).upper()
+    except (KeyError, TypeError, ValueError, InvalidOperation, json.JSONDecodeError):
+        raise HTTPException(status_code=400, detail="Malformed payment webhook payload") from None
+    if status != "PAID":
+        raise HTTPException(status_code=400, detail="Only paid events can settle a deposit")
+    settled = WalletService.settle_gateway_deposit(db, order_id, reference, amount, currency)
+    if not settled:
+        raise HTTPException(status_code=409, detail="Payment event does not match a pending gateway order")
+    return success_response(data={"orderId": order_id, "status": "APPROVED"})
 
 
 @router.get("/api/wallet/balance")

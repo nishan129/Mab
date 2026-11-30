@@ -2,13 +2,9 @@ import { ApiResponse } from '../types';
 
 class ApiClient {
   private getHeaders(): HeadersInit {
-    const token = localStorage.getItem('7e_token');
     const headers: HeadersInit = {
       'Content-Type': 'application/json',
     };
-    if (token) {
-      headers['Token'] = token;
-    }
     return headers;
   }
 
@@ -16,6 +12,7 @@ class ApiClient {
     const url = endpoint.startsWith('http') ? endpoint : endpoint;
     const response = await fetch(url, {
       ...options,
+      credentials: 'include',
       headers: {
         ...this.getHeaders(),
         ...(options.headers || {}),
@@ -52,7 +49,6 @@ class ApiClient {
     // Check application level status codes
     if (data.status === 2) {
       // Session expired / unauthorized
-      localStorage.removeItem('7e_token');
       localStorage.removeItem('7e_user');
       window.dispatchEvent(new Event('auth-expired'));
       throw new Error(data.message || 'Session expired. Please log in again.');

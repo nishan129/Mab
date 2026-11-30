@@ -3,7 +3,7 @@ type ConnectionHandler = (connected: boolean) => void;
 
 class WebSocketService {
   private ws: WebSocket | null = null;
-  private token: string | null = null;
+  private active: boolean = false;
   private pingTimer: any = null;
   private reconnectTimer: any = null;
   private listeners: Set<MessageHandler> = new Set();
@@ -13,19 +13,17 @@ class WebSocketService {
   private connected = false;
   private hasOpened = false;
 
-  public connect(token: string) {
-    if (!token) return;
-    if (this.ws && this.token === token && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+  public connect() {
+    if (this.ws && this.active && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return;
     }
 
     this.close(false);
-    this.token = token;
+    this.active = true;
 
     try {
       const configuredUrl = import.meta.env.VITE_WS_URL || 'wss://mab-7lc3.onrender.com/ws';
       const url = new URL(configuredUrl);
-      url.searchParams.set('token', token);
       const wsUrl = url.toString();
       this.isConnecting = true;
       this.ws = new WebSocket(wsUrl);
@@ -59,15 +57,15 @@ class WebSocketService {
         this.setConnected(false);
         this.stopHeartbeat();
         if (event.code === 1008 || event.code === 4001) {
-          this.token = null;
+          this.active = false;
           return;
         }
         // Retry with capped backoff to avoid a reconnect storm during outages.
-        if (this.token && localStorage.getItem('7e_token')) {
+        if (this.active) {
           this.reconnectAttempt += 1;
           const delay = Math.min(30000, 500 * (2 ** Math.min(this.reconnectAttempt, 6))) + Math.floor(Math.random() * 1000);
           this.reconnectTimer = setTimeout(() => {
-            this.connect(this.token!);
+            this.connect();
           }, delay);
         }
       };
@@ -135,7 +133,7 @@ class WebSocketService {
   }
 
   public close(clearToken = true) {
-    if (clearToken) { this.token = null; this.hasOpened = false; }
+    if (clearToken) { this.active = false; this.hasOpened = false; }
     this.setConnected(false);
     this.stopHeartbeat();
     if (this.ws) {

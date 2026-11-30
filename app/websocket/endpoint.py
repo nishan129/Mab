@@ -19,6 +19,7 @@ async def _serve(websocket: WebSocket, token: str | None):
     if origin and origin.rstrip("/") not in allowed:
         await websocket.close(code=1008)
         return
+    token = token or websocket.cookies.get(settings.AUTH_COOKIE_NAME)
     if not token:
         await websocket.close(code=1008)
         return

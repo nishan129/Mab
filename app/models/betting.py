@@ -4,6 +4,7 @@ from sqlalchemy.orm import relationship
 from app.database import Base
 
 
+# Legacy generic bet table; still referenced by admin/history/cricket paths, so retained.
 class Bet(Base):
     __tablename__ = "bets"
 

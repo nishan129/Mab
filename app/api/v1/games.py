@@ -1,20 +1,14 @@
-from fastapi import APIRouter, Depends, Body
+from fastapi import APIRouter, Depends, Body, HTTPException
 from typing import Dict, Any
 from sqlalchemy.orm import Session
-from sqlalchemy import select
 
 from app.database import get_db
-from app.models.user import User
-from app.models.wallet import Wallet
 from app.schemas.common import success_response
 from app.schemas.betting import (
-    GameLaunchRequest,
     SingleWalletDebitRequest,
     SingleWalletCreditRequest
 )
 from app.services.game_service import GameService
-from app.core.dependencies import get_current_user
-from app.core.exceptions import AppException
 
 router = APIRouter(prefix="", tags=["Merchant & Game Aggregation"])
 
@@ -76,13 +70,8 @@ def get_home_banners():
 
 
 @router.post("/api/og/game/url")
-def launch_game(
-    req: GameLaunchRequest,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    result = GameService.launch_game(db, current_user.id, req)
-    return success_response(data=result.model_dump())
+def launch_game():
+    raise HTTPException(status_code=501, detail="Game provider launch is not available yet")
 
 
 @router.post("/api/bonus-console/JILI/singleWallet/LoginWithoutRedirect")
@@ -95,13 +84,8 @@ def launch_game(
 @router.post("/api/bonus-console/png/loginUrl")
 def direct_provider_launch(
     payload: Dict[str, Any] = Body(default={}),
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
 ):
-    game_id = payload.get("gameId") or payload.get("game_id") or "jili_cai_shen"
-    req = GameLaunchRequest(gameId=game_id, language=payload.get("language", "en"))
-    result = GameService.launch_game(db, current_user.id, req)
-    return success_response(data=result.model_dump())
+    raise HTTPException(status_code=501, detail="Game provider launch is not available yet")
 
 
 @router.post("/api/bonus-console/wallet/balance")
@@ -109,7 +93,7 @@ def s2s_get_balance(
     payload: Dict[str, Any] = Body(...),
     db: Session = Depends(get_db)
 ):
-    raise AppException(status=503, message="Provider wallet callbacks are disabled until signed provider credentials are configured", message_code="ERR_PROVIDER_UNAVAILABLE")
+    raise HTTPException(status_code=503, detail="Provider wallet callbacks are disabled until signed provider credentials are configured")
 
 
 @router.post("/api/bonus-console/wallet/debit")
@@ -117,7 +101,7 @@ def s2s_debit_wager(
     req: SingleWalletDebitRequest,
     db: Session = Depends(get_db)
 ):
-    raise AppException(status=503, message="Provider wallet callbacks are disabled until signed provider credentials are configured", message_code="ERR_PROVIDER_UNAVAILABLE")
+    raise HTTPException(status_code=503, detail="Provider wallet callbacks are disabled until signed provider credentials are configured")
 
 
 @router.post("/api/bonus-console/wallet/credit")
@@ -125,4 +109,4 @@ def s2s_credit_win(
     req: SingleWalletCreditRequest,
     db: Session = Depends(get_db)
 ):
-    raise AppException(status=503, message="Provider wallet callbacks are disabled until signed provider credentials are configured", message_code="ERR_PROVIDER_UNAVAILABLE")
+    raise HTTPException(status_code=503, detail="Provider wallet callbacks are disabled until signed provider credentials are configured")

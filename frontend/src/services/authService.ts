@@ -41,7 +41,6 @@ export const authService = {
     try {
       await api.post('/api/account/logout', {});
     } finally {
-      localStorage.removeItem('7e_token');
       localStorage.removeItem('7e_user');
     }
   }

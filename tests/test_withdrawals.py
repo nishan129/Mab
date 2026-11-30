@@ -6,11 +6,12 @@ from sqlalchemy import select
 
 from conftest import TestSessionLocal
 from app.models.user import User
-from app.models.wallet import Wallet
+from app.models.wallet import Wallet, WalletLedger
 from app.models.payment import PayoutMethod, WithdrawalLedger, WithdrawalOrder
 from app.schemas.wallet import AddPayoutMethodRequest, WithdrawalApplyRequest
 from app.services.wallet_service import WalletService
 from app.services.admin_service import AdminService
+from app.services.wallet_ledger_service import WalletLedgerService
 
 
 @pytest.fixture
@@ -45,6 +46,9 @@ def test_withdrawal_reserve_reject_refund_and_paid_lifecycle(withdrawal_fixture)
     assert Decimal(wallet.cash_balance) == Decimal("1000.00")
     assert Decimal(wallet.frozen_withdrawal) == Decimal("0.00")
     assert session.execute(select(WithdrawalLedger).where(WithdrawalLedger.withdrawal_id == first["orderId"])).scalars().all().__len__() == 2
+    ledger_entries = session.execute(select(WalletLedger).where(WalletLedger.wallet_id == wallet.id)).scalars().all()
+    assert {entry.entry_type for entry in ledger_entries} == {"WITHDRAW_RESERVE", "WITHDRAW_RELEASE"}
+    assert WalletLedgerService.reconcile(session, wallet.id)[0]["mismatches"] == {}
     with pytest.raises(Exception):
         AdminService.review_withdrawal(session, admin.id, first["orderId"], "REJECT", "Duplicate refund")
     assert Decimal(wallet.cash_balance) == Decimal("1000.00")

@@ -15,11 +15,15 @@ from app.main import app
 from app.database import Base, get_db
 from app.init_seed import seed_database
 
-test_engine = create_engine(
-    "sqlite:///:memory:",
-    connect_args={"check_same_thread": False},
-    poolclass=StaticPool
-)
+test_database_url = os.environ.get("TEST_DATABASE_URL")
+if test_database_url:
+    test_engine = create_engine(test_database_url, pool_pre_ping=True)
+else:
+    test_engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool
+    )
 
 TestSessionLocal = sessionmaker(
     bind=test_engine,
@@ -34,7 +38,8 @@ def setup_test_db():
     with TestSessionLocal() as session:
         seed_database(session)
     yield
-    Base.metadata.drop_all(bind=test_engine)
+    if not test_database_url:
+        Base.metadata.drop_all(bind=test_engine)
     test_engine.dispose()
 
 

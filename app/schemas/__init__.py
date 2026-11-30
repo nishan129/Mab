@@ -2,7 +2,7 @@ from app.schemas.common import ApiResponse, success_response, error_response
 from app.schemas.auth import PhoneLoginRequest, SmsLoginRequest, SendSmsRequest, AuthResponseData, WalletSnapshot, VipInfo
 from app.schemas.user import UpdateNameRequest, UpdateEmailRequest, UpdatePasswordRequest, UpdateHeadRequest, BindPhoneRequest, FavoriteGameRequest, ClaimItemRequest, UserInfoResponse
 from app.schemas.wallet import PayChannelInfo, DepositInfoResponse, CreateScrRequest, CreateScrResponse, AddUtrRequest, WithdrawalInfoResponse, AddPayoutMethodRequest, DeletePayoutMethodRequest, WithdrawalApplyRequest, OrderActionRequest
-from app.schemas.betting import BetHistoryRequest, BetHistoryResponse, BetHistoryItem, GameLaunchRequest, GameLaunchResponse, SingleWalletDebitRequest, SingleWalletCreditRequest, PlayGameRequest
+from app.schemas.betting import BetHistoryRequest, BetHistoryResponse, BetHistoryItem, SingleWalletDebitRequest, SingleWalletCreditRequest
 from app.schemas.fantasy import FantasyLobbyResponse, JoinContestRequest, MatchCardData
 from app.schemas.vip import VipConfigItem, UserVipDetail, ClaimVipRewardRequest
 from app.schemas.mail_bag import MailListRequest, MailItem, ReadMailRequest, ClaimMailRewardRequest, BagItem
@@ -40,11 +40,8 @@ __all__ = [
     "BetHistoryRequest",
     "BetHistoryResponse",
     "BetHistoryItem",
-    "GameLaunchRequest",
-    "GameLaunchResponse",
     "SingleWalletDebitRequest",
     "SingleWalletCreditRequest",
-    "PlayGameRequest",
     "FantasyLobbyResponse",
     "JoinContestRequest",
     "MatchCardData",

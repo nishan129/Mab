@@ -1,12 +1,14 @@
 import json
 import time
+import uuid
 from datetime import datetime, timedelta
 from typing import List, Dict, Any, Optional, Tuple
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy import select
 from decimal import Decimal
 from app.models.fantasy import FantasyMatch, FantasyContest, FantasyEntry
-from app.models.wallet import Wallet
+from app.models.wallet import Wallet, WalletEntryType
+from app.services.wallet_ledger_service import WalletLedgerService
 from app.schemas.fantasy import (
     FantasyLobbyResponse,
     MatchCardData,
@@ -87,7 +89,6 @@ class FantasyService:
 
     @classmethod
     def join_contest(cls, session: Session, user_id: int, req: JoinContestRequest) -> Dict[str, Any]:
-        stmt = select(FantasyContest).where(FantasyContest.contest_id == req.contestId)
         contest = session.execute(select(FantasyContest).where(FantasyContest.contest_id == req.contestId)
                           .with_for_update()).scalars().first()
         if not contest:
@@ -96,29 +97,23 @@ class FantasyService:
         if contest.filled_spots >= contest.max_spots:
             raise BadRequestException("Contest spots are completely filled")
 
-        fee = float(contest.entry_fee)
-
-        wallet_stmt = select(Wallet).where(Wallet.user_id == user_id)
         wallet = session.execute(select(Wallet).where(Wallet.user_id == user_id).with_for_update()).scalars().first()
-        fee = Decimal(str(contest.entry_fee)).quantize(Decimal("0.01"))
-        cash = min(Decimal(wallet.cash_balance), fee); bonus = fee - cash
-        if Decimal(wallet.bonus_balance) < bonus:
-            raise BadRequestException(f"Insufficient funds for entry fee (Required: ₹{fee:.2f})")
-        wallet.cash_balance = Decimal(wallet.cash_balance) - cash
-        wallet.bonus_balance = Decimal(wallet.bonus_balance) - bonus
         if not wallet:
             raise BadRequestException("User wallet not found")
-
-        total_balance = float(wallet.cash_balance + wallet.bonus_balance)
-        if total_balance < fee:
+        fee = Decimal(str(contest.entry_fee)).quantize(Decimal("0.01"))
+        cash = min(Decimal(wallet.cash_balance), fee)
+        bonus = fee - cash
+        if Decimal(wallet.bonus_balance) < bonus:
             raise BadRequestException(f"Insufficient funds for entry fee (Required: ₹{fee:.2f})")
-
-        if float(wallet.cash_balance) >= fee:
-            wallet.cash_balance = float(wallet.cash_balance) - fee
-        else:
-            diff = fee - float(wallet.cash_balance)
-            wallet.cash_balance = 0.00
-            wallet.bonus_balance = float(wallet.bonus_balance) - diff
+        ledger_id = f"fantasy-entry-{uuid.uuid4().hex}"
+        if cash:
+            WalletLedgerService.post(session, wallet.id, "cash_balance", -cash, WalletEntryType.CONTEST_ENTRY.value,
+                transaction_id=ledger_id, reference_type="FANTASY_CONTEST", reference_id=contest.contest_id,
+                idempotency_key=ledger_id)
+        if bonus:
+            WalletLedgerService.post(session, wallet.id, "bonus_balance", -bonus, WalletEntryType.CONTEST_ENTRY.value,
+                transaction_id=ledger_id, reference_type="FANTASY_CONTEST", reference_id=contest.contest_id,
+                idempotency_key=ledger_id)
 
         contest.filled_spots += 1
 

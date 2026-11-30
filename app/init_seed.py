@@ -10,6 +10,7 @@ from app.models.game import Game
 from app.models.fantasy import FantasyMatch, FantasyContest
 from app.models.activity import GiftCode
 from app.core.security import get_password_hash
+from app.services.game_service import GameService
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +42,6 @@ def seed_database(session: Session):
             Game(id="wingo_1min", name="Win Go 1Min", provider="INTERNAL", category="LOTTERY", is_hot=True, rtp=98.0, icon_url="/images/games/wingo.webp"),
             Game(id="wingo_3min", name="Win Go 3Min", provider="INTERNAL", category="LOTTERY", is_hot=False, rtp=98.0, icon_url="/images/games/wingo.webp"),
             Game(id="wingo_5min", name="Win Go 5Min", provider="INTERNAL", category="LOTTERY", is_hot=False, rtp=98.0, icon_url="/images/games/wingo.webp"),
-            Game(id="trx_1min", name="Trx Win Go 1Min", provider="INTERNAL", category="LOTTERY", is_hot=True, rtp=98.0, icon_url="/images/games/trx.webp"),
             Game(id="k3_1min", name="K3 1Min", provider="INTERNAL", category="LOTTERY", is_hot=False, rtp=98.0, icon_url="/images/games/k3.webp"),
             Game(id="5d_1min", name="5D 1Min", provider="INTERNAL", category="LOTTERY", is_hot=False, rtp=98.0, icon_url="/images/games/5d.webp"),
         ]
@@ -128,4 +128,5 @@ def seed_database(session: Session):
         session.flush()
         logger.info("Seeded initial promotional gift codes")
 
+    GameService.ensure_internal_game_catalog(session)
     session.commit()

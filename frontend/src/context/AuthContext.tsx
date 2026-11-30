@@ -19,7 +19,7 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const [token, setToken] = useState<string | null>(() => localStorage.getItem('7e_token'));
+  const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(() => {
     const saved = localStorage.getItem('7e_user');
     return saved ? JSON.parse(saved) : null;
@@ -31,29 +31,26 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
   const refreshAccount = useCallback(async () => {
-    if (!localStorage.getItem('7e_token')) {
-      setIsLoading(false);
-      return;
-    }
     try {
       const acc = await authService.getAccountInfo();
       setUser(acc);
       setWallet(acc.info);
       localStorage.setItem('7e_user', JSON.stringify(acc));
+      setToken('cookie-session');
     } catch (e) {
       console.error('Failed to refresh account info:', e);
+      setToken(null);
     } finally {
       setIsLoading(false);
     }
   }, []);
 
-  const login = (newToken: string, userData: User) => {
-    localStorage.setItem('7e_token', newToken);
+  const login = (_newToken: string, userData: User) => {
     localStorage.setItem('7e_user', JSON.stringify(userData));
-    setToken(newToken);
+    setToken('cookie-session');
     setUser(userData);
     setWallet(userData.info);
-    wsService.connect(newToken);
+    wsService.connect();
   };
 
   const logout = async () => {
@@ -66,7 +63,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       setUser(null);
       setWallet(null);
       wsService.close();
-      localStorage.removeItem('7e_token');
       localStorage.removeItem('7e_user');
     }
   };
@@ -85,10 +81,10 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   useEffect(() => {
     if (token) {
-      wsService.connect(token);
+      wsService.connect();
       refreshAccount();
     } else {
-      setIsLoading(false);
+      void refreshAccount();
     }
 
     const unsubWs = wsService.subscribe((msg: any) => {
@@ -120,7 +116,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const handleAuthExpired = () => {
       logout();
     };
-    const handleRealtimeResync = () => { if (localStorage.getItem('7e_token')) void refreshAccount(); };
+    const handleRealtimeResync = () => { if (token) void refreshAccount(); };
     window.addEventListener('auth-expired', handleAuthExpired);
     window.addEventListener('realtime-resync', handleRealtimeResync);
 

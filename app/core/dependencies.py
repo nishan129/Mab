@@ -8,6 +8,7 @@ from app.models.user import User
 from app.core.security import decode_token
 from app.core.exceptions import UnauthorizedException, AccountHoldException, AppException
 from app.core.compliance_guard import compliance_guard
+from app.config import settings
 
 
 def get_token_from_header(
@@ -22,7 +23,10 @@ def get_token_from_header(
 
     if auth_header and auth_header.startswith("Bearer "):
         return auth_header[7:].strip()
-        
+    cookie_token = request.cookies.get(settings.AUTH_COOKIE_NAME)
+    if cookie_token:
+        return cookie_token
+
     raise UnauthorizedException()
 
 
@@ -82,6 +86,8 @@ def get_optional_user(
         token = token_header.strip()
     elif auth_header and auth_header.startswith("Bearer "):
         token = auth_header[7:].strip()
+    else:
+        token = request.cookies.get(settings.AUTH_COOKIE_NAME)
 
     if not token:
         return None

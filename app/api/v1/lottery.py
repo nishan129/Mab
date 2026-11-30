@@ -1,9 +1,11 @@
-from fastapi import APIRouter, Depends, Header, Query
+import hmac
+from fastapi import APIRouter, Depends, Header, Query, HTTPException
 from typing import Optional
 from datetime import datetime
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.config import settings
 from app.models.user import User
 from app.schemas.common import success_response
 from app.schemas.lottery import (
@@ -18,6 +20,38 @@ from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
 
 router = APIRouter(prefix="/api/v1/lottery", tags=["Lottery & Win Go"])
+
+
+@router.get("/cron/tick")
+@router.post("/cron/tick")
+async def lottery_cron_tick(
+    x_cron_secret: Optional[str] = Header(None, alias="X-Cron-Secret"),
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    db: Session = Depends(get_db),
+):
+    configured_secret = settings.LOTTERY_CRON_SECRET
+    if not configured_secret:
+        raise HTTPException(status_code=503, detail="Lottery cron endpoint is not configured")
+    bearer_secret = authorization[7:].strip() if authorization and authorization.startswith("Bearer ") else None
+    supplied_secret = x_cron_secret or bearer_secret
+    if not supplied_secret or not hmac.compare_digest(supplied_secret, configured_secret.get_secret_value()):
+        raise HTTPException(status_code=401, detail="Invalid cron secret")
+
+    events = await run_in_threadpool(LotteryService.tick, db)
+    for event in events:
+        if event.get("code") == "UPD_BALANCE":
+            data = event["data"]
+            await ws_manager.push_balance_update(
+                data["userId"], data["cash"], data["deposit"], data["bonus"],
+                data["wagerReq"], data["balance"],
+            )
+        else:
+            await ws_manager.broadcast_json(event)
+    return success_response(data={
+        "status": "ok",
+        "eventCount": len(events),
+        "settlementCount": sum(event.get("code") == "LOTTERY_RESULT" for event in events),
+    })
 
 
 @router.get("/current-period")

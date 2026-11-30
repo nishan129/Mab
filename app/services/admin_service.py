@@ -1,18 +1,19 @@
 from datetime import datetime
 from typing import List, Dict, Any, Optional
 from sqlalchemy.orm import Session, selectinload
-from sqlalchemy import select, func, or_, update, case
+from sqlalchemy import select, func, or_
 from sqlalchemy.exc import IntegrityError
 from decimal import Decimal
 
 from app.models.user import User
-from app.models.wallet import Wallet, WalletTransaction
+from app.models.wallet import Wallet, WalletTransaction, WalletEntryType
 from app.models.payment import PaymentOrder, WithdrawalOrder, WithdrawalLedger, PayoutMethod
 from app.models.betting import Bet
 from app.models.compliance import AuditLog
 from app.models.inventory import MailMessage
 from app.schemas.admin import AdminUserUpdate, SystemStatsResponse
 from app.services.wallet_service import WalletService
+from app.services.wallet_ledger_service import WalletLedgerService
 from app.core.exceptions import BadRequestException
 
 
@@ -418,11 +419,18 @@ class AdminService:
             order.reviewed_at = datetime.utcnow()
             cash_refund = Decimal(order.cash_reserved_amount if order.cash_reserved_amount is not None else order.amount)
             bonus_refund = Decimal(order.bonus_reserved_amount or 0)
-            session.execute(update(Wallet).where(Wallet.user_id == order.user_id).values(
-                frozen_withdrawal=case((Wallet.frozen_withdrawal >= amount, Wallet.frozen_withdrawal - amount), else_=Decimal("0.00")),
-                cash_balance=Wallet.cash_balance + cash_refund,
-                bonus_balance=Wallet.bonus_balance + bonus_refund,
-            ))
+            ledger_id = f"withdrawal-{order_id}-reject"
+            if cash_refund:
+                WalletLedgerService.post(session, wallet.id, "cash_balance", cash_refund, WalletEntryType.WITHDRAW_RELEASE.value,
+                    transaction_id=ledger_id, reference_type="WITHDRAWAL", reference_id=order_id,
+                    idempotency_key=f"{ledger_id}-release")
+            if bonus_refund:
+                WalletLedgerService.post(session, wallet.id, "bonus_balance", bonus_refund, WalletEntryType.WITHDRAW_RELEASE.value,
+                    transaction_id=ledger_id, reference_type="WITHDRAWAL", reference_id=order_id,
+                    idempotency_key=f"{ledger_id}-release")
+            WalletLedgerService.post(session, wallet.id, "frozen_withdrawal", -amount, WalletEntryType.WITHDRAW_RELEASE.value,
+                transaction_id=ledger_id, reference_type="WITHDRAWAL", reference_id=order_id,
+                idempotency_key=f"{ledger_id}-release")
             session.refresh(wallet)
             session.add(WithdrawalLedger(user_id=order.user_id, withdrawal_id=order_id, transaction_type="WITHDRAWAL_REFUND",
                 amount=amount, balance_after=Decimal(wallet.cash_balance) + Decimal(wallet.bonus_balance), description=f"Withdrawal refunded: {order.rejection_reason}"))

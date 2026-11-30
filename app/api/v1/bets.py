@@ -7,9 +7,7 @@ from app.database import get_db
 from app.models.user import User
 from app.models.payment import PaymentOrder, WithdrawalOrder
 from app.schemas.common import success_response
-from app.schemas.betting import PlayGameRequest
 from app.services.bet_history_service import get_user_bet_history
-from app.services.game_service import GameService
 from app.core.dependencies import get_current_user
 
 router = APIRouter(prefix="", tags=["Betting & Order Ledger"])
@@ -128,11 +126,3 @@ def show_order_detail(
     return success_response(data=None, message="Order not found")
 
 
-@router.post("/api/games/play")
-def play_game(
-    req: PlayGameRequest,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    result = GameService.play_game_simulation(db, current_user.id, req)
-    return success_response(data=result)

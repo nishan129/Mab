@@ -1,6 +1,8 @@
 import json
 import logging
-from typing import Dict, List, Any
+import asyncio
+import uuid
+from typing import Dict, List, Any, Optional
 from fastapi import WebSocket
 from app.config import settings
 
@@ -8,9 +10,112 @@ logger = logging.getLogger(__name__)
 
 
 class WebSocketManager:
+    REDIS_CHANNEL = "sat:websocket:events"
+
     def __init__(self):
         # Maps user_id -> List of active WebSocket connections
         self.active_connections: Dict[int, List[WebSocket]] = {}
+        self._instance_id = uuid.uuid4().hex
+        self._redis = None
+        self._pubsub = None
+        self._subscriber_task: Optional[asyncio.Task] = None
+        self._redis_ready = False
+        self._stopping = False
+
+    async def start(self):
+        """Connect to Redis pub/sub when configured; otherwise remain process-local."""
+        redis_url = settings.REDIS_URL.get_secret_value() if settings.REDIS_URL else ""
+        if not redis_url:
+            logger.info("REDIS_URL is unset; WebSocket events will stay process-local")
+            return
+        try:
+            from redis.asyncio import Redis
+
+            self._redis = Redis.from_url(
+                redis_url,
+                decode_responses=True,
+                socket_connect_timeout=2,
+                socket_timeout=None,
+                health_check_interval=30,
+            )
+            await self._redis.ping()
+            self._pubsub = self._redis.pubsub()
+            await self._pubsub.subscribe(self.REDIS_CHANNEL)
+            self._redis_ready = True
+            self._stopping = False
+            self._subscriber_task = asyncio.create_task(self._listen_for_events())
+            logger.info("WebSocket Redis pub/sub is active")
+        except Exception:
+            logger.exception("Redis pub/sub unavailable; WebSocket events will stay process-local")
+            await self.stop()
+
+    async def stop(self):
+        self._stopping = True
+        self._redis_ready = False
+        if self._subscriber_task:
+            self._subscriber_task.cancel()
+            try:
+                await self._subscriber_task
+            except asyncio.CancelledError:
+                pass
+            self._subscriber_task = None
+        if self._pubsub:
+            try:
+                await self._pubsub.aclose()
+            except Exception:
+                logger.debug("Error closing Redis pub/sub", exc_info=True)
+            self._pubsub = None
+        if self._redis:
+            try:
+                await self._redis.aclose()
+            except Exception:
+                logger.debug("Error closing Redis client", exc_info=True)
+            self._redis = None
+
+    async def _listen_for_events(self):
+        while not self._stopping and self._pubsub:
+            try:
+                async for item in self._pubsub.listen():
+                    if item.get("type") != "message":
+                        continue
+                    envelope = json.loads(item["data"])
+                    if envelope.get("origin") == self._instance_id:
+                        continue
+                    user_id = envelope.get("userId")
+                    message = envelope["message"]
+                    if user_id is None:
+                        await self._broadcast_local(message)
+                    else:
+                        await self._send_personal_local(int(user_id), message)
+                if not self._stopping:
+                    raise ConnectionError("Redis pub/sub stream ended")
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                self._redis_ready = False
+                logger.exception("WebSocket Redis subscription interrupted")
+                if not self._stopping and self._redis:
+                    await asyncio.sleep(1)
+                    try:
+                        if self._pubsub:
+                            await self._pubsub.aclose()
+                        self._pubsub = self._redis.pubsub()
+                        await self._pubsub.subscribe(self.REDIS_CHANNEL)
+                        self._redis_ready = True
+                    except Exception:
+                        logger.exception("Could not reconnect WebSocket Redis subscription")
+
+    async def _publish(self, user_id: Optional[int], message: Dict[str, Any]) -> bool:
+        if not self._redis_ready or not self._redis:
+            return False
+        envelope = {"origin": self._instance_id, "userId": user_id, "message": message}
+        try:
+            await self._redis.publish(self.REDIS_CHANNEL, json.dumps(envelope))
+            return True
+        except Exception:
+            self._redis_ready = False
+            logger.exception("Could not publish WebSocket event; using local delivery")
+            return False
 
     async def connect(self, user_id: int, websocket: WebSocket):
         await websocket.accept()
@@ -28,6 +133,12 @@ class WebSocketManager:
         logger.info(f"WebSocket disconnected for user {user_id}")
 
     async def send_personal_json(self, user_id: int, message: Dict[str, Any]):
+        if await self._publish(user_id, message):
+            await self._send_personal_local(user_id, message)
+            return
+        await self._send_personal_local(user_id, message)
+
+    async def _send_personal_local(self, user_id: int, message: Dict[str, Any]):
         if user_id in self.active_connections:
             dead_sockets = []
             for connection in self.active_connections[user_id]:
@@ -43,8 +154,14 @@ class WebSocketManager:
                 self.disconnect(user_id, dead)
 
     async def broadcast_json(self, message: Dict[str, Any]):
+        if await self._publish(None, message):
+            await self._broadcast_local(message)
+            return
+        await self._broadcast_local(message)
+
+    async def _broadcast_local(self, message: Dict[str, Any]):
         for user_id in list(self.active_connections.keys()):
-            await self.send_personal_json(user_id, message)
+            await self._send_personal_local(user_id, message)
 
     async def send_init_event(self, websocket: WebSocket):
         init_payload = {

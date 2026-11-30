@@ -1,4 +1,26 @@
 from app.services.lottery_service import GAME_DURATIONS
+from app.models.game import Game
+from app.services.game_service import GameService
+from sqlalchemy import select
+
+
+def test_internal_catalog_upserts_every_configured_duration(db_session):
+    game_id = next(iter(GAME_DURATIONS))
+    game = db_session.get(Game, game_id)
+    game.name = "stale catalog name"
+    game.status = "INACTIVE"
+    db_session.commit()
+
+    inserted = GameService.ensure_internal_game_catalog(db_session)
+    catalog = db_session.execute(
+        select(Game).where(Game.provider == "INTERNAL", Game.category == "LOTTERY")
+    ).scalars().all()
+    by_id = {game.id: game for game in catalog}
+
+    assert inserted == 0
+    assert set(GAME_DURATIONS).issubset(by_id)
+    assert by_id[game_id].name != "stale catalog name"
+    assert by_id[game_id].status == "ACTIVE"
 
 
 def test_game_catalog_includes_backend_supported_rounds(client):

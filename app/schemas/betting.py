@@ -37,17 +37,6 @@ class BetHistoryResponse(BaseModel):
     totalCount: int = 0
 
 
-class GameLaunchRequest(BaseModel):
-    gameId: str
-    providerName: Optional[str] = None
-    gameType: Optional[str] = "SLOT"
-    language: Optional[str] = "en"
-
-
-class GameLaunchResponse(BaseModel):
-    url: str
-
-
 class SingleWalletDebitRequest(BaseModel):
     userId: int
     gameId: str
@@ -64,8 +53,3 @@ class SingleWalletCreditRequest(BaseModel):
     roundId: Optional[str] = None
 
 
-class PlayGameRequest(BaseModel):
-    gameId: str
-    betAmount: float
-    action: Optional[str] = "SPIN"
-    targetMultiplier: Optional[float] = 2.0  # For crash/aviator or dice

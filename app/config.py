@@ -17,6 +17,13 @@ class Settings(BaseSettings):
     
     # Database
     DATABASE_URL: SecretStr
+    REDIS_URL: SecretStr | None = None
+    AUTH_COOKIE_NAME: str = "sat_access_token"
+    AUTH_COOKIE_SECURE: bool = True
+    PAYMENT_WEBHOOK_SECRET: SecretStr | None = None
+    PAYMENT_STUB_ENABLED: bool = False
+    LOTTERY_CRON_SECRET: SecretStr | None = None
+    ENABLE_BACKGROUND_CLOCK: bool = False
     DB_ECHO: bool = False
     TESTING: bool = False
     

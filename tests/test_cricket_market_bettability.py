@@ -133,7 +133,7 @@ def test_invalid_model_price_is_unavailable_and_rejected(make_cricket_fixture, d
     if invalid_price == "invalid_probability":
         monkeypatch.setattr(
             "app.services.cricket_service.predict_match",
-            lambda history, target: {"probabilities": {"HOM": 0.0, "AWY": 1.0}},
+            lambda history, target, ratings=None: {"probabilities": {"HOM": 0.0, "AWY": 1.0}},
         )
     else:
         monkeypatch.setattr(

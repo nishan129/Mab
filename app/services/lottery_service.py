@@ -3,6 +3,7 @@ import hmac
 import json
 import secrets
 import time
+import uuid
 from decimal import Decimal, ROUND_HALF_UP
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -16,7 +17,7 @@ from app.models.lottery import LotteryBet, LotteryPeriod
 from app.models.promotion import AffiliateCommission
 from app.models.user import User
 from app.models.vip import UserVipProgress
-from app.models.wallet import Wallet
+from app.models.wallet import Wallet, WalletEntryType
 from app.schemas.lottery import (
     ChangLongItem,
     LotteryBetRequest,
@@ -25,6 +26,8 @@ from app.schemas.lottery import (
     LotteryMyBetItem,
     LotteryPeriodResponse,
 )
+from app.random_utils import randbelow
+from app.services.wallet_ledger_service import WalletLedgerService
 
 CENT = Decimal("0.01")
 BET_FEE_RATE = Decimal("0.02")
@@ -55,6 +58,17 @@ K3_TOTAL_MULTIPLIERS = {
     12: Decimal("8.30"), 13: Decimal("9.88"), 14: Decimal("13.83"),
     15: Decimal("20.74"), 16: Decimal("34.56"), 17: Decimal("69.12"),
     18: Decimal("207.36"),
+}
+K3_MARKET_MULTIPLIERS = {
+    "SIZE": Decimal("2.00"),
+    "PARITY": Decimal("2.00"),
+    # Return rates are calibrated near the K3 total markets' 96% target.
+    # Exactly one pair has 90/216 outcomes: 2.304x at 96%, rounded down to 2.30x.
+    "TWO_SAME": Decimal("2.30"),
+    # Any triple has 6/216 outcomes: 36x * 96% = 34.56x.
+    "THREE_SAME": Decimal("34.56"),
+    # Three distinct dice have 120/216 outcomes: 1.8x * 96% = 1.728x, rounded to 1.73x.
+    "DIFFERENT": Decimal("1.73"),
 }
 
 
@@ -113,12 +127,22 @@ class LotteryService:
 
     @staticmethod
     def _draw_int(seed: str, game_type: str, issue_number: str, label: str, upper: int) -> int:
-        digest = hmac.new(
-            bytes.fromhex(seed),
-            f"{game_type}:{issue_number}:{label}".encode("utf-8"),
-            hashlib.sha256,
-        ).digest()
-        return int.from_bytes(digest, "big") % upper
+        if upper <= 0:
+            raise ValueError("upper must be positive")
+        key = bytes.fromhex(seed)
+        message = f"{game_type}:{issue_number}:{label}".encode("utf-8")
+        counter = 0
+        block = b""
+
+        def next_byte() -> int:
+            nonlocal counter, block
+            if not block:
+                block = hmac.new(key, message + counter.to_bytes(8, "big"), hashlib.sha256).digest()
+                counter += 1
+            value, block = block[0], block[1:]
+            return value
+
+        return randbelow(upper, next_byte)
 
     @classmethod
     def _draw_result(cls, period: LotteryPeriod) -> Dict[str, Any]:
@@ -144,6 +168,13 @@ class LotteryService:
             dice = [cls._draw_int(period.server_seed, game_type, period.issue_number, f"die-{i}", 6) + 1 for i in range(3)]
             total = sum(dice)
             return {"number": total, "color": "odd" if total % 2 else "even", "size": "small" if total <= 10 else "big", "extra": json.dumps({"dice": dice, "sum": total}, separators=(",", ":"))}
+
+        # Retain deterministic settlement for legacy MotoRace rounds created before retirement.
+        # MotoRace is excluded from GAME_DURATIONS, so this path cannot create new rounds.
+        if game_type == "motorace_1min":
+            positions = [cls._draw_int(period.server_seed, game_type, period.issue_number, f"rank-{i}", 10) for i in range(1, 4)]
+            first = positions[0]
+            return {"number": first, "color": "odd" if first % 2 else "even", "size": "small" if first < 6 else "big", "extra": json.dumps({"ranks": positions}, separators=(",", ":"))}
 
         raise AppException(status=503, message="No result engine is configured for this game", message_code="ERR_GAME_ENGINE_UNAVAILABLE")
 
@@ -246,7 +277,11 @@ class LotteryService:
             if payout > 0:
                 wallet = session.execute(select(Wallet).where(Wallet.user_id == bet.user_id).with_for_update()).scalars().first()
                 if wallet:
-                    wallet.cash_balance = _money(Decimal(wallet.cash_balance) + payout)
+                    WalletLedgerService.post(
+                        session, wallet.id, "cash_balance", payout, WalletEntryType.BET_PAYOUT.value,
+                        transaction_id=f"lottery-payout-{bet.id}", reference_type="LOTTERY_BET",
+                        reference_id=str(bet.id), idempotency_key=f"lottery-payout-{bet.id}",
+                    )
                     wallet.lifetime_win = _money(Decimal(wallet.lifetime_win) + payout)
                     if payout > Decimal(wallet.best_win or 0):
                         wallet.best_win = payout
@@ -309,12 +344,41 @@ class LotteryService:
                 return selection == ("ODD" if period.result_number % 2 else "EVEN")
 
         if period.game_type.startswith("k3_"):
+            dice = data.get("dice", [])
+            if len(dice) != 3:
+                return False
+            distinct_count = len(set(dice))
+            is_triple = distinct_count == 1
             if bet_type == "TOTAL":
                 return selection == str(period.result_number)
             if bet_type == "SIZE":
-                return selection.lower() == period.result_size
+                # K3 triples (1-1-1 and 6-6-6) lose on Big/Small markets.
+                return not is_triple and selection == ("SMALL" if 4 <= period.result_number <= 10 else "BIG")
             if bet_type == "PARITY":
-                return selection.lower() == ("odd" if period.result_number % 2 else "even")
+                # A triple loses on Odd/Even as well, even when its sum has a parity.
+                return not is_triple and selection == ("ODD" if period.result_number % 2 else "EVEN")
+            if bet_type == "TWO_SAME":
+                return selection == "ANY" and distinct_count == 2
+            if bet_type == "THREE_SAME":
+                return selection == "ANY" and is_triple
+            if bet_type == "DIFFERENT":
+                return selection == "ANY" and distinct_count == 3
+
+        # Resolve wagers from old MotoRace periods while keeping new wagers blocked.
+        if period.game_type == "motorace_1min":
+            ranks = data.get("ranks", [])
+            if len(ranks) != 3:
+                return False
+            rank, sep, value = selection.partition(":")
+            if not sep or rank not in {"1", "2", "3"}:
+                return False
+            result = ranks[int(rank) - 1]
+            if bet_type == "RANK_NUMBER":
+                return result == int(value)
+            if bet_type == "RANK_SIZE":
+                return (value == "BIG" and result >= 6) or (value == "SMALL" and result < 6)
+            if bet_type == "RANK_PARITY":
+                return (value == "ODD" and result % 2 == 1) or (value == "EVEN" and result % 2 == 0)
 
         return False
 
@@ -336,7 +400,9 @@ class LotteryService:
         elif period.game_type.startswith("5d_"):
             multiplier = Decimal("9") if bet.bet_type == "POSITION_NUMBER" else Decimal("2")
         elif period.game_type.startswith("k3_"):
-            multiplier = K3_TOTAL_MULTIPLIERS.get(period.result_number, Decimal("0")) if bet.bet_type == "TOTAL" else Decimal("2")
+            multiplier = K3_TOTAL_MULTIPLIERS.get(period.result_number, Decimal("0")) if bet.bet_type == "TOTAL" else K3_MARKET_MULTIPLIERS.get(bet.bet_type, Decimal("0"))
+        elif period.game_type == "motorace_1min":
+            multiplier = Decimal("9.8") if bet.bet_type == "RANK_NUMBER" else Decimal("2")
         return _money(net * multiplier)
 
     @staticmethod
@@ -357,7 +423,12 @@ class LotteryService:
                 or (bet_type == "SUM_PARITY" and selection in {"ODD", "EVEN"})
             )
         elif game_type.startswith("k3_"):
-            valid = (bet_type == "TOTAL" and selection.isdigit() and 3 <= int(selection) <= 18) or (bet_type == "SIZE" and selection in {"BIG", "SMALL"}) or (bet_type == "PARITY" and selection in {"ODD", "EVEN"})
+            valid = (
+                (bet_type == "TOTAL" and selection.isdigit() and 3 <= int(selection) <= 18)
+                or (bet_type == "SIZE" and selection in {"BIG", "SMALL"})
+                or (bet_type == "PARITY" and selection in {"ODD", "EVEN"})
+                or (bet_type in {"TWO_SAME", "THREE_SAME", "DIFFERENT"} and selection == "ANY")
+            )
         else:
             valid = False
         if not valid:
@@ -367,6 +438,7 @@ class LotteryService:
     def place_bet(cls, session: Session, user_id: int, req: LotteryBetRequest, idempotency_key: Optional[str] = None) -> LotteryBetResponse:
         game_type = req.gameType.strip().lower()
         cls.get_duration(game_type)
+        cls.settle_expired_periods(session, game_type)
         bet_type = req.betType.upper()
         bet_select = req.betSelect.upper()
         cls._validate_selection(game_type, bet_type, bet_select)
@@ -416,8 +488,20 @@ class LotteryService:
 
         cash_stake = min(cash_balance, gross)
         bonus_stake = gross - cash_stake
-        wallet.cash_balance = cash_balance - cash_stake
-        wallet.bonus_balance = bonus_balance - bonus_stake
+        ledger_key = idempotency_key or f"lottery-bet-{uuid.uuid4().hex}"
+        ledger_id = f"lottery-bet-{hashlib.sha256(ledger_key.encode()).hexdigest()[:32]}"
+        if cash_stake:
+            WalletLedgerService.post(
+                session, wallet.id, "cash_balance", -cash_stake, WalletEntryType.BET_DEBIT.value,
+                transaction_id=ledger_id, reference_type="LOTTERY_BET",
+                reference_id=ledger_id, idempotency_key=ledger_id,
+            )
+        if bonus_stake:
+            WalletLedgerService.post(
+                session, wallet.id, "bonus_balance", -bonus_stake, WalletEntryType.BET_DEBIT.value,
+                transaction_id=ledger_id, reference_type="LOTTERY_BET",
+                reference_id=ledger_id, idempotency_key=ledger_id,
+            )
         wallet.lifetime_bet = Decimal(wallet.lifetime_bet) + gross
         if Decimal(wallet.wager_requirement) > 0:
             wallet.wager_requirement = max(Decimal("0.00"), Decimal(wallet.wager_requirement) - gross)
@@ -486,6 +570,9 @@ class LotteryService:
 
     @classmethod
     def get_period_response(cls, session: Session, game_type: str) -> LotteryPeriodResponse:
+        game_type = game_type.strip().lower()
+        cls.get_duration(game_type)
+        cls.settle_expired_periods(session, game_type)
         period = cls.get_or_create_current_period(session, game_type)
         now = datetime.utcnow()
         history = cls.get_history(session, game_type, limit=1, advance=False)
@@ -499,13 +586,48 @@ class LotteryService:
             serverTime=int(now.timestamp() * 1000),
             seedCommitment=period.seed_commitment,
             lastResult=history[0].model_dump() if history else None,
+            markets=cls.get_market_config(game_type),
         )
+
+    @staticmethod
+    def get_market_config(game_type: str) -> List[Dict[str, Any]]:
+        """Display-ready K3 markets. Multipliers here are also used for settlement."""
+        if not game_type.strip().lower().startswith("k3_"):
+            return []
+
+        def choices(items):
+            return [
+                {"value": value, "label": label, "multiplier": format(multiplier.normalize(), "f")}
+                for value, label, multiplier in items
+            ]
+
+        return [
+            {"betType": "TOTAL", "label": "Total", "choices": choices(
+                (str(total), str(total), multiplier) for total, multiplier in K3_TOTAL_MULTIPLIERS.items()
+            )},
+            {"betType": "SIZE", "label": "Size", "choices": choices(
+                (("SMALL", "Small", K3_MARKET_MULTIPLIERS["SIZE"]), ("BIG", "Big", K3_MARKET_MULTIPLIERS["SIZE"]))
+            )},
+            {"betType": "PARITY", "label": "Parity", "choices": choices(
+                (("EVEN", "Even", K3_MARKET_MULTIPLIERS["PARITY"]), ("ODD", "Odd", K3_MARKET_MULTIPLIERS["PARITY"]))
+            )},
+            {"betType": "TWO_SAME", "label": "2 Same", "choices": choices(
+                (("ANY", "2 Same", K3_MARKET_MULTIPLIERS["TWO_SAME"]),)
+            )},
+            {"betType": "THREE_SAME", "label": "3 Same", "choices": choices(
+                (("ANY", "3 Same", K3_MARKET_MULTIPLIERS["THREE_SAME"]),)
+            )},
+            {"betType": "DIFFERENT", "label": "Different", "choices": choices(
+                (("ANY", "Different", K3_MARKET_MULTIPLIERS["DIFFERENT"]),)
+            )},
+        ]
 
     @classmethod
     def get_history(cls, session: Session, game_type: str, limit: int = 20, advance: bool = True) -> List[LotteryHistoryItem]:
         game_type = game_type.strip().lower()
         if advance:
             cls.get_duration(game_type)
+            cls.settle_expired_periods(session, game_type)
         periods = session.execute(select(LotteryPeriod).where(
             LotteryPeriod.game_type == game_type,
             LotteryPeriod.status == "SETTLED",

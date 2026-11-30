@@ -1,6 +1,18 @@
 from decimal import Decimal
-from typing import Optional
+from typing import List, Optional
 from pydantic import BaseModel, Field, field_validator
+
+
+class LotteryMarketChoice(BaseModel):
+    value: str
+    label: str
+    multiplier: str
+
+
+class LotteryMarket(BaseModel):
+    betType: str
+    label: str
+    choices: List[LotteryMarketChoice]
 
 
 class LotteryPeriodResponse(BaseModel):
@@ -13,13 +25,14 @@ class LotteryPeriodResponse(BaseModel):
     serverTime: int
     seedCommitment: Optional[str] = None
     lastResult: Optional[dict] = None
+    markets: List[LotteryMarket] = Field(default_factory=list)
 
 
 class LotteryBetRequest(BaseModel):
     gameType: str = Field(..., example="wingo_1min")
     issueNumber: str = Field(..., example="20261122001")
-    betType: str = Field(..., example="COLOR")  # COLOR, NUMBER, SIZE, SUM
-    betSelect: str = Field(..., example="green")  # green, red, violet, 0..9, big, small
+    betType: str = Field(..., example="COLOR")  # Includes K3: TOTAL, SIZE, PARITY, TWO_SAME, THREE_SAME, DIFFERENT
+    betSelect: str = Field(..., example="green")  # K3 pair/triple/different markets use ANY
     amount: Decimal = Field(..., ge=Decimal("1.00"), le=Decimal("50000.00"), max_digits=15, decimal_places=2, example=10.0)
     multiple: int = Field(default=1, ge=1, le=100, example=1)
 

@@ -1,7 +1,6 @@
-import React, { FormEvent, useState } from 'react';
-import { AlertCircle, Coins, X } from 'lucide-react';
+import React from 'react';
+import { Coins, X } from 'lucide-react';
 import { GameItem } from '../../types';
-import { gameService } from '../../services/gameService';
 import { useAuth } from '../../context/AuthContext';
 
 interface GameArenaModalProps {
@@ -10,27 +9,7 @@ interface GameArenaModalProps {
 }
 
 export const GameArenaModal: React.FC<GameArenaModalProps> = ({ game, onClose }) => {
-  const { wallet, refreshAccount } = useAuth();
-  const [amount, setAmount] = useState('');
-  const [response, setResponse] = useState<unknown>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setBusy(true);
-    setError(null);
-    setResponse(null);
-    try {
-      const result = await gameService.playGame({ gameId: game.gameId, betAmount: Number(amount) });
-      setResponse(result);
-      void refreshAccount().catch((refreshError) => console.error('Account refresh after game action failed:', refreshError));
-    } catch (submitError) {
-      setError(submitError instanceof Error ? submitError.message : 'The backend could not process this game action.');
-    } finally {
-      setBusy(false);
-    }
-  };
+  const { wallet } = useAuth();
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-[var(--casino-bg)]/90 p-0 backdrop-blur-xl sm:items-center sm:p-4">
@@ -41,32 +20,15 @@ export const GameArenaModal: React.FC<GameArenaModalProps> = ({ game, onClose })
             <p className="mt-1 text-xs font-medium text-cyan-100/60">{game.provider} <span className="px-1 text-violet-300">·</span> {game.category}</p>
           </div>
           <div className="flex items-center gap-3">
-            <div className="flex items-center gap-2 text-xs font-bold text-emerald-200">
-              <Coins className="h-4 w-4" />
-              <span>Cash ₹{wallet?.cash ?? '—'} · Bonus ₹{wallet?.bonus ?? '—'}</span>
-            </div>
+            <div className="flex items-center gap-2 text-xs font-bold text-emerald-200"><Coins className="h-4 w-4" /><span>Cash ₹{wallet?.cash ?? '—'} · Bonus ₹{wallet?.bonus ?? '—'}</span></div>
             <button type="button" aria-label="Close game" onClick={onClose} className="grid h-10 w-10 place-items-center rounded-xl border border-[var(--casino-border)] text-gray-300 hover:text-white"><X className="h-4 w-4" /></button>
           </div>
         </header>
-
-        <div className="flex-1 space-y-5 overflow-y-auto p-4 sm:p-6">
-          <section className="rounded-2xl border border-violet-200/10 bg-gradient-to-br from-violet-400/[.07] via-black/10 to-cyan-300/[.05] p-4">
-            <div className="mb-3 flex items-center gap-3"><span className="grid h-10 w-10 place-items-center rounded-xl border border-amber-200/15 bg-amber-300/[.09] text-amber-200"><Coins className="h-5 w-5" /></span><div><h3 className="font-bold text-white">Backend game action</h3><p className="mt-0.5 text-xs text-slate-400">Game rules, validation, processing, and results are handled by the game service.</p></div></div>
-            <p className="inline-flex rounded-lg border border-cyan-200/10 bg-cyan-300/[.05] px-2.5 py-1.5 text-xs text-cyan-100/80">Backend stake range: ₹{game.minBet}–₹{game.maxBet}</p>
-            <form onSubmit={(event) => void submit(event)} className="mt-4 flex flex-col gap-3 sm:flex-row">
-              <label className="flex-1 text-xs font-semibold text-gray-300">
-                Bet amount
-                <input type="number" inputMode="decimal" step="any" required value={amount} onChange={(event) => setAmount(event.target.value)} className="mt-1.5 h-11 w-full rounded-xl border border-violet-200/10 bg-[#0d1422] px-3 text-sm text-white outline-none transition focus:border-cyan-300/50 focus:ring-2 focus:ring-cyan-300/10" />
-              </label>
-              <button type="submit" disabled={busy} className="mt-auto min-h-11 rounded-xl bg-gradient-to-r from-cyan-300 via-sky-300 to-violet-300 px-6 text-sm font-black text-[#101525] shadow-lg shadow-cyan-950/20 transition hover:brightness-110 disabled:opacity-50">{busy ? 'Processing…' : 'Send to game service'}</button>
-            </form>
-          </section>
-
-          {error && <p role="alert" className="flex items-center gap-2 rounded-xl border border-rose-400/25 bg-rose-500/10 p-3 text-xs text-rose-200"><AlertCircle className="h-4 w-4 shrink-0" />{error}</p>}
-          {response !== null && <section className="rounded-2xl border border-emerald-200/15 bg-gradient-to-br from-emerald-300/[.08] to-cyan-300/[.04] p-4">
-            <h3 className="mb-3 font-bold text-emerald-100">Backend response</h3>
-            <pre className="overflow-x-auto whitespace-pre-wrap break-words text-xs text-emerald-100/80">{JSON.stringify(response, null, 2)}</pre>
-          </section>}
+        <div className="flex flex-1 items-center justify-center p-6 sm:p-10">
+          <div className="max-w-md text-center">
+            <h3 className="text-2xl font-black text-white">Coming soon</h3>
+            <p className="mt-3 text-sm leading-6 text-slate-300">{game.gameName} is not available to play yet. Check back later.</p>
+          </div>
         </div>
       </section>
     </div>

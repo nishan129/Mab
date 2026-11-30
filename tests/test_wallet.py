@@ -1,114 +1,83 @@
-import pytest
-from httpx import AsyncClient
+from datetime import datetime, timedelta
+
+from sqlalchemy import select
+
+from app.models.lottery import LotteryPeriod
+from app.services.lottery_service import LotteryService
+from app.models.wallet import WalletLedger
+from app.services.wallet_ledger_service import WalletLedgerService
 
 
-@pytest.mark.asyncio
-async def test_deposit_and_withdrawal_lifecycle(client: AsyncClient):
-    # 1. Create a user
-    reg_payload = {"phone": "919111222333", "pwd": "pwd123password"}
-    login_res = await client.post("/api/account/phone/login", json=reg_payload)
+def test_lottery_bets_apply_deposit_turnover(client, db_session):
+    # Register a player and deposit funds.
+    client.post("/api/account/register", json={"phone": "919111222333", "pwd": "pwd123password", "age": 22})
+    login_res = client.post("/api/account/phone/login", json={"phone": "919111222333", "pwd": "pwd123password"})
     token = login_res.json()["data"]["acv"]
     headers = {"Token": token}
 
-    # 2. Get deposit info
-    dep_info_res = await client.post("/api/pay/deposit/info2", headers=headers)
+    dep_info_res = client.post("/api/pay/deposit/info2", headers=headers)
     assert dep_info_res.status_code == 200
-    channels = dep_info_res.json()["data"]["channels"]
-    assert len(channels) >= 3
+    assert len(dep_info_res.json()["data"]["channels"]) >= 3
 
-    # 3. Create deposit order
-    create_scr_res = await client.post(
+    create_scr_res = client.post(
         "/api/pay/scrNew/createscr",
         headers={**headers, "X-Idempotency-Key": "idemp_test_1"},
-        json={"amount": 500, "payChannel": "UPI_PAYTM"}
+        json={"amount": 500, "payChannel": "UPI_PAYTM"},
     )
     assert create_scr_res.status_code == 200
     scr_data = create_scr_res.json()["data"]
     order_id = scr_data["orderId"]
     assert order_id.startswith("ORD")
-    assert "upi://pay" in scr_data["payUrl"]
 
-    # 4. Submit UTR reference
-    utr_res = await client.post(
-        "/api/pay/add/utr",
-        headers=headers,
-        json={"orderId": order_id, "utr": "432198765432"}
-    )
+    utr_res = client.post("/api/pay/add/utr", headers=headers, json={"orderId": order_id, "utr": "432198765432"})
     assert utr_res.status_code == 200
     assert utr_res.json()["status"] == 200
+    admin_login = client.post("/api/account/phone/login", json={"phone": "919999999999", "pwd": "AdminPassword123!"})
+    admin_headers = {"Token": admin_login.json()["data"]["acv"]}
+    approval = client.post(
+        "/api/admin/deposits/verify-utr",
+        headers=admin_headers,
+        json={"orderId": order_id, "approved": True, "verifiedUtr": "432198765432", "verifiedAmount": 500},
+    )
+    assert approval.json()["data"]["status"] == "APPROVED"
 
-    # 5. Settle deposit via webhook
-    webhook_res = await client.post(f"/api/pay/webhook/deposit?order_id={order_id}")
-    assert webhook_res.status_code == 200
+    # Cookie authentication is per browser session; return to the player account.
+    client.post("/api/account/phone/login", json={"phone": "919111222333", "pwd": "pwd123password"})
 
-    # 6. Verify updated balance
-    info_res = await client.post("/api/account/info", headers=headers)
+    info_res = client.post("/api/account/info", headers=headers)
     wallet_info = info_res.json()["data"]["info"]
     assert wallet_info["cash"] == 500.00
     assert wallet_info["deposit"] == 500.00
-    assert wallet_info["wagerReq"] == 500.00  # 1x turnover requirement
+    assert wallet_info["wagerReq"] == 500.00
 
-    # 7. Bind bank payout method
-    bind_res = await client.post(
-        "/api/account/add/withdrawal/payType",
-        headers=headers,
-        json={
-            "type": "BANK",
-            "accountHolder": "Test Player",
-            "accountNumber": "1234567890",
-            "ifsc": "SBIN0001234"
-        }
-    )
-    assert bind_res.status_code == 200
-    method_id = bind_res.json()["data"]["id"]
-
-    # 8. Attempt withdrawal while wagering requirement is unfulfilled (wagerReq > 0)
-    wth_attempt = await client.post(
-        "/api/pay/withdrawal/apply/create",
-        headers=headers,
-        json={"amount": 250, "payTypeId": method_id}
-    )
-    assert wth_attempt.json()["status"] == 400
-    assert "wagering requirement" in wth_attempt.json()["message"].lower()
-
-    # 9. Satisfy wagering requirement via game play simulation (wager turnover >= 500)
-    for _ in range(5):
-        await client.post(
-            "/api/games/play",
-            headers=headers,
-            json={"gameId": "jili_cai_shen", "betAmount": 100}
+    # Use real WinGo bets, covering red and green so the settled round pays at
+    # least one winning selection while all ₹500 of turnover is recorded.
+    period_res = client.get("/api/v1/lottery/current-period", params={"gameType": "wingo_1min"})
+    issue_number = period_res.json()["data"]["issueNumber"]
+    period = db_session.execute(
+        select(LotteryPeriod).where(LotteryPeriod.game_type == "wingo_1min", LotteryPeriod.issue_number == issue_number)
+    ).scalars().one()
+    period.start_time = datetime.utcnow() - timedelta(minutes=1)
+    period.end_time = datetime.utcnow() + timedelta(minutes=2)
+    db_session.commit()
+    for color in ("RED", "GREEN"):
+        bet_res = client.post(
+            "/api/v1/lottery/bet",
+            headers={**headers, "X-Idempotency-Key": f"turnover-{color.lower()}-test"},
+            json={"gameType": "wingo_1min", "issueNumber": issue_number, "betType": "COLOR", "betSelect": color, "amount": 250, "multiple": 1},
         )
+        assert bet_res.status_code == 200
+        assert bet_res.json()["status"] == 200
 
-    # 10. Check that wagerReq is now cleared
-    info_after_bets = await client.post("/api/account/info", headers=headers)
-    assert info_after_bets.json()["data"]["info"]["wagerReq"] == 0.0
+    period.end_time = datetime.utcnow() - timedelta(seconds=1)
+    db_session.commit()
+    LotteryService._settle_period(db_session, period)
 
-    # Ensure cash balance is sufficient for withdrawal
-    current_cash = info_after_bets.json()["data"]["info"]["cash"]
-    if current_cash < 200:
-        # Deposit more to test withdrawal
-        topup_res = await client.post("/api/pay/scrNew/createscr", headers=headers, json={"amount": 1000, "payChannel": "UPI_PAYTM"})
-        topup_id = topup_res.json()["data"]["orderId"]
-        await client.post(f"/api/pay/webhook/deposit?order_id={topup_id}")
-        # Clear the additional wager requirement
-        for _ in range(10):
-            await client.post("/api/games/play", headers=headers, json={"gameId": "jili_cai_shen", "betAmount": 100})
-
-    # 11. Apply withdrawal successfully
-    wth_success = await client.post(
-        "/api/pay/withdrawal/apply/create",
-        headers=headers,
-        json={"amount": 200, "payTypeId": method_id}
-    )
-    assert wth_success.status_code == 200
-    assert wth_success.json()["status"] == 200
-    wth_order_id = wth_success.json()["data"]["orderId"]
-
-    # 12. Speedup withdrawal
-    speedup_res = await client.post("/api/pay/speedup", headers=headers, json={"orderId": wth_order_id})
-    assert speedup_res.json()["status"] == 200
-
-    # 13. Cancel withdrawal and restore frozen funds
-    cancel_res = await client.post("/api/pay/slow/cancel", headers=headers, json={"orderId": wth_order_id})
-    assert cancel_res.json()["status"] == 200
-    assert cancel_res.json()["data"]["status"] == "CANCELLED"
+    info_after_bets = client.post("/api/account/info", headers=headers).json()["data"]["info"]
+    assert info_after_bets["wagerReq"] == 0.0
+    assert info_after_bets["cash"] >= 200.0
+    ledger_entries = db_session.execute(select(WalletLedger).where(WalletLedger.user_id == login_res.json()["data"]["userId"])).scalars().all()
+    assert "DEPOSIT" in {entry.entry_type for entry in ledger_entries}
+    assert "BET_DEBIT" in {entry.entry_type for entry in ledger_entries}
+    player_wallet = db_session.execute(select(WalletLedger.wallet_id).where(WalletLedger.user_id == login_res.json()["data"]["userId"])).scalars().first()
+    assert WalletLedgerService.reconcile(db_session, player_wallet)[0]["mismatches"] == {}

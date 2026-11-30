@@ -10,6 +10,19 @@ export interface LotteryPeriod {
   serverTime: number;
   seedCommitment?: string | null;
   lastResult?: { issueNumber: string; number: number; color: string; size: string; time: string } | null;
+  markets: LotteryMarket[];
+}
+
+export interface LotteryMarketChoice {
+  value: string;
+  label: string;
+  multiplier: string;
+}
+
+export interface LotteryMarket {
+  betType: string;
+  label: string;
+  choices: LotteryMarketChoice[];
 }
 
 export interface LotteryHistoryItem {

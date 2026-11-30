@@ -1,5 +1,6 @@
 from datetime import datetime
-from sqlalchemy import Column, BigInteger, Numeric, Integer, DateTime, ForeignKey, Index, String, Text
+from enum import StrEnum
+from sqlalchemy import Column, BigInteger, Numeric, Integer, DateTime, ForeignKey, Index, String, Text, UniqueConstraint, CheckConstraint
 from sqlalchemy.orm import relationship
 from app.database import Base
 
@@ -11,25 +12,25 @@ class Wallet(Base):
     user_id = Column(BigInteger, ForeignKey("users.id", ondelete="RESTRICT"), unique=True, nullable=False, index=True)
     
     # Balance segregation
-    cash_balance = Column(Numeric(15, 2), default=0.00, nullable=False)        # Liquid withdrawable funds
-    deposit_balance = Column(Numeric(15, 2), default=0.00, nullable=False)     # Active deposit capital
-    withdrawable_balance = Column(Numeric(15, 2), default=0.00, nullable=False)# Computed withdrawable balance
-    bonus_balance = Column(Numeric(15, 2), default=0.00, nullable=False)       # Promotional bonus balance
-    wager_requirement = Column(Numeric(15, 2), default=0.00, nullable=False)   # Mandatory turnover remaining (wagerReq)
-    gullak_balance = Column(Numeric(15, 2), default=0.00, nullable=False)      # Accumulated piggy-bank cash
-    frozen_withdrawal = Column(Numeric(15, 2), default=0.00, nullable=False)   # In-flight withdrawal reserve (withdrawFreeze)
+    cash_balance = Column(Numeric(18, 2), default=0.00, nullable=False)
+    deposit_balance = Column(Numeric(18, 2), default=0.00, nullable=False)
+    withdrawable_balance = Column(Numeric(18, 2), default=0.00, nullable=False)
+    bonus_balance = Column(Numeric(18, 2), default=0.00, nullable=False)
+    wager_requirement = Column(Numeric(18, 2), default=0.00, nullable=False)
+    gullak_balance = Column(Numeric(18, 2), default=0.00, nullable=False)
+    frozen_withdrawal = Column(Numeric(18, 2), default=0.00, nullable=False)
     
     # Financial statistics
-    total_deposited = Column(Numeric(15, 2), default=0.00, nullable=False)     # totalPay
+    total_deposited = Column(Numeric(18, 2), default=0.00, nullable=False)
     deposit_count = Column(Integer, default=0, nullable=False)                 # totalPayCnt
-    total_withdrawn = Column(Numeric(15, 2), default=0.00, nullable=False)     # totalWithdraw
+    total_withdrawn = Column(Numeric(18, 2), default=0.00, nullable=False)
     withdrawal_count = Column(Integer, default=0, nullable=False)              # totalWithdrawalCnt
     
     # Gaming statistics
-    lifetime_bet = Column(Numeric(15, 2), default=0.00, nullable=False)        # totalBet
-    lifetime_win = Column(Numeric(15, 2), default=0.00, nullable=False)        # totalWin
-    best_multiplier = Column(Numeric(10, 2), default=0.00)                     # bmulti
-    best_win = Column(Numeric(15, 2), default=0.00)                            # bwin
+    lifetime_bet = Column(Numeric(18, 2), default=0.00, nullable=False)
+    lifetime_win = Column(Numeric(18, 2), default=0.00, nullable=False)
+    best_multiplier = Column(Numeric(18, 2), default=0.00)
+    best_win = Column(Numeric(18, 2), default=0.00)
     
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -39,6 +40,48 @@ class Wallet(Base):
     def total_balance(self) -> float:
         """Returns the consolidated balance as shown in the frontend balance pill."""
         return float(self.cash_balance + self.bonus_balance)
+
+
+class WalletEntryType(StrEnum):
+    BET_DEBIT = "BET_DEBIT"
+    BET_PAYOUT = "BET_PAYOUT"
+    BET_REFUND = "BET_REFUND"
+    WITHDRAW_RESERVE = "WITHDRAW_RESERVE"
+    WITHDRAW_RELEASE = "WITHDRAW_RELEASE"
+    CONTEST_ENTRY = "CONTEST_ENTRY"
+    DEPOSIT = "DEPOSIT"
+    ADMIN_ADJUST = "ADMIN_ADJUST"
+    BONUS_CREDIT = "BONUS_CREDIT"
+    PROMOTION_CREDIT = "PROMOTION_CREDIT"
+    GULLAK_DEPOSIT = "GULLAK_DEPOSIT"
+    GULLAK_RELEASE = "GULLAK_RELEASE"
+    WITHDRAW_FINALIZE = "WITHDRAW_FINALIZE"
+    OPENING_BALANCE = "OPENING_BALANCE"
+
+
+class WalletLedger(Base):
+    """Append-only movements for each independently stored wallet balance bucket."""
+    __tablename__ = "wallet_ledger"
+
+    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    user_id = Column(BigInteger, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
+    wallet_id = Column(Integer, ForeignKey("wallets.id", ondelete="RESTRICT"), nullable=False, index=True)
+    transaction_id = Column(String(100), nullable=False, index=True)
+    field = Column(String(40), nullable=False)
+    entry_type = Column(String(40), nullable=False)
+    amount = Column(Numeric(18, 2), nullable=False)
+    balance_before = Column(Numeric(18, 2), nullable=False)
+    balance_after = Column(Numeric(18, 2), nullable=False)
+    reference_type = Column(String(50), nullable=True)
+    reference_id = Column(String(100), nullable=True)
+    idempotency_key = Column(String(160), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+    __table_args__ = (
+        UniqueConstraint("wallet_id", "idempotency_key", "field", name="uq_wallet_ledger_idempotency_field"),
+        UniqueConstraint("transaction_id", "field", name="uq_wallet_ledger_transaction_field"),
+        CheckConstraint("entry_type IN (" + ",".join(repr(item.value) for item in WalletEntryType) + ")", name="ck_wallet_ledger_entry_type"),
+    )
 
 
 class WalletTransaction(Base):

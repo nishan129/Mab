@@ -11,6 +11,7 @@ from app.database import Base
 
 
 
+# Deprecated generic round table; retained until a later data migration.
 class Round(Base):
     __tablename__ = "rounds"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

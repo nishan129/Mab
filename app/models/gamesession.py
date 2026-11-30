@@ -8,6 +8,7 @@ from app.clock import utcnow
 from app.database import Base
 
 
+# Deprecated generic provider-session table; retained until a later data migration.
 class GameSession(Base):
     __tablename__ = "game_sessions"
 

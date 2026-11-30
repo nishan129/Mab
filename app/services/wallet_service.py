@@ -15,7 +15,7 @@ from sqlalchemy import select, func
 from sqlalchemy.exc import IntegrityError
 
 from app.models.user import User
-from app.models.wallet import Wallet
+from app.models.wallet import Wallet, WalletEntryType
 from app.models.payment import PaymentOrder, DepositUtrClaim, PayoutMethod, WithdrawalOrder, WithdrawalLedger
 from app.schemas.wallet import (
     PayChannelInfo,
@@ -32,6 +32,8 @@ from app.core.exceptions import AppException, BadRequestException
 from app.core.websocket_manager import ws_manager
 from app.core.compliance_guard import compliance_guard
 from app.config import settings
+from app.services.payment_providers import provider_for_channel
+from app.services.wallet_ledger_service import WalletLedgerService
 
 QR_CODES_DIR = Path(__file__).resolve().parents[2] / "Qr Codes"
 
@@ -82,8 +84,10 @@ class WalletService:
         channels = [
             PayChannelInfo(id="UPI_PAYTM", name="Paytm UPI", min=100.0, max=50000.0, bonusPercent=0.0),
             PayChannelInfo(id="UPI_PHONEPE", name="PhonePe UPI", min=200.0, max=100000.0, bonusPercent=0.0),
-            PayChannelInfo(id="QR_CODE", name="Direct QR", min=100.0, max=20000.0, bonusPercent=0.0)
+            PayChannelInfo(id="QR_CODE", name="Direct QR", min=100.0, max=20000.0, bonusPercent=0.0),
         ]
+        if settings.PAYMENT_STUB_ENABLED:
+            channels.append(PayChannelInfo(id="STUB_GATEWAY", name="Test Gateway", min=100.0, max=50000.0, bonusPercent=0.0))
         return DepositInfoResponse(
             channels=channels,
             presetAmounts=[100, 300, 500, 1000, 2000, 5000, 10000],
@@ -92,6 +96,13 @@ class WalletService:
 
     @classmethod
     def create_deposit_order(cls, session: Session, user_id: int, req: CreateScrRequest, idempotency_key: Optional[str] = None) -> CreateScrResponse:
+        compliance_guard.check_self_exclusion(session, user_id)
+        compliance_guard.check_deposit_limit(session, user_id, req.amount)
+        provider = provider_for_channel(req.payChannel)
+        return provider.create_deposit_order(cls, session, user_id, req, idempotency_key)
+
+    @classmethod
+    def _create_manual_deposit_order(cls, session: Session, user_id: int, req: CreateScrRequest, idempotency_key: Optional[str] = None) -> CreateScrResponse:
         channels = {item.id: item for item in cls.get_deposit_info().channels}
         channel = channels.get(req.payChannel.upper())
         if not math.isfinite(req.amount) or channel is None:
@@ -143,6 +154,38 @@ class WalletService:
         )
 
     @classmethod
+    def _create_stub_gateway_order(cls, session: Session, user_id: int, req: CreateScrRequest,
+                                   idempotency_key: Optional[str] = None) -> CreateScrResponse:
+        if not settings.PAYMENT_STUB_ENABLED:
+            raise AppException(status=503, message="Test payment gateway is not enabled", message_code="ERR_PAYMENT_PROVIDER_UNAVAILABLE")
+        if not math.isfinite(req.amount) or req.payChannel.upper() != "STUB_GATEWAY":
+            raise BadRequestException("Select a valid payment provider and amount")
+        if req.currency and req.currency.upper() != "INR":
+            raise BadRequestException("Only INR deposits are supported")
+        if not 100 <= req.amount <= 50000:
+            raise BadRequestException("Test gateway amount must be between INR 100 and INR 50000")
+        if idempotency_key:
+            existing = session.execute(select(PaymentOrder).where(
+                PaymentOrder.idempotency_key == idempotency_key
+            )).scalars().first()
+            if existing:
+                if existing.user_id != user_id or Decimal(existing.amount) != Decimal(str(req.amount)) or existing.pay_channel != "STUB_GATEWAY":
+                    raise BadRequestException("Idempotency key has already been used")
+                return CreateScrResponse(orderId=existing.order_id, payUrl=existing.pay_url or "",
+                    qrCodeData="", expireTime=int(existing.expire_time.timestamp() * 1000))
+        order_id = f"ORD{datetime.utcnow().strftime('%Y%m%d%H%M%S')}{uuid.uuid4().hex[:6].upper()}"
+        gateway_reference = f"stub_{uuid.uuid4().hex}"
+        expire_time = datetime.utcnow() + timedelta(minutes=15)
+        order = PaymentOrder(order_id=order_id, user_id=user_id, amount=req.amount, currency="INR",
+            pay_channel="STUB_GATEWAY", status="PENDING", idempotency_key=idempotency_key,
+            gateway_reference=gateway_reference, pay_url=f"stub://gateway/{gateway_reference}",
+            qr_code=None, expire_time=expire_time)
+        session.add(order)
+        session.commit()
+        return CreateScrResponse(orderId=order_id, payUrl=order.pay_url, qrCodeData="",
+            expireTime=int(expire_time.timestamp() * 1000))
+
+    @classmethod
     def add_utr(cls, session: Session, user_id: int, req: AddUtrRequest) -> Dict[str, Any]:
         order = session.execute(select(PaymentOrder).where(PaymentOrder.order_id == req.orderId)).scalars().first()
         if not order:
@@ -185,11 +228,45 @@ class WalletService:
         deposit_amt = Decimal(order.amount)
         order.status = "APPROVED"
         order.confirmed_at = datetime.utcnow()
-        wallet.deposit_balance = Decimal(wallet.deposit_balance) + deposit_amt
-        wallet.cash_balance = Decimal(wallet.cash_balance) + deposit_amt
+        WalletLedgerService.post(session, wallet.id, "deposit_balance", deposit_amt, WalletEntryType.DEPOSIT.value,
+            transaction_id=f"deposit-{order.order_id}", reference_type="PAYMENT_ORDER", reference_id=order.order_id,
+            idempotency_key=f"deposit-{order.order_id}")
+        WalletLedgerService.post(session, wallet.id, "cash_balance", deposit_amt, WalletEntryType.DEPOSIT.value,
+            transaction_id=f"deposit-{order.order_id}", reference_type="PAYMENT_ORDER", reference_id=order.order_id,
+            idempotency_key=f"deposit-{order.order_id}")
         wallet.total_deposited = Decimal(wallet.total_deposited) + deposit_amt
         wallet.deposit_count += 1
         wallet.wager_requirement = Decimal(wallet.wager_requirement) + deposit_amt
+        return True
+
+    @classmethod
+    def settle_gateway_deposit(cls, session: Session, order_id: str, gateway_reference: str,
+                               amount: Decimal, currency: str) -> bool:
+        order = session.execute(select(PaymentOrder).where(PaymentOrder.order_id == order_id).with_for_update()).scalars().first()
+        if (not order or order.pay_channel != "STUB_GATEWAY"
+                or order.gateway_reference != gateway_reference or Decimal(order.amount) != Decimal(amount)
+                or order.currency.upper() != currency.upper()):
+            return False
+        if order.status == "APPROVED":
+            return True
+        if order.status != "PENDING":
+            return False
+        wallet = session.execute(select(Wallet).where(Wallet.user_id == order.user_id).with_for_update()).scalars().first()
+        if not wallet:
+            return False
+        deposit_amt = Decimal(order.amount)
+        WalletLedgerService.post(session, wallet.id, "deposit_balance", deposit_amt, WalletEntryType.DEPOSIT.value,
+            transaction_id=f"deposit-{order.order_id}", reference_type="PAYMENT_ORDER", reference_id=order.order_id,
+            idempotency_key=f"deposit-{order.order_id}")
+        WalletLedgerService.post(session, wallet.id, "cash_balance", deposit_amt, WalletEntryType.DEPOSIT.value,
+            transaction_id=f"deposit-{order.order_id}", reference_type="PAYMENT_ORDER", reference_id=order.order_id,
+            idempotency_key=f"deposit-{order.order_id}")
+        order.status = "APPROVED"
+        order.confirmed_at = datetime.utcnow()
+        wallet.total_deposited = Decimal(wallet.total_deposited) + deposit_amt
+        wallet.deposit_count += 1
+        wallet.wager_requirement = Decimal(wallet.wager_requirement) + deposit_amt
+        session.commit()
         return True
 
     @classmethod
@@ -326,9 +403,6 @@ class WalletService:
 
         cash_reserved = min(Decimal(wallet.cash_balance), amount)
         bonus_reserved = amount - cash_reserved
-        wallet.cash_balance = Decimal(wallet.cash_balance) - cash_reserved
-        wallet.bonus_balance = Decimal(wallet.bonus_balance) - bonus_reserved
-        wallet.frozen_withdrawal = Decimal(wallet.frozen_withdrawal) + amount
         available_before = available_balance
 
         order_id = f"WTH{datetime.utcnow().strftime('%Y%m%d%H%M%S')}{uuid.uuid4().hex[:6].upper()}"
@@ -346,6 +420,18 @@ class WalletService:
         )
         session.add(withdrawal_order)
         session.flush()
+        ledger_id = f"withdrawal-{order_id}"
+        if cash_reserved:
+            WalletLedgerService.post(session, wallet.id, "cash_balance", -cash_reserved, WalletEntryType.WITHDRAW_RESERVE.value,
+                transaction_id=ledger_id, reference_type="WITHDRAWAL", reference_id=order_id,
+                idempotency_key=f"{ledger_id}-reserve")
+        if bonus_reserved:
+            WalletLedgerService.post(session, wallet.id, "bonus_balance", -bonus_reserved, WalletEntryType.WITHDRAW_RESERVE.value,
+                transaction_id=ledger_id, reference_type="WITHDRAWAL", reference_id=order_id,
+                idempotency_key=f"{ledger_id}-reserve")
+        WalletLedgerService.post(session, wallet.id, "frozen_withdrawal", amount, WalletEntryType.WITHDRAW_RESERVE.value,
+            transaction_id=ledger_id, reference_type="WITHDRAWAL", reference_id=order_id,
+            idempotency_key=f"{ledger_id}-reserve")
         session.add(WithdrawalLedger(user_id=user_id, withdrawal_id=order_id, transaction_type="WITHDRAWAL",
             amount=-amount, balance_after=Decimal(wallet.cash_balance) + Decimal(wallet.bonus_balance), description="Withdrawal funds reserved for admin review"))
         session.commit()
@@ -387,9 +473,18 @@ class WalletService:
         amount = Decimal(order.amount)
         cash_refund = Decimal(order.cash_reserved_amount if order.cash_reserved_amount is not None else order.amount)
         bonus_refund = Decimal(order.bonus_reserved_amount or 0)
-        wallet.frozen_withdrawal = max(Decimal("0.00"), Decimal(wallet.frozen_withdrawal) - amount)
-        wallet.cash_balance = Decimal(wallet.cash_balance) + cash_refund
-        wallet.bonus_balance = Decimal(wallet.bonus_balance) + bonus_refund
+        ledger_id = f"withdrawal-{order_id}-cancel"
+        if cash_refund:
+            WalletLedgerService.post(session, wallet.id, "cash_balance", cash_refund, WalletEntryType.WITHDRAW_RELEASE.value,
+                transaction_id=ledger_id, reference_type="WITHDRAWAL", reference_id=order_id,
+                idempotency_key=f"{ledger_id}-release")
+        if bonus_refund:
+            WalletLedgerService.post(session, wallet.id, "bonus_balance", bonus_refund, WalletEntryType.WITHDRAW_RELEASE.value,
+                transaction_id=ledger_id, reference_type="WITHDRAWAL", reference_id=order_id,
+                idempotency_key=f"{ledger_id}-release")
+        WalletLedgerService.post(session, wallet.id, "frozen_withdrawal", -amount, WalletEntryType.WITHDRAW_RELEASE.value,
+            transaction_id=ledger_id, reference_type="WITHDRAWAL", reference_id=order_id,
+            idempotency_key=f"{ledger_id}-release")
         order.status = "CANCELLED"
         session.add(WithdrawalLedger(user_id=user_id, withdrawal_id=order_id, transaction_type="REFUND",
             amount=amount, balance_after=Decimal(wallet.cash_balance) + Decimal(wallet.bonus_balance), description="User cancelled pending withdrawal; reserved funds returned"))
