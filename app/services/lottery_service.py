@@ -27,6 +27,7 @@ from app.schemas.lottery import (
     LotteryPeriodResponse,
 )
 from app.random_utils import randbelow
+from app.services.runtime_cache import cache_json, delete_prefix
 from app.services.wallet_ledger_service import WalletLedgerService
 
 CENT = Decimal("0.01")
@@ -438,7 +439,6 @@ class LotteryService:
     def place_bet(cls, session: Session, user_id: int, req: LotteryBetRequest, idempotency_key: Optional[str] = None) -> LotteryBetResponse:
         game_type = req.gameType.strip().lower()
         cls.get_duration(game_type)
-        cls.settle_expired_periods(session, game_type)
         bet_type = req.betType.upper()
         bet_select = req.betSelect.upper()
         cls._validate_selection(game_type, bet_type, bet_select)
@@ -467,9 +467,6 @@ class LotteryService:
             raise BadRequestException("The requested game issue does not exist")
         now = datetime.utcnow()
         if period.status != "OPEN" or (period.end_time - now).total_seconds() <= 5:
-            if period.status == "OPEN":
-                period.status = "SEALED"
-                session.commit()
             raise BadRequestException("Current issue is sealed. Please wait for the next round.")
 
         gross = _money(req.amount * req.multiple)
@@ -572,22 +569,41 @@ class LotteryService:
     def get_period_response(cls, session: Session, game_type: str) -> LotteryPeriodResponse:
         game_type = game_type.strip().lower()
         cls.get_duration(game_type)
-        cls.settle_expired_periods(session, game_type)
-        period = cls.get_or_create_current_period(session, game_type)
-        now = datetime.utcnow()
-        history = cls.get_history(session, game_type, limit=1, advance=False)
-        return LotteryPeriodResponse(
-            id=period.id,
-            gameType=period.game_type,
-            issueNumber=period.issue_number,
-            remainingSeconds=max(0, int((period.end_time - now).total_seconds())),
-            totalSeconds=cls.get_duration(game_type),
-            status=period.status,
-            serverTime=int(now.timestamp() * 1000),
-            seedCommitment=period.seed_commitment,
-            lastResult=history[0].model_dump() if history else None,
-            markets=cls.get_market_config(game_type),
-        )
+        # Read paths deliberately do not create periods or settle expired ones.
+        # The dedicated scheduler creates periods and owns all transitions.
+        cache_key = f"lottery:current:{game_type}"
+        def load():
+            _, _, _, issue_number = cls._period_window(game_type)
+            period = session.execute(select(LotteryPeriod).where(
+                LotteryPeriod.game_type == game_type,
+                LotteryPeriod.issue_number == issue_number,
+            )).scalars().first()
+            if period is None:
+                # If the scheduler has not advanced yet, expose its latest expired
+                # open period as SETTLING instead of mutating state or hiding it.
+                period = session.execute(select(LotteryPeriod).where(
+                    LotteryPeriod.game_type == game_type,
+                    LotteryPeriod.status.in_(("OPEN", "SEALED")),
+                    LotteryPeriod.end_time <= datetime.utcnow(),
+                ).order_by(desc(LotteryPeriod.end_time)).limit(1)).scalars().first()
+            if period is None:
+                raise AppException(status=503, message="The current period is not ready yet; please retry shortly", message_code="ERR_PERIOD_NOT_READY")
+            now = datetime.utcnow()
+            history = cls.get_history(session, game_type, limit=1)
+            return LotteryPeriodResponse(
+                id=period.id,
+                gameType=period.game_type,
+                issueNumber=period.issue_number,
+                remainingSeconds=max(0, int((period.end_time - now).total_seconds())),
+                totalSeconds=cls.get_duration(game_type),
+                status="SETTLING" if period.status != "SETTLED" and period.end_time <= now else period.status,
+                serverTime=int(now.timestamp() * 1000),
+                periodEnd=int(period.end_time.timestamp() * 1000),
+                seedCommitment=period.seed_commitment,
+                lastResult=history[0].model_dump() if history else None,
+                markets=cls.get_market_config(game_type),
+            ).model_dump()
+        return LotteryPeriodResponse.model_validate(cache_json(cache_key, 1, load))
 
     @staticmethod
     def get_market_config(game_type: str) -> List[Dict[str, Any]]:
@@ -623,26 +639,27 @@ class LotteryService:
         ]
 
     @classmethod
-    def get_history(cls, session: Session, game_type: str, limit: int = 20, advance: bool = True) -> List[LotteryHistoryItem]:
+    def get_history(cls, session: Session, game_type: str, limit: int = 20) -> List[LotteryHistoryItem]:
         game_type = game_type.strip().lower()
-        if advance:
-            cls.get_duration(game_type)
-            cls.settle_expired_periods(session, game_type)
-        periods = session.execute(select(LotteryPeriod).where(
-            LotteryPeriod.game_type == game_type,
-            LotteryPeriod.status == "SETTLED",
-        ).order_by(desc(LotteryPeriod.end_time)).limit(limit)).scalars().all()
-        return [LotteryHistoryItem(
-            issueNumber=p.issue_number,
-            number=p.result_number if p.result_number is not None else 0,
-            color=p.result_color or "",
-            size=p.result_size or "",
-            blockHash=p.block_hash,
-            extraData=p.extra_data,
-            seedCommitment=p.seed_commitment,
-            serverSeed=p.server_seed,
-            time=p.end_time.strftime("%H:%M:%S"),
-        ) for p in periods]
+        cls.get_duration(game_type)
+        def load():
+            periods = session.execute(select(LotteryPeriod).where(
+                LotteryPeriod.game_type == game_type,
+                LotteryPeriod.status == "SETTLED",
+            ).order_by(desc(LotteryPeriod.end_time)).limit(limit)).scalars().all()
+            return [LotteryHistoryItem(
+                issueNumber=p.issue_number,
+                number=p.result_number if p.result_number is not None else 0,
+                color=p.result_color or "",
+                size=p.result_size or "",
+                blockHash=p.block_hash,
+                extraData=p.extra_data,
+                seedCommitment=p.seed_commitment,
+                serverSeed=p.server_seed,
+                time=p.end_time.strftime("%H:%M:%S"),
+            ).model_dump() for p in periods]
+        rows = cache_json(f"lottery:history:{game_type}:{limit}", 3, load)
+        return [LotteryHistoryItem.model_validate(row) for row in rows]
 
     @classmethod
     def tick(cls, session: Session) -> List[Dict[str, Any]]:
@@ -683,6 +700,9 @@ class LotteryService:
                     "serverTime": int(time.time() * 1000),
                     "seedCommitment": period.seed_commitment,
                 }})
+        for game_type in {event.get("data", {}).get("gameType") for event in events} - {None}:
+            delete_prefix(f"lottery:current:{game_type}")
+            delete_prefix(f"lottery:history:{game_type}:")
         return events
 
     @classmethod

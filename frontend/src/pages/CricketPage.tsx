@@ -9,6 +9,7 @@ import { CricketHeroBanner } from '../components/cricket/CricketHeroBanner';
 import { CricketFantasyModal } from '../components/cricket/CricketFantasyModal';
 import { useAuth } from '../context/AuthContext';
 import { wsService } from '../services/websocketService';
+import { PollingBackoff } from '../services/pollingBackoff';
 
 type TabId = 'ALL' | 'LIVE' | 'TODAY' | 'TOMORROW' | 'COMPLETED' | 'MY_BETS';
 type MarketId = 'TOSS_WINNER' | 'MATCH_WINNER';
@@ -41,7 +42,7 @@ const Spinner: React.FC<{ className?: string }> = ({ className = 'w-10 h-10 bord
 );
 
 export const CricketPage: React.FC = () => {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, isAdmin } = useAuth();
 
   const [matches, setMatches] = useState<CricketMatch[]>([]);
   const [activeTab, setActiveTab] = useState<TabId>('ALL');
@@ -64,9 +65,9 @@ export const CricketPage: React.FC = () => {
   const matchesRequestId = useRef(0);
   const betsRequestId = useRef(0);
   const activeTabRef = useRef<TabId>(activeTab);
-  const wasConnectedRef = useRef<boolean>(wsService.isConnected());
   const feedbackTimer = useRef<number | undefined>(undefined);
   const mountedRef = useRef(true);
+  const pollingBackoff = useRef(new PollingBackoff());
 
   useEffect(() => {
     activeTabRef.current = activeTab;
@@ -154,11 +155,7 @@ export const CricketPage: React.FC = () => {
     () =>
       wsService.subscribeConnection((connected: boolean) => {
         setWsConnected(connected);
-        if (connected && !wasConnectedRef.current) {
-          if (activeTabRef.current === 'MY_BETS') void loadMyBets();
-          else void loadMatches(false);
-        }
-        wasConnectedRef.current = connected;
+        pollingBackoff.current.setConnected(connected);
       }),
     [loadMatches, loadMyBets]
   );
@@ -188,21 +185,44 @@ export const CricketPage: React.FC = () => {
   // Poll the active data only while disconnected; pause in background tabs.
   useEffect(() => {
     if (wsConnected) return;
-    const refresh = () => {
-      if (document.visibilityState === 'hidden') return;
-      if (activeTab === 'MY_BETS') void loadMyBets();
-      else void loadMatches(false);
+    pollingBackoff.current.setConnected(false);
+    let timer: number | undefined;
+    let cancelled = false;
+    const poll = async () => {
+      if (cancelled || !pollingBackoff.current.shouldPoll(document.visibilityState === 'visible')) return;
+      if (activeTabRef.current === 'MY_BETS') await loadMyBets();
+      else await loadMatches(false);
+      if (!cancelled && pollingBackoff.current.shouldPoll(document.visibilityState === 'visible'))
+        timer = window.setTimeout(poll, pollingBackoff.current.nextDelay());
     };
-    const id = window.setInterval(refresh, 4000);
-    const onVisible = () => { if (document.visibilityState === 'visible') refresh(); };
-    window.addEventListener('visibilitychange', onVisible);
-    window.addEventListener('focus', refresh);
+    const onVisible = () => {
+      if (timer) window.clearTimeout(timer);
+      if (document.visibilityState === 'visible') {
+        pollingBackoff.current.reset();
+        timer = window.setTimeout(poll, pollingBackoff.current.nextDelay(0));
+      }
+    };
+    timer = window.setTimeout(poll, pollingBackoff.current.nextDelay(0));
     return () => {
-      window.clearInterval(id);
+      cancelled = true;
+      if (timer) window.clearTimeout(timer);
       window.removeEventListener('visibilitychange', onVisible);
-      window.removeEventListener('focus', refresh);
     };
   }, [activeTab, wsConnected, loadMatches, loadMyBets]);
+
+  useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (activeTabRef.current === 'MY_BETS') void loadMyBets();
+      else void loadMatches(false);
+    };
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [loadMatches, loadMyBets]);
 
   useEffect(() => {
     const resync = () => {
@@ -357,7 +377,7 @@ export const CricketPage: React.FC = () => {
           </p>
         </div>
       ) : loadingBets ? (
-        <div className="py-16 flex flex-col items-center justify-center gap-2">
+    <div className="py-16 flex flex-col items-center justify-center gap-2">
           <Spinner className="w-8 h-8 border-[3px]" />
           <p className="text-xs text-gray-400">Loading your predictions...</p>
         </div>
@@ -511,7 +531,7 @@ export const CricketPage: React.FC = () => {
                 )}
               </div>
 
-              <button
+              {isAdmin && <button
                 type="button"
                 onClick={handleSyncData}
                 disabled={isSyncing}
@@ -521,7 +541,7 @@ export const CricketPage: React.FC = () => {
               >
                 <RefreshCw className={`w-3.5 h-3.5 text-amber-400 ${isSyncing ? 'animate-spin' : ''}`} aria-hidden="true" />
                 <span className="hidden min-[380px]:inline text-[11px]">{isSyncing ? 'Syncing' : 'Sync'}</span>
-              </button>
+              </button>}
 
               <button
                 type="button"

@@ -21,8 +21,9 @@ class LotteryPeriodResponse(BaseModel):
     issueNumber: str
     remainingSeconds: int
     totalSeconds: int
-    status: str  # OPEN, SEALED, SETTLED
+    status: str  # OPEN, SEALED, SETTLING (expired, awaiting worker), SETTLED
     serverTime: int
+    periodEnd: Optional[int] = None
     seedCommitment: Optional[str] = None
     lastResult: Optional[dict] = None
     markets: List[LotteryMarket] = Field(default_factory=list)

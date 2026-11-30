@@ -26,6 +26,14 @@ class Settings(BaseSettings):
     ENABLE_BACKGROUND_CLOCK: bool = False
     DB_ECHO: bool = False
     TESTING: bool = False
+    ENVIRONMENT: str = "development"
+    DB_POOL_SIZE: int = 3
+    DB_MAX_OVERFLOW: int = 2
+    DB_POOL_TIMEOUT: int = 10
+    DB_POOL_RECYCLE: int = 1800
+    DB_POOL_PRE_PING: bool = True
+    LOTTERY_WORKER_INTERVAL_SECONDS: float = 1.0
+    CRICKET_WORKER_INTERVAL_SECONDS: int = 1800
     
     # CORS
     BACKEND_CORS_ORIGINS: List[str] = [

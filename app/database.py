@@ -24,11 +24,11 @@ elif database_url.startswith("postgresql+psycopg2://"):
 engine: Engine = create_engine(
     database_url,
     echo=settings.DB_ECHO,
-    pool_pre_ping=True,
-    pool_recycle=1800,
-    # Keep total connections bounded for small hosted Postgres plans.
-    pool_size=3,
-    max_overflow=2,
+    pool_pre_ping=settings.DB_POOL_PRE_PING,
+    pool_recycle=settings.DB_POOL_RECYCLE,
+    pool_size=settings.DB_POOL_SIZE,
+    max_overflow=settings.DB_MAX_OVERFLOW,
+    pool_timeout=settings.DB_POOL_TIMEOUT,
     connect_args={"connect_timeout": 5, "application_name": "sat-gaming-api"},
 )
 

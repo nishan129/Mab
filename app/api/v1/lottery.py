@@ -18,6 +18,9 @@ from app.core.websocket_manager import ws_manager
 from app.models.wallet import Wallet
 from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
+from app.workers.leadership import LOTTERY_LOCK_ID, advisory_leadership
+from app.workers.metrics import prometheus_text
+from fastapi.responses import PlainTextResponse
 
 router = APIRouter(prefix="/api/v1/lottery", tags=["Lottery & Win Go"])
 
@@ -37,7 +40,15 @@ async def lottery_cron_tick(
     if not supplied_secret or not hmac.compare_digest(supplied_secret, configured_secret.get_secret_value()):
         raise HTTPException(status_code=401, detail="Invalid cron secret")
 
-    events = await run_in_threadpool(LotteryService.tick, db)
+    def run_if_leader():
+        with advisory_leadership(db.get_bind(), LOTTERY_LOCK_ID) as lock_connection:
+            if lock_connection is None:
+                return None
+            return LotteryService.tick(db)
+
+    events = await run_in_threadpool(run_if_leader)
+    if events is None:
+        return success_response(data={"status": "leader_active", "eventCount": 0, "settlementCount": 0})
     for event in events:
         if event.get("code") == "UPD_BALANCE":
             data = event["data"]
@@ -52,6 +63,11 @@ async def lottery_cron_tick(
         "eventCount": len(events),
         "settlementCount": sum(event.get("code") == "LOTTERY_RESULT" for event in events),
     })
+
+
+@router.get("/metrics", include_in_schema=False, response_class=PlainTextResponse)
+def worker_metrics():
+    return prometheus_text().rstrip() + f"\nsat_websocket_connections {ws_manager.connection_count()}\n"
 
 
 @router.get("/current-period")

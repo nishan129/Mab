@@ -1,21 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { lotteryService, LotteryHistoryItem, LotteryPeriod } from '../../services/lotteryService';
 import { wsService } from '../../services/websocketService';
-import { errMsg, isVisible, POLL_MS, sameHistory } from './lotteryTypes';
+import { errMsg, isVisible, sameHistory } from './lotteryTypes';
+import { secondsUntil } from '../../services/serverClock';
+import { PollingBackoff } from '../../services/pollingBackoff';
 
 /* ───────────── hooks ───────────── */
 
 /** Counts down from a server value using a wall-clock deadline, so it stays accurate if Android throttles timers. */
-export function useCountdown(remainingSeconds: number | undefined, issueNumber: string | undefined) {
-  const [seconds, setSeconds] = useState(remainingSeconds ?? 0);
+export function useCountdown(periodEnd: number | undefined, issueNumber: string | undefined) {
+  const [seconds, setSeconds] = useState(0);
 
   useEffect(() => {
-    const end = Date.now() + (remainingSeconds ?? 0) * 1000;
-    const tick = () => setSeconds(Math.max(0, Math.ceil((end - Date.now()) / 1000)));
+    const tick = () => setSeconds(secondsUntil(periodEnd ?? Date.now(), Date.now()));
     tick();
     const id = window.setInterval(() => { if (isVisible()) tick(); }, 250);
     return () => window.clearInterval(id);
-  }, [remainingSeconds, issueNumber]);
+  }, [periodEnd, issueNumber]);
 
   return seconds;
 }
@@ -26,16 +27,17 @@ export function useLotteryRound(gameId: string) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const requestId = useRef(0);
+  const polling = useRef(new PollingBackoff());
 
   const load = useCallback(async () => {
-    if (!gameId) { setLoading(false); return; }
+    if (!gameId) { setLoading(false); return false; }
     const id = ++requestId.current;
     try {
       const [current, past] = await Promise.all([
         lotteryService.current(gameId),
         lotteryService.history(gameId),
       ]);
-      if (id !== requestId.current) return; // a newer request (or game switch) superseded this one
+      if (id !== requestId.current) return false; // a newer request (or game switch) superseded this one
       const sorted = [...past].sort((a, b) =>
         b.issueNumber.localeCompare(a.issueNumber, undefined, { numeric: true }),
       );
@@ -43,14 +45,16 @@ export function useLotteryRound(gameId: string) {
       // Keep the same array identity when nothing changed so memoised rows skip re-rendering on every poll.
       setHistory((prev) => (sameHistory(prev, sorted) ? prev : sorted));
       setError(null);
+      return true;
     } catch (e) {
       if (id === requestId.current) setError(errMsg(e, 'Could not load game data.'));
+      return false;
     } finally {
       if (id === requestId.current) setLoading(false);
     }
   }, [gameId]);
 
-  // Reset + poll + refresh on focus/visibility
+  // Initial fetch and foreground refreshes. Disconnected polling is managed below.
   useEffect(() => {
     if (!gameId) return;
     setPeriod(null);
@@ -59,15 +63,51 @@ export function useLotteryRound(gameId: string) {
     void load();
 
     const refresh = () => { if (isVisible()) void load(); };
-    const timer = window.setInterval(refresh, POLL_MS);
     window.addEventListener('focus', refresh);
     document.addEventListener('visibilitychange', refresh);
     return () => {
-      window.clearInterval(timer);
       window.removeEventListener('focus', refresh);
       document.removeEventListener('visibilitychange', refresh);
     };
   }, [gameId, load]);
+
+  const [connected, setConnected] = useState(wsService.isConnected());
+  useEffect(() => wsService.subscribeConnection((value) => {
+    setConnected(value);
+    polling.current.setConnected(value);
+    if (value && isVisible()) void load();
+  }), [load]);
+
+  useEffect(() => {
+    if (connected || !gameId) return;
+    polling.current.setConnected(false);
+    let cancelled = false;
+    let timer: number | undefined;
+    let poll: () => Promise<void>;
+    const schedule = (wait: number) => {
+      if (!cancelled && polling.current.shouldPoll(isVisible())) timer = window.setTimeout(poll, wait);
+    };
+    poll = async () => {
+      if (cancelled || !isVisible()) return;
+      await load();
+      schedule(polling.current.nextDelay());
+    };
+    const foreground = () => {
+      if (!isVisible()) { if (timer) window.clearTimeout(timer); return; }
+      if (timer) window.clearTimeout(timer);
+      polling.current.reset();
+      schedule(polling.current.nextDelay(0));
+    };
+    schedule(polling.current.nextDelay(0));
+    window.addEventListener('focus', foreground);
+    document.addEventListener('visibilitychange', foreground);
+    return () => {
+      cancelled = true;
+      if (timer) window.clearTimeout(timer);
+      window.removeEventListener('focus', foreground);
+      document.removeEventListener('visibilitychange', foreground);
+    };
+  }, [connected, gameId, load]);
 
   // Realtime pushes
   useEffect(

@@ -24,7 +24,7 @@ from app.config import settings
 from app.core.exceptions import AppException
 from app.models.cricket import CricketMatch, CricketProviderSyncState
 from app.services import cricket_results as results
-from app.services.cricket_exchange import build_ratings_map
+from app.services.cricket_exchange import cached_ratings_map
 
 
 
@@ -303,9 +303,7 @@ class CricketLiveMixin:
         provider_info = payload.get("info") if isinstance(payload.get("info"), dict) else {}
         cls._remember_quota(provider_info)
 
-        history = session.query(CricketMatch).filter(
-            CricketMatch.is_completed.is_(True), CricketMatch.match_winner.is_not(None)).all()
-        ratings_map = build_ratings_map(history)          # once per cycle, not once per match
+        ratings_map = cached_ratings_map(session, allow_cold_build=True)
         session.rollback()                                # end the read txn; hold nothing during HTTP
 
         budget = int(getattr(settings, "CRICKET_MAX_DETAIL_LOOKUPS", 5))
@@ -355,6 +353,9 @@ class CricketLiveMixin:
             except Exception:
                 session.rollback()
                 logger.exception("Cricket sync: failed to refresh vanished match %s", match_id)
+
+        if any(item.get("category") == "COMPLETED" for item in changed):
+            cached_ratings_map(session, refresh=True)
 
         return {
             "success": True,

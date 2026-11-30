@@ -42,6 +42,10 @@ logger = logging.getLogger("sat_gaming")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if settings.ENABLE_BACKGROUND_CLOCK and settings.ENVIRONMENT.lower() == "production":
+        raise RuntimeError("ENABLE_BACKGROUND_CLOCK is development-only; run the dedicated workers in production")
+    if settings.ENVIRONMENT.lower() == "production" and not settings.REDIS_URL:
+        raise RuntimeError("REDIS_URL is required for WebSocket fan-out in production")
     if not settings.TESTING:
         verify_database_ready()
         with SessionLocal() as db:

@@ -114,7 +114,7 @@ interface RoundSectionProps {
 
 /** Owns the 1 Hz countdown so only this subtree re-renders each tick, not the whole page. */
 export const RoundSection = memo(function RoundSection({ period, loading, family, payload, onShowRules }: RoundSectionProps) {
-  const secondsLeft = useCountdown(period?.remainingSeconds, period?.issueNumber);
+  const secondsLeft = useCountdown(period?.periodEnd, period?.issueNumber);
   const urgent = secondsLeft >= 1 && secondsLeft <= 5;
 
   return (

@@ -7,7 +7,7 @@ from app.database import get_db
 from app.models.user import User
 from app.schemas.common import success_response
 from app.services.cricket_service import CricketService
-from app.core.dependencies import get_current_user
+from app.core.dependencies import get_current_user, get_current_admin
 from app.config import settings
 from app.core.websocket_manager import ws_manager
 from app.models.wallet import Wallet
@@ -132,8 +132,8 @@ def get_my_cricket_bets(
 
 
 @router.post("/sync")
-def sync_cricket_matches(db: Session = Depends(get_db)):
-    """Fetch and persist a fresh provider match snapshot on an explicit admin/user refresh."""
+def sync_cricket_matches(current_admin: User = Depends(get_current_admin), db: Session = Depends(get_db)):
+    """Admin-only manual provider sync; scheduled deployments use the dedicated worker."""
     result = CricketService.sync_live_matches(db)
     result["providerConfigured"] = bool(settings.CRICKET_API_KEY.strip())
     return success_response(data=result, message="Cricket provider snapshot refreshed")

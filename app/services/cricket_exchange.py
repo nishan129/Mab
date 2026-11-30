@@ -14,6 +14,9 @@ from dataclasses import dataclass, field
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Iterable, Optional
 
+from app.models.cricket import CricketMatch
+from app.services.runtime_cache import get_json, set_json
+
 MIN_ODDS = 1.01
 MAX_ODDS = 1000.0
 DEFAULT_SPREAD = 0.04
@@ -106,6 +109,24 @@ class Ratings:
     games: dict[str, int] = field(default_factory=dict)
     wins: dict[str, int] = field(default_factory=dict)
     samples: int = 0
+
+
+def cached_ratings_map(session, refresh: bool = False, allow_cold_build: bool = False) -> dict[str, Ratings]:
+    """Load Elo state from Redis/local cache; rebuild only on cold cache or result change."""
+    key = "cricket:elo-ratings:v1"
+    cached = None if refresh else get_json(key)
+    if cached is not None:
+        return {fmt: Ratings(elo=value["elo"], games=value["games"], wins=value["wins"], samples=value["samples"])
+                for fmt, value in cached.items()}
+    if not refresh and not allow_cold_build:
+        return {}
+    matches = session.query(CricketMatch).filter(
+        CricketMatch.is_completed.is_(True), CricketMatch.match_winner.is_not(None)
+    ).all()
+    ratings = build_ratings_map(matches)
+    set_json(key, {fmt: {"elo": value.elo, "games": value.games, "wins": value.wins, "samples": value.samples}
+                   for fmt, value in ratings.items()}, 86400)
+    return ratings
 
 
 def build_ratings_map(matches: Iterable[Any]) -> dict[str, Ratings]:

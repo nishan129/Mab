@@ -26,6 +26,8 @@ class WebSocketManager:
         """Connect to Redis pub/sub when configured; otherwise remain process-local."""
         redis_url = settings.REDIS_URL.get_secret_value() if settings.REDIS_URL else ""
         if not redis_url:
+            if settings.ENVIRONMENT.lower() == "production":
+                raise RuntimeError("REDIS_URL is required for WebSocket fan-out in production")
             logger.info("REDIS_URL is unset; WebSocket events will stay process-local")
             return
         try:
@@ -48,6 +50,8 @@ class WebSocketManager:
         except Exception:
             logger.exception("Redis pub/sub unavailable; WebSocket events will stay process-local")
             await self.stop()
+            if settings.ENVIRONMENT.lower() == "production":
+                raise RuntimeError("Redis pub/sub could not start in production") from None
 
     async def stop(self):
         self._stopping = True
@@ -123,6 +127,9 @@ class WebSocketManager:
             self.active_connections[user_id] = []
         self.active_connections[user_id].append(websocket)
         logger.info(f"WebSocket connected for user {user_id}. Total sessions for user: {len(self.active_connections[user_id])}")
+
+    def connection_count(self) -> int:
+        return sum(len(connections) for connections in self.active_connections.values())
 
     def disconnect(self, user_id: int, websocket: WebSocket):
         if user_id in self.active_connections:

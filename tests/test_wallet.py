@@ -52,6 +52,7 @@ def test_lottery_bets_apply_deposit_turnover(client, db_session):
 
     # Use real WinGo bets, covering red and green so the settled round pays at
     # least one winning selection while all ₹500 of turnover is recorded.
+    LotteryService.tick(db_session)
     period_res = client.get("/api/v1/lottery/current-period", params={"gameType": "wingo_1min"})
     issue_number = period_res.json()["data"]["issueNumber"]
     period = db_session.execute(

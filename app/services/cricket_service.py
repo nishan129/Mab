@@ -27,7 +27,7 @@ from app.services.cricket_exchange import calculate as calculate_exchange_bet, p
 from app.services.cricket_live_mixin import CricketLiveMixin 
 
 from app.services.cricket_exchange import (calculate as calculate_exchange_bet, calculate_exact,
-    predict_match, prices as exchange_prices, build_ratings_map, lay_from_back, settle as settle_bet, void_refund)
+    predict_match, prices as exchange_prices, cached_ratings_map, lay_from_back, settle as settle_bet, void_refund)
 from app.services.cricket_live_mixin import (CricketLiveMixin, PROVIDER_MATCH_PREFIX,
     CRICAPI_CURRENT_MATCHES, CRICAPI_MATCH_INFO)
 MAX_LAY_LIABILITY = Decimal(str(getattr(settings, "CRICKET_MAX_LIABILITY", 100000)))
@@ -127,8 +127,7 @@ class CricketService(CricketLiveMixin):
         match = session.get(CricketMatch, match_id)
         if not match or not match.id.startswith(PROVIDER_MATCH_PREFIX):
             raise BadRequestException("Match not found in the verified cricket feed")
-        historical = session.query(CricketMatch).filter(CricketMatch.is_completed.is_(True), CricketMatch.match_winner.is_not(None)).all()
-        prediction = predict_match(historical, match)
+        prediction = predict_match([], match, cached_ratings_map(session))
         prediction["prices"] = {
             team: exchange_prices(probability)
             for team, probability in prediction["probabilities"].items()
@@ -334,9 +333,7 @@ class CricketService(CricketLiveMixin):
                 match.match_status = "SUSPENDED"
             return None
         if ratings_map is None:
-            history = session.query(CricketMatch).filter(
-                CricketMatch.is_completed.is_(True), CricketMatch.match_winner.is_not(None)).all()
-            ratings_map = build_ratings_map(history)
+            ratings_map = cached_ratings_map(session)
         prediction = predict_match([], match, ratings_map)
         try:
             home = exchange_prices(prediction["probabilities"][match.home_code.upper()])
@@ -370,9 +367,7 @@ class CricketService(CricketLiveMixin):
         elif category and category.upper() != "ALL":
             query = query.filter(CricketMatch.category == category.upper())
         matches = query.all()
-        history = session.query(CricketMatch).filter(
-                        CricketMatch.is_completed.is_(True), CricketMatch.match_winner.is_not(None)).all()
-        ratings_map = build_ratings_map(history)
+        ratings_map = cached_ratings_map(session)
         for match in matches:
             cls._apply_prediction_prices(session, match, ratings_map)
         # Keep live/today first, then upcoming (nearest first), then historical
@@ -502,12 +497,9 @@ class CricketService(CricketLiveMixin):
             if not availability["bettable"]:
                 _raise_market_unavailable(availability)
 
-        historical = session.query(CricketMatch).filter(
-            CricketMatch.is_completed.is_(True), CricketMatch.match_winner.is_not(None)
-        ).all()
         model_quotes = None
         try:
-            prediction = predict_match(historical, match)
+            prediction = predict_match([], match, cached_ratings_map(session))
             model_quotes = {
                 team_code: exchange_prices(prediction["probabilities"][team_code])
                 for team_code in (match.home_code.upper(), match.away_code.upper())
