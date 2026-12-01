@@ -68,7 +68,7 @@ class Settings(BaseSettings):
     @classmethod
     def require_postgresql(cls, value: SecretStr) -> SecretStr:
         url = value.get_secret_value().strip().lower()
-        if not url.startswith(("postgres://", "postgresql://", "postgresql+psycopg://", "postgresql+psycopg2://")):
+        if not url.startswith(("postgres://", "postgresql://", "postgresql+psycopg://", "postgresql+psycopg2://","postgresql","postgresql+asyncpg://")):
             raise ValueError("DATABASE_URL must point to PostgreSQL")
         return value
     

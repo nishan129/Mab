@@ -78,6 +78,15 @@ export function useLotteryRound(gameId: string) {
     if (value && isVisible()) void load();
   }), [load]);
 
+  // Keep the period and results fresh if a connected socket misses an event.
+  useEffect(() => {
+    if (!connected || !gameId) return;
+    const timer = window.setInterval(() => {
+      if (isVisible()) void load();
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [connected, gameId, load]);
+
   useEffect(() => {
     if (connected || !gameId) return;
     polling.current.setConnected(false);

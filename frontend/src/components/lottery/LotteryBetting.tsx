@@ -69,6 +69,7 @@ export const K3Controls = memo(function K3Controls({ onPick, markets }: { onPick
         </button>
       )}
       {(activeMarket.betType === 'SIZE' || activeMarket.betType === 'PARITY') && <p className="lt-note">Any triple loses on {activeMarket.label} bets.</p>}
+      <p className="lt-note">Multipliers apply to the stake after the 2% fee.</p>
     </section>
   );
 });
@@ -108,6 +109,7 @@ export const FiveDControls = memo(function FiveDControls({ onPick }: { onPick: P
           </button>
         ))}
       </div>
+      <p className="lt-note">Multipliers apply to the stake after the 2% fee.</p>
       {isSum && <p className="lt-note">Choose Big, Small, Odd, or Even for the backend reported sum.</p>}
     </section>
   );

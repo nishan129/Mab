@@ -1,11 +1,12 @@
 import hashlib
 import hmac
 import json
+import logging
 import secrets
 import time
 import uuid
 from decimal import Decimal, ROUND_HALF_UP
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy import desc, select
@@ -14,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import AppException, BadRequestException
 from app.models.lottery import LotteryBet, LotteryPeriod
+from app.models.game import Game
 from app.models.promotion import AffiliateCommission
 from app.models.user import User
 from app.models.vip import UserVipProgress
@@ -29,6 +31,8 @@ from app.schemas.lottery import (
 from app.random_utils import randbelow
 from app.services.runtime_cache import cache_json, delete_prefix
 from app.services.wallet_ledger_service import WalletLedgerService
+
+logger = logging.getLogger(__name__)
 
 CENT = Decimal("0.01")
 BET_FEE_RATE = Decimal("0.02")
@@ -75,6 +79,12 @@ K3_MARKET_MULTIPLIERS = {
 
 def _money(value: Decimal) -> Decimal:
     return Decimal(value).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def _utc_epoch_ms(value: datetime) -> int:
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return int(value.astimezone(timezone.utc).timestamp() * 1000)
 
 
 class LotteryService:
@@ -233,18 +243,23 @@ class LotteryService:
     @classmethod
     def settle_expired_periods(cls, session: Session, game_type: Optional[str] = None) -> List[Dict[str, Any]]:
         now = datetime.utcnow()
-        query = select(LotteryPeriod).where(
+        query = select(LotteryPeriod.id).where(
             LotteryPeriod.status.in_(("OPEN", "SEALED")),
             LotteryPeriod.end_time <= now,
-        ).order_by(LotteryPeriod.end_time).with_for_update(skip_locked=True)
+        ).order_by(LotteryPeriod.end_time)
         if game_type:
             query = query.where(LotteryPeriod.game_type == game_type)
-        periods = session.execute(query).scalars().all()
+        period_ids = session.execute(query).scalars().all()
         results = []
-        for period in periods:
-            result = cls._settle_period(session, period)
-            if result:
-                results.append(result)
+        for period_id in period_ids:
+            try:
+                period = session.get(LotteryPeriod, period_id)
+                result = cls._settle_period(session, period) if period else None
+                if result:
+                    results.append(result)
+            except Exception as exc:
+                session.rollback()
+                logger.exception("Lottery settlement failed for period_id=%s (%s)", period_id, type(exc).__name__)
         return results
 
     @classmethod
@@ -470,6 +485,14 @@ class LotteryService:
             raise BadRequestException("Current issue is sealed. Please wait for the next round.")
 
         gross = _money(req.amount * req.multiple)
+        max_bet = session.execute(select(Game.max_bet).where(
+            Game.id == game_type,
+            Game.status == "ACTIVE",
+        )).scalar_one_or_none()
+        if max_bet is None:
+            raise AppException(status=503, message="Game betting limit is not configured", message_code="ERR_GAME_CONFIG")
+        if gross > Decimal(max_bet):
+            raise BadRequestException("Total wager exceeds this game's maximum bet")
         fee = _money(gross * BET_FEE_RATE)
         net = gross - fee
         wallet = session.execute(select(Wallet).where(Wallet.user_id == user_id).with_for_update()).scalars().first()
@@ -589,6 +612,7 @@ class LotteryService:
             if period is None:
                 raise AppException(status=503, message="The current period is not ready yet; please retry shortly", message_code="ERR_PERIOD_NOT_READY")
             now = datetime.utcnow()
+            server_now = datetime.now(timezone.utc)
             history = cls.get_history(session, game_type, limit=1)
             return LotteryPeriodResponse(
                 id=period.id,
@@ -597,8 +621,8 @@ class LotteryService:
                 remainingSeconds=max(0, int((period.end_time - now).total_seconds())),
                 totalSeconds=cls.get_duration(game_type),
                 status="SETTLING" if period.status != "SETTLED" and period.end_time <= now else period.status,
-                serverTime=int(now.timestamp() * 1000),
-                periodEnd=int(period.end_time.timestamp() * 1000),
+                serverTime=_utc_epoch_ms(server_now),
+                periodEnd=_utc_epoch_ms(period.end_time),
                 seedCommitment=period.seed_commitment,
                 lastResult=history[0].model_dump() if history else None,
                 markets=cls.get_market_config(game_type),
@@ -708,7 +732,17 @@ class LotteryService:
     @classmethod
     def get_trend(cls, session: Session, game_type: str) -> Dict[str, Any]:
         history = cls.get_history(session, game_type, limit=50)
-        numbers = {str(i): 0 for i in range(10)}
+        normalized = game_type.strip().lower()
+        if normalized.startswith("k3_"):
+            number_range = range(3, 19)
+            parity = {"odd": 0, "even": 0}
+        elif normalized.startswith("5d_"):
+            number_range = range(0, 46)
+            parity = {"odd": 0, "even": 0}
+        else:
+            number_range = range(10)
+            parity = None
+        numbers = {str(i): 0 for i in number_range}
         sizes = {"big": 0, "small": 0}
         colors = {"green": 0, "red": 0, "violet": 0}
         for item in history:
@@ -716,10 +750,16 @@ class LotteryService:
                 numbers[str(item.number)] += 1
             if item.size in sizes:
                 sizes[item.size] += 1
-            for color in colors:
-                if color in item.color:
-                    colors[color] += 1
-        return {"gameType": game_type, "totalRounds": len(history), "numbers": numbers, "colors": colors, "sizes": sizes, "history": [item.model_dump() for item in history]}
+            if parity is not None and item.color in parity:
+                parity[item.color] += 1
+            elif parity is None:
+                for color in colors:
+                    if color in item.color:
+                        colors[color] += 1
+        trend = {"gameType": game_type, "totalRounds": len(history), "numbers": numbers,
+                 "sizes": sizes, "history": [item.model_dump() for item in history]}
+        trend["parity" if parity is not None else "colors"] = parity if parity is not None else colors
+        return trend
 
     @classmethod
     def get_changlong(cls, session: Session) -> List[ChangLongItem]:

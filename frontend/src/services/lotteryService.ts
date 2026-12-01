@@ -1,5 +1,6 @@
 import { api } from './api';
 import { observeServerTime } from './serverClock';
+import { completeBetSubmission, idempotencyKeyForBet } from './lotteryBetIdempotency';
 
 export interface LotteryPeriod {
   id: number;
@@ -72,6 +73,12 @@ export const lotteryService = {
   history: (gameType: string) => api.get<LotteryHistoryItem[]>(`/api/v1/lottery/history?gameType=${encodeURIComponent(gameType)}&limit=100`),
   myBets: (gameType: string) => api.get<LotteryMyBet[]>(`/api/v1/lottery/my-bets?gameType=${encodeURIComponent(gameType)}&limit=50`),
   trend: (gameType: string) => api.get<unknown>(`/api/v1/lottery/trend?gameType=${encodeURIComponent(gameType)}`),
-  placeBet: (payload: { gameType: string; issueNumber: string; betType: string; betSelect: string; amount: string; multiple: string }) =>
-    api.post<LotteryBetReceipt>('/api/v1/lottery/bet', payload, { 'X-Idempotency-Key': crypto.randomUUID() }),
+  placeBet: async (payload: { gameType: string; issueNumber: string; betType: string; betSelect: string; amount: string; multiple: string }) => {
+    const idempotencyKey = idempotencyKeyForBet(payload);
+    const result = await api.post<LotteryBetReceipt>('/api/v1/lottery/bet', payload, {
+      'X-Idempotency-Key': idempotencyKey,
+    });
+    completeBetSubmission(payload);
+    return result;
+  },
 };

@@ -67,7 +67,8 @@ async def run():
                         await _fanout(events)
                     except Exception:
                         logger.exception("lottery scheduler tick failed")
-                        break
+                        await asyncio.sleep(max(1.0, interval))
+                        continue
                     await asyncio.sleep(max(0.0, interval - (time.perf_counter() - started)))
     finally:
         await ws_manager.stop()

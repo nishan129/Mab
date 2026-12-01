@@ -29,7 +29,7 @@ engine: Engine = create_engine(
     pool_size=settings.DB_POOL_SIZE,
     max_overflow=settings.DB_MAX_OVERFLOW,
     pool_timeout=settings.DB_POOL_TIMEOUT,
-    connect_args={"connect_timeout": 5, "application_name": "sat-gaming-api"},
+    connect_args={"connect_timeout": 5, "application_name": "sat"},
 )
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
@@ -58,8 +58,8 @@ def verify_database_ready() -> None:
                 raise RuntimeError("PostgreSQL schema is out of date; run `alembic upgrade head`.")
     except RuntimeError:
         raise
-    except SQLAlchemyError:
-        logger.error("PostgreSQL readiness check failed. Verify DATABASE_URL, credentials, and server availability.")
+    except SQLAlchemyError as exc:
+        logger.exception("PostgreSQL readiness check failed (%s)", type(exc).__name__)
         raise RuntimeError("Unable to connect to PostgreSQL. Verify DATABASE_URL and server availability.") from None
 
 
