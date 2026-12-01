@@ -1,4 +1,5 @@
 import uuid
+import logging
 import time
 import hashlib
 import hmac
@@ -30,6 +31,8 @@ from app.core.exceptions import (
 )
 from app.core.compliance_guard import compliance_guard
 from app.config import settings
+
+logger = logging.getLogger(__name__)
 
 class AuthService:
     @staticmethod
@@ -240,7 +243,9 @@ class AuthService:
         phone = cls._normalize_phone(req.phone)
 
         stmt = select(User).options(selectinload(User.wallet), selectinload(User.vip_progress)).where(User.mobile.in_({phone, submitted_phone}))
+        phase_started = time.perf_counter()
         user = session.execute(stmt).scalars().first()
+        logger.info("auth.login phase=user_lookup duration_ms=%.1f", (time.perf_counter() - phase_started) * 1000)
 
         if not user:
             raise AppException(status=404, message="Account not found. Please register before signing in.", message_code="ERR_ACCOUNT_NOT_FOUND")
@@ -251,15 +256,22 @@ class AuthService:
             UserCredential.user_id == user.id,
             UserCredential.identity_type == "PHONE_PASSWORD"
         )
+        phase_started = time.perf_counter()
         cred = session.execute(cred_stmt).scalars().first()
+        logger.info("auth.login phase=credential_lookup duration_ms=%.1f", (time.perf_counter() - phase_started) * 1000)
         if not cred or not cred.credential_hash:
             raise AppException(status=400, message="This account does not have a password. Contact support to recover access.", message_code="ERR_PASSWORD_NOT_SET")
-        if not verify_password(req.pwd, cred.credential_hash):
+        phase_started = time.perf_counter()
+        password_valid = verify_password(req.pwd, cred.credential_hash)
+        logger.info("auth.login phase=password_verify duration_ms=%.1f", (time.perf_counter() - phase_started) * 1000)
+        if not password_valid:
             raise AppException(status=400, message="Invalid password", message_code="ERR_INVALID_PASSWORD")
 
         user.last_login_at = datetime.utcnow()
         user.last_login_ip = client_ip
+        phase_started = time.perf_counter()
         session.commit()
+        logger.info("auth.login phase=login_commit duration_ms=%.1f", (time.perf_counter() - phase_started) * 1000)
         if not user.wallet:
             user.wallet = Wallet(user_id=user.id)
             session.commit()

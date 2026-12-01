@@ -47,9 +47,13 @@ async def lifespan(app: FastAPI):
     if settings.ENVIRONMENT.lower() == "production" and not settings.REDIS_URL:
         raise RuntimeError("REDIS_URL is required for WebSocket fan-out in production")
     if not settings.TESTING:
+        startup_started = time.perf_counter()
         verify_database_ready()
+        logger.info("startup.database_ready duration_ms=%.1f", (time.perf_counter() - startup_started) * 1000)
+        seed_started = time.perf_counter()
         with SessionLocal() as db:
             GameService.ensure_internal_game_catalog(db)
+        logger.info("startup.catalog_seed duration_ms=%.1f", (time.perf_counter() - seed_started) * 1000)
     await ws_manager.start()
     async def lottery_clock():
         while True:
@@ -132,6 +136,17 @@ app.add_exception_handler(AppException, app_exception_handler)
 app.add_exception_handler(RequestValidationError, validation_exception_handler)
 app.add_exception_handler(StarletteHTTPException, http_exception_handler)
 app.add_exception_handler(Exception, unhandled_exception_handler)
+
+
+@app.middleware("http")
+async def log_request_duration(request: Request, call_next):
+    started_at = time.perf_counter()
+    response = await call_next(request)
+    cookie_present = settings.AUTH_COOKIE_NAME in request.cookies
+    logger.info("http.request method=%s path=%s status=%s auth_cookie=%s duration_ms=%.1f",
+                request.method, request.url.path, response.status_code, cookie_present,
+                (time.perf_counter() - started_at) * 1000)
+    return response
 
 # CORS Middleware
 app.add_middleware(

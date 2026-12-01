@@ -39,7 +39,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       setToken('cookie-session');
     } catch (e) {
       console.error('Failed to refresh account info:', e);
-      setToken(null);
     } finally {
       setIsLoading(false);
     }
@@ -114,7 +113,11 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     });
 
     const handleAuthExpired = () => {
-      logout();
+      setToken(null);
+      setUser(null);
+      setWallet(null);
+      wsService.close();
+      localStorage.removeItem('7e_user');
     };
     const handleRealtimeResync = () => { if (token) void refreshAccount(); };
     window.addEventListener('auth-expired', handleAuthExpired);

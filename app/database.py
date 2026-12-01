@@ -1,10 +1,11 @@
 import logging
+import time
 from pathlib import Path
 from typing import Generator
 
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import declarative_base, sessionmaker, Session
@@ -31,6 +32,19 @@ engine: Engine = create_engine(
     pool_timeout=settings.DB_POOL_TIMEOUT,
     connect_args={"connect_timeout": 5, "application_name": "sat"},
 )
+
+
+@event.listens_for(engine, "before_cursor_execute")
+def _start_query_timer(_conn, _cursor, _statement, _parameters, context, _executemany):
+    context._sat_query_started_at = time.perf_counter()
+
+
+@event.listens_for(engine, "after_cursor_execute")
+def _log_query_duration(_conn, _cursor, statement, _parameters, context, _executemany):
+    started_at = getattr(context, "_sat_query_started_at", None)
+    if started_at is not None:
+        logger.info("db.query duration_ms=%.1f sql=%s", (time.perf_counter() - started_at) * 1000,
+                    " ".join(statement.split())[:160])
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()

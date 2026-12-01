@@ -26,15 +26,9 @@ router = APIRouter(prefix="/account", tags=["User Profile & Account"])
 
 @router.post("/info")
 def get_account_info(
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    current_user: User = Depends(get_current_user)
 ):
-    stmt = (
-        select(User)
-        .options(selectinload(User.wallet), selectinload(User.vip_progress))
-        .where(User.id == current_user.id)
-    )
-    user = db.execute(stmt).scalars().first()
+    user = current_user
 
     wallet = user.wallet
     vip = user.vip_progress
