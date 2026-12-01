@@ -3,7 +3,7 @@
     { "path": "/api/v1/lottery/cron/tick", "schedule": "* * * * *" }
   ],
   "rewrites": [
-    { "source": "/api/:path*", "destination": "https://mab-7lc3.onrender.com/api/:path*" },
+    { "source": "/api/:path*", "destination": "https://mab-git-934372735077.asia-south2.run.app/api/:path*" },
     { "source": "/(.*)", "destination": "/index.html" }
   ]
 }
