@@ -3,7 +3,6 @@ import hmac
 import json
 import logging
 import secrets
-import time
 import uuid
 from decimal import Decimal, ROUND_HALF_UP
 from datetime import datetime, timezone
@@ -36,6 +35,7 @@ logger = logging.getLogger(__name__)
 
 CENT = Decimal("0.01")
 BET_FEE_RATE = Decimal("0.02")
+PERIOD_SEAL_WINDOW_SECONDS = 5
 
 GAME_DURATIONS = {
     "wingo_30s": 30,
@@ -87,6 +87,13 @@ def _utc_epoch_ms(value: datetime) -> int:
     return int(value.astimezone(timezone.utc).timestamp() * 1000)
 
 
+def _as_utc(value: datetime) -> datetime:
+    """Interpret legacy timezone-naive period columns as UTC."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
 class LotteryService:
     @staticmethod
     def get_duration(game_type: str) -> int:
@@ -101,11 +108,11 @@ class LotteryService:
     @classmethod
     def _period_window(cls, game_type: str, now_ts: Optional[int] = None):
         duration = cls.get_duration(game_type)
-        now_ts = int(time.time()) if now_ts is None else now_ts
+        now_ts = int(datetime.now(timezone.utc).timestamp()) if now_ts is None else now_ts
         start_ts = (now_ts // duration) * duration
         end_ts = start_ts + duration
-        start_time = datetime.utcfromtimestamp(start_ts)
-        end_time = datetime.utcfromtimestamp(end_ts)
+        start_time = datetime.fromtimestamp(start_ts, timezone.utc)
+        end_time = datetime.fromtimestamp(end_ts, timezone.utc)
         slot_index = (start_ts % 86400) // duration + 1
         issue_number = f"{start_time:%Y%m%d}{slot_index:04d}"
         return duration, start_time, end_time, issue_number
@@ -197,8 +204,9 @@ class LotteryService:
             game_type=game_type,
             issue_number=issue_number,
             status="OPEN",
-            start_time=start_time,
-            end_time=end_time,
+            # These legacy columns are timestamp-without-time-zone, stored as UTC.
+            start_time=start_time.replace(tzinfo=None),
+            end_time=end_time.replace(tzinfo=None),
             server_seed=seed,
             seed_commitment=cls._seed_commitment(seed),
         )
@@ -232,9 +240,9 @@ class LotteryService:
             session.commit()
             session.refresh(period)
 
-        now = datetime.utcnow()
-        remaining = max(0, int((period.end_time - now).total_seconds()))
-        if remaining <= 5 and period.status == "OPEN":
+        now = datetime.now(timezone.utc)
+        remaining = max(0, int((_as_utc(period.end_time) - now).total_seconds()))
+        if remaining <= PERIOD_SEAL_WINDOW_SECONDS and period.status == "OPEN":
             period.status = "SEALED"
             session.commit()
             session.refresh(period)
@@ -242,7 +250,7 @@ class LotteryService:
 
     @classmethod
     def settle_expired_periods(cls, session: Session, game_type: Optional[str] = None) -> List[Dict[str, Any]]:
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
         query = select(LotteryPeriod.id).where(
             LotteryPeriod.status.in_(("OPEN", "SEALED")),
             LotteryPeriod.end_time <= now,
@@ -267,7 +275,7 @@ class LotteryService:
         locked = session.execute(select(LotteryPeriod).where(LotteryPeriod.id == period.id).with_for_update()).scalars().first()
         if not locked or locked.status == "SETTLED":
             return None
-        if locked.end_time > datetime.utcnow():
+        if _as_utc(locked.end_time) > datetime.now(timezone.utc):
             return None
         if locked.game_type == "trx_1min":
             return None
@@ -289,7 +297,7 @@ class LotteryService:
             payout = cls._calculate_bet_payout(bet, locked)
             bet.status = "WON" if payout > 0 else "LOST"
             bet.win_amount = payout
-            bet.settled_at = datetime.utcnow()
+            bet.settled_at = datetime.now(timezone.utc).replace(tzinfo=None)
             if payout > 0:
                 wallet = session.execute(select(Wallet).where(Wallet.user_id == bet.user_id).with_for_update()).scalars().first()
                 if wallet:
@@ -326,6 +334,8 @@ class LotteryService:
             ],
         }
         session.commit()
+        delete_prefix(f"lottery:current:{locked.game_type}")
+        delete_prefix(f"lottery:history:{locked.game_type}:")
         return result
 
     @staticmethod
@@ -480,8 +490,7 @@ class LotteryService:
         ).with_for_update()).scalars().first()
         if not period:
             raise BadRequestException("The requested game issue does not exist")
-        now = datetime.utcnow()
-        if period.status != "OPEN" or (period.end_time - now).total_seconds() <= 5:
+        if period.status != "OPEN" or (_as_utc(period.end_time) - datetime.now(timezone.utc)).total_seconds() <= PERIOD_SEAL_WINDOW_SECONDS:
             raise BadRequestException("Current issue is sealed. Please wait for the next round.")
 
         gross = _money(req.amount * req.multiple)
@@ -591,43 +600,24 @@ class LotteryService:
     @classmethod
     def get_period_response(cls, session: Session, game_type: str) -> LotteryPeriodResponse:
         game_type = game_type.strip().lower()
-        cls.get_duration(game_type)
-        # Read paths deliberately do not create periods or settle expired ones.
-        # The dedicated scheduler creates periods and owns all transitions.
-        cache_key = f"lottery:current:{game_type}"
-        def load():
-            _, _, _, issue_number = cls._period_window(game_type)
-            period = session.execute(select(LotteryPeriod).where(
-                LotteryPeriod.game_type == game_type,
-                LotteryPeriod.issue_number == issue_number,
-            )).scalars().first()
-            if period is None:
-                # If the scheduler has not advanced yet, expose its latest expired
-                # open period as SETTLING instead of mutating state or hiding it.
-                period = session.execute(select(LotteryPeriod).where(
-                    LotteryPeriod.game_type == game_type,
-                    LotteryPeriod.status.in_(("OPEN", "SEALED")),
-                    LotteryPeriod.end_time <= datetime.utcnow(),
-                ).order_by(desc(LotteryPeriod.end_time)).limit(1)).scalars().first()
-            if period is None:
-                raise AppException(status=503, message="The current period is not ready yet; please retry shortly", message_code="ERR_PERIOD_NOT_READY")
-            now = datetime.utcnow()
-            server_now = datetime.now(timezone.utc)
-            history = cls.get_history(session, game_type, limit=1)
-            return LotteryPeriodResponse(
-                id=period.id,
-                gameType=period.game_type,
-                issueNumber=period.issue_number,
-                remainingSeconds=max(0, int((period.end_time - now).total_seconds())),
-                totalSeconds=cls.get_duration(game_type),
-                status="SETTLING" if period.status != "SETTLED" and period.end_time <= now else period.status,
-                serverTime=_utc_epoch_ms(server_now),
-                periodEnd=_utc_epoch_ms(period.end_time),
-                seedCommitment=period.seed_commitment,
-                lastResult=history[0].model_dump() if history else None,
-                markets=cls.get_market_config(game_type),
-            ).model_dump()
-        return LotteryPeriodResponse.model_validate(cache_json(cache_key, 1, load))
+        period = cls.get_or_create_current_period(session, game_type)
+        now = datetime.now(timezone.utc)
+        period_end = _as_utc(period.end_time)
+        server_now = datetime.now(timezone.utc)
+        history = cls.get_history(session, game_type, limit=1)
+        return LotteryPeriodResponse(
+            id=period.id,
+            gameType=period.game_type,
+            issueNumber=period.issue_number,
+            remainingSeconds=max(0, int((period_end - now).total_seconds())),
+            totalSeconds=cls.get_duration(game_type),
+            status=period.status,
+            serverTime=_utc_epoch_ms(server_now),
+            periodEnd=_utc_epoch_ms(period_end),
+            seedCommitment=period.seed_commitment,
+            lastResult=history[0].model_dump() if history else None,
+            markets=cls.get_market_config(game_type),
+        )
 
     @staticmethod
     def get_market_config(game_type: str) -> List[Dict[str, Any]]:
@@ -708,11 +698,11 @@ class LotteryService:
                     "remainingSeconds": cls.get_duration(game_type),
                     "totalSeconds": cls.get_duration(game_type),
                     "status": period.status,
-                    "serverTime": int(time.time() * 1000),
+                    "serverTime": _utc_epoch_ms(datetime.now(timezone.utc)),
                     "seedCommitment": period.seed_commitment,
                 }})
-            remaining = int((period.end_time - datetime.utcnow()).total_seconds())
-            if period.status == "OPEN" and remaining <= 5:
+            remaining = int((_as_utc(period.end_time) - datetime.now(timezone.utc)).total_seconds())
+            if period.status == "OPEN" and remaining <= PERIOD_SEAL_WINDOW_SECONDS:
                 period.status = "SEALED"
                 session.commit()
                 events.append({"code": "LOTTERY_PERIOD", "data": {
@@ -721,7 +711,7 @@ class LotteryService:
                     "remainingSeconds": max(0, remaining),
                     "totalSeconds": cls.get_duration(game_type),
                     "status": "SEALED",
-                    "serverTime": int(time.time() * 1000),
+                    "serverTime": _utc_epoch_ms(datetime.now(timezone.utc)),
                     "seedCommitment": period.seed_commitment,
                 }})
         for game_type in {event.get("data", {}).get("gameType") for event in events} - {None}:

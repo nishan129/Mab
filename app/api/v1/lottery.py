@@ -71,11 +71,24 @@ def worker_metrics():
 
 
 @router.get("/current-period")
-def get_current_period(
+async def get_current_period(
     game_type: str = Query("wingo_1min", alias="gameType"),
     db: Session = Depends(get_db)
 ):
-    response = LotteryService.get_period_response(db, game_type)
+    def load_current_period():
+        settled = LotteryService.settle_expired_periods(db, game_type)
+        response = LotteryService.get_period_response(db, game_type)
+        return settled, response
+
+    settled, response = await run_in_threadpool(load_current_period)
+    for result in settled:
+        wallet_updates = result.pop("walletUpdates", [])
+        await ws_manager.broadcast_json({"code": "LOTTERY_RESULT", "data": result})
+        for update in wallet_updates:
+            await ws_manager.push_balance_update(
+                update["userId"], update["cash"], update["deposit"], update["bonus"],
+                update["wagerReq"], update["balance"],
+            )
     return success_response(data=response.model_dump())
 
 

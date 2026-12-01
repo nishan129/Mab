@@ -8,15 +8,15 @@ import { PollingBackoff } from '../../services/pollingBackoff';
 /* ───────────── hooks ───────────── */
 
 /** Counts down from a server value using a wall-clock deadline, so it stays accurate if Android throttles timers. */
-export function useCountdown(periodEnd: number | undefined, issueNumber: string | undefined) {
+export function useCountdown(periodEnd: number | undefined, issueNumber: string | undefined, serverTimeOffset?: number) {
   const [seconds, setSeconds] = useState(0);
 
   useEffect(() => {
-    const tick = () => setSeconds(secondsUntil(periodEnd ?? Date.now(), Date.now()));
+    const tick = () => setSeconds(secondsUntil(periodEnd ?? Date.now(), Date.now(), serverTimeOffset));
     tick();
     const id = window.setInterval(() => { if (isVisible()) tick(); }, 250);
     return () => window.clearInterval(id);
-  }, [periodEnd, issueNumber]);
+  }, [periodEnd, issueNumber, serverTimeOffset]);
 
   return seconds;
 }
@@ -28,6 +28,8 @@ export function useLotteryRound(gameId: string) {
   const [error, setError] = useState<string | null>(null);
   const requestId = useRef(0);
   const polling = useRef(new PollingBackoff());
+  const periodOffsetRef = useRef(0);
+  periodOffsetRef.current = period?.serverTimeOffset ?? 0;
 
   const load = useCallback(async () => {
     if (!gameId) { setLoading(false); return false; }
@@ -53,6 +55,24 @@ export function useLotteryRound(gameId: string) {
       if (id === requestId.current) setLoading(false);
     }
   }, [gameId]);
+
+  // Refresh at the boundary and every 1.5s until the server returns a new issue.
+  useEffect(() => {
+    if (!period?.periodEnd || !gameId) return;
+    let retryTimer: number | undefined;
+    let retryInterval: number | undefined;
+    const refreshUntilNextPeriod = () => {
+      void load();
+      retryInterval = window.setInterval(() => { void load(); }, 1500);
+    };
+    const untilEnd = period.periodEnd - (Date.now() + periodOffsetRef.current);
+    if (untilEnd <= 0) refreshUntilNextPeriod();
+    else retryTimer = window.setTimeout(refreshUntilNextPeriod, untilEnd);
+    return () => {
+      if (retryTimer) window.clearTimeout(retryTimer);
+      if (retryInterval) window.clearInterval(retryInterval);
+    };
+  }, [gameId, load, period?.issueNumber, period?.periodEnd]);
 
   // Initial fetch and foreground refreshes. Disconnected polling is managed below.
   useEffect(() => {

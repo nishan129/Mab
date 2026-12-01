@@ -10,6 +10,7 @@ export interface LotteryPeriod {
   totalSeconds: number;
   status: string;
   serverTime: number;
+  serverTimeOffset?: number;
   periodEnd?: number;
   seedCommitment?: string | null;
   lastResult?: { issueNumber: string; number: number; color: string; size: string; time: string } | null;
@@ -67,8 +68,9 @@ export const lotteryService = {
   current: async (gameType: string) => {
     const startedAt = Date.now();
     const period = await api.get<LotteryPeriod>(`/api/v1/lottery/current-period?gameType=${encodeURIComponent(gameType)}`);
-    observeServerTime(period.serverTime, startedAt, Date.now());
-    return period;
+    const receivedAt = Date.now();
+    observeServerTime(period.serverTime, startedAt, receivedAt);
+    return { ...period, serverTimeOffset: period.serverTime - receivedAt };
   },
   history: (gameType: string) => api.get<LotteryHistoryItem[]>(`/api/v1/lottery/history?gameType=${encodeURIComponent(gameType)}&limit=100`),
   myBets: (gameType: string) => api.get<LotteryMyBet[]>(`/api/v1/lottery/my-bets?gameType=${encodeURIComponent(gameType)}&limit=50`),
