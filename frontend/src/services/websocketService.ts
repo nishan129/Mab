@@ -22,7 +22,7 @@ class WebSocketService {
     this.active = true;
 
     try {
-      const configuredUrl = import.meta.env.VITE_WS_URL || 'wss://localhost:8000//ws';
+      const configuredUrl = import.meta.env.VITE_WS_URL || 'wss://mab-7lc3.onrender.com//ws';
       const url = new URL(configuredUrl);
       const wsUrl = url.toString();
       this.isConnecting = true;
