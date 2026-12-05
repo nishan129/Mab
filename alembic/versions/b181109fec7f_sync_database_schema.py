@@ -17,6 +17,13 @@ down_revision: Union[str, Sequence[str], None] = '95a05a822591'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
+def _has_column(table, column):
+    insp = sa.inspect(op.get_bind())
+    return column in [c["name"] for c in insp.get_columns(table)]
+
+def _has_table(table):
+    return sa.inspect(op.get_bind()).has_table(table)
+
 
 def upgrade() -> None:
     """Upgrade schema."""
