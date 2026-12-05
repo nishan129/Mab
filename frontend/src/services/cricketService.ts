@@ -1,6 +1,17 @@
 import { api } from './api';
 import { CricketMatch, CricketBetResult, CricketBetItem } from '../types';
 
+export type ExchangeBook = { matchId: string; marketType: string; version: number; status: string; back: Array<{ price: string; availableSize: string }>; lay: Array<{ price: string; availableSize: string }> };
+export type ExchangeOrder = { id: number; orderUuid: string; status: string; matchedStake: string; unmatchedStake: string; averageMatchedPrice: string | null; liability: string; potentialProfit: string; balances?: { cash: string; bonus: string } | null };
+
+async function exchangeGet<T>(url: string): Promise<T> {
+  const response = await fetch(url, { credentials: 'include', headers: { 'Content-Type': 'application/json' } });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.message || body.detail || `Request failed (${response.status})`);
+  if (body.status !== undefined && body.status !== 200) throw new Error(body.message || 'Exchange request failed');
+  return (body.data ?? body) as T;
+}
+
 export const cricketService = {
   calculateBet(params: { betType: 'BACK' | 'LAY'; stake: string; odds: number }): Promise<{
     liability: number;
@@ -57,5 +68,21 @@ export const cricketService = {
 
   async syncMatches(): Promise<{ success: boolean; syncedCount: number; updatedCount: number; fromCache?: boolean; providerConfigured?: boolean; providerInfo?: { hitsToday?: number; hitsLimit?: number }; message: string }> {
     return api.post('/api/cricket/sync');
+  },
+
+  async getExchangeBook(matchId: string): Promise<ExchangeBook> {
+    return exchangeGet(`/api/cricket/exchange/markets/${encodeURIComponent(matchId)}/book`);
+  },
+
+  async getExchangeOrders(matchId: string): Promise<ExchangeOrder[]> {
+    return exchangeGet(`/api/cricket/exchange/orders?match_id=${encodeURIComponent(matchId)}&status=OPEN&limit=100`);
+  },
+
+  async placeExchangeOrder(payload: { match_id: string; market_type: string; selection: string; side: 'BACK' | 'LAY'; price: string; stake: string; time_in_force: 'GTC' | 'IOC' | 'FOK' }, idempotencyKey: string): Promise<ExchangeOrder> {
+    return api.post('/api/cricket/exchange/orders', payload, { 'Idempotency-Key': idempotencyKey });
+  },
+
+  async cancelExchangeOrder(orderId: number): Promise<ExchangeOrder> {
+    return api.post(`/api/cricket/exchange/orders/${orderId}/cancel`);
   }
 };

@@ -33,9 +33,7 @@ export const GameTabs = memo(function GameTabs({ family, games, selectedId, load
           aria-pressed={selectedId === game.gameId}
           className={`lt-game lt-pressable ${selectedId === game.gameId ? 'active' : ''}`}
         >
-          {family === 'WinGo'
-            ? <img src={game.iconUrl || '/images/games/wingo.png'} alt="" width={38} height={42} loading="lazy" decoding="async" />
-            : <span className="lt-clock-icon" aria-hidden="true">◷</span>}
+          <span className="lt-clock-icon" aria-hidden="true">◷</span>
           <strong>{family}</strong>
           <span>{family === 'WinGo' ? shortGameName(game.gameName) : gameDurationLabel(game.gameId, game.gameName)}</span>
         </button>

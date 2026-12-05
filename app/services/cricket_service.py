@@ -393,7 +393,7 @@ class CricketService(CricketLiveMixin):
         match = session.query(CricketMatch).filter(
             CricketMatch.id == match_id,
             CricketMatch.id.like(f"{PROVIDER_MATCH_PREFIX}%"),
-        ).first()
+        ).with_for_update().first()
         if match:
             cls._apply_prediction_prices(session, match)
         if not match:
@@ -410,9 +410,13 @@ class CricketService(CricketLiveMixin):
             return events                      # never settle without a verified result
         bets = session.execute(select(CricketBet).where(
             CricketBet.match_id == match.id, CricketBet.market_type == market_type,
-            CricketBet.status == "PENDING").with_for_update()).scalars().all()
+            CricketBet.status == "PENDING").order_by(CricketBet.user_id, CricketBet.id).with_for_update()).scalars().all()
+        wallet_users = sorted({bet.user_id for bet in bets})
+        wallets = session.execute(select(Wallet).where(Wallet.user_id.in_(wallet_users))
+                                  .order_by(Wallet.user_id).with_for_update()).scalars().all() if wallet_users else []
+        wallets_by_user = {wallet.user_id: wallet for wallet in wallets}
         for bet in bets:
-            wallet = session.execute(select(Wallet).where(Wallet.user_id == bet.user_id).with_for_update()).scalars().first()
+            wallet = wallets_by_user.get(bet.user_id)
             if not wallet:
                 logger.error("Cannot settle cricket bet %s: wallet missing", bet.bet_uuid)
                 continue

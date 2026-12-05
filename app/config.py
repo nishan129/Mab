@@ -64,6 +64,21 @@ class Settings(BaseSettings):
     CRICKET_SYNC_INTERVAL_SECONDS: int = 1800
     CRICKET_FANTASY_CACHE_SECONDS: int = 7200
 
+    # Hybrid cricket exchange limits. Monetary values are parsed as Decimal by consumers.
+    EXCHANGE_MIN_STAKE: str = "50.00"
+    EXCHANGE_MAX_STAKE: str = "50000.00"
+    EXCHANGE_MIN_ODDS: str = "1.01"
+    EXCHANGE_MAX_ODDS: str = "1000.000"
+    EXCHANGE_TICK_SIZE: str = "0.01"
+    EXCHANGE_MAX_LIABILITY_PER_ORDER: str = "100000.00"
+    EXCHANGE_MAX_USER_MARKET_EXPOSURE: str = "250000.00"
+    EXCHANGE_HOUSE_MARKET_EXPOSURE_CAP: str = "500000.00"
+    EXCHANGE_MAX_OPEN_ORDERS_PER_USER: int = 100
+    EXCHANGE_COMMISSION_RATE: str = "0"
+    EXCHANGE_CANCEL_UNMATCHED_AT_START: bool = True
+    EXCHANGE_ORDERS_PER_MINUTE: int = 30
+    EXCHANGE_HOUSE_LIQUIDITY_ENABLED: bool = False
+
     @field_validator("DATABASE_URL")
     @classmethod
     def require_postgresql(cls, value: SecretStr) -> SecretStr:

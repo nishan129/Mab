@@ -171,12 +171,18 @@ class CricketLiveMixin:
 
     @classmethod
     def _settle_from_state(cls, session, match: CricketMatch, settlements: List[Dict[str, Any]]) -> None:
+        # Exchange settlement is additive; legacy CricketBet settlement below is unchanged.
+        from app.services.exchange_settlement_service import settle_exchange_market
+
         if match.toss_winner:
             settlements.extend(cls._settle_market(session, match, "TOSS_WINNER", match.toss_winner))
+            settle_exchange_market(session, match.id, "TOSS_WINNER", match.toss_winner)
         if match.match_winner:
             settlements.extend(cls._settle_market(session, match, "MATCH_WINNER", match.match_winner))
+            settle_exchange_market(session, match.id, "MATCH_WINNER", match.match_winner)
         elif match.is_completed and results.is_void_result(match.status_text):
             settlements.extend(cls._settle_market(session, match, "MATCH_WINNER", None, void=True))
+            settle_exchange_market(session, match.id, "MATCH_WINNER", None, void=True)
 
     # ------------------------------------------------------------------ provider detail (no DB access)
     @classmethod

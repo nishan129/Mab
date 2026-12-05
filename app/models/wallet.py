@@ -57,6 +57,13 @@ class WalletEntryType(StrEnum):
     GULLAK_RELEASE = "GULLAK_RELEASE"
     WITHDRAW_FINALIZE = "WITHDRAW_FINALIZE"
     OPENING_BALANCE = "OPENING_BALANCE"
+    EXCHANGE_ORDER_RESERVE = "EXCHANGE_ORDER_RESERVE"
+    EXCHANGE_ORDER_RELEASE = "EXCHANGE_ORDER_RELEASE"
+    EXCHANGE_MATCH_REFUND = "EXCHANGE_MATCH_REFUND"
+    EXCHANGE_SETTLEMENT_WIN = "EXCHANGE_SETTLEMENT_WIN"
+    EXCHANGE_SETTLEMENT_LOSS = "EXCHANGE_SETTLEMENT_LOSS"
+    EXCHANGE_VOID_REFUND = "EXCHANGE_VOID_REFUND"
+    EXCHANGE_COMMISSION = "EXCHANGE_COMMISSION"
 
 
 class WalletLedger(Base):
@@ -75,6 +82,8 @@ class WalletLedger(Base):
     reference_type = Column(String(50), nullable=True)
     reference_id = Column(String(100), nullable=True)
     idempotency_key = Column(String(160), nullable=True)
+    txn_uuid = Column(String(64), nullable=True, unique=True, index=True)
+    txn_type = Column(String(40), nullable=True, index=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 
     __table_args__ = (

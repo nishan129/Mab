@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { AlertCircle, CheckCircle2, Clock3, Coins, History, MapPin, Trophy, X } from 'lucide-react';
 import { CricketMarket, CricketMatch } from '../../types';
@@ -143,6 +143,76 @@ export const CricketBettingModal: React.FC<CricketBettingModalProps> = ({
   const [isPlacing, setIsPlacing] = useState(false);
   const [calculation, setCalculation] = useState<{ liability: number; potentialProfit: number } | null>(null);
   const [calculationError, setCalculationError] = useState<string | null>(null);
+  const [exchangeBook, setExchangeBook] = useState<Awaited<ReturnType<typeof cricketService.getExchangeBook>> | null>(null);
+  const [exchangeOrders, setExchangeOrders] = useState<Awaited<ReturnType<typeof cricketService.getExchangeOrders>>>([]);
+  const [exchangeSide, setExchangeSide] = useState<'BACK' | 'LAY'>('BACK');
+  const [exchangeTeam, setExchangeTeam] = useState(match.home.code);
+  const [exchangePrice, setExchangePrice] = useState('');
+  const [exchangeStake, setExchangeStake] = useState('');
+  const [exchangePending, setExchangePending] = useState(false);
+  const [exchangeError, setExchangeError] = useState<string | null>(null);
+  const exchangeVersionRef = useRef<number | null>(null);
+
+  const refreshExchange = useCallback(async () => {
+    const [book, orders] = await Promise.all([
+      cricketService.getExchangeBook(match.id),
+      isAuthenticated ? cricketService.getExchangeOrders(match.id) : Promise.resolve([]),
+    ]);
+    setExchangeBook(book);
+    exchangeVersionRef.current = book.version;
+    setExchangeOrders(orders);
+  }, [isAuthenticated, match.id]);
+
+  useEffect(() => {
+    let active = true;
+    let connected = false;
+    const initial = () => { void refreshExchange().catch((e) => { if (active) setExchangeError(e instanceof Error ? e.message : 'Exchange data unavailable.'); }); };
+    initial();
+    if (!isAuthenticated) return () => { active = false; };
+    const stream = new EventSource(`/api/cricket/exchange/stream?match_id=${encodeURIComponent(match.id)}`, { withCredentials: true });
+    stream.onopen = () => {
+      if (connected) initial();
+      connected = true;
+    };
+    const update = (event: MessageEvent) => {
+      try {
+        const envelope = JSON.parse(event.data);
+        const data = envelope.data ?? envelope;
+        const version = Number(envelope.version ?? data.version);
+        if (Number.isFinite(version) && exchangeVersionRef.current != null && version > exchangeVersionRef.current + 1) initial();
+        if (event.type === 'book' && data.back && data.lay) {
+          setExchangeBook(data);
+          exchangeVersionRef.current = version;
+        } else if (event.type === 'order') {
+          void cricketService.getExchangeOrders(match.id).then(setExchangeOrders).catch(() => initial());
+        } else if (event.type === 'market') {
+          initial();
+        }
+      } catch { initial(); }
+    };
+    for (const type of ['book', 'order', 'wallet', 'market', 'snapshot']) stream.addEventListener(type, update as EventListener);
+    stream.onerror = () => { if (connected) initial(); };
+    return () => { active = false; stream.close(); };
+  }, [isAuthenticated, match.id, refreshExchange]);
+
+  const submitExchangeOrder = async () => {
+    if (!isAuthenticated || !exchangePrice || !exchangeStake || exchangePending) return;
+    setExchangePending(true);
+    setExchangeError(null);
+    try {
+      await cricketService.placeExchangeOrder({
+        match_id: match.id, market_type: 'MATCH_WINNER', selection: exchangeTeam,
+        side: exchangeSide, price: exchangePrice, stake: exchangeStake, time_in_force: 'GTC',
+      }, crypto.randomUUID());
+      await refreshExchange();
+      setExchangeStake('');
+      onBetPlaced?.();
+    } catch (e) {
+      setExchangeError(e instanceof Error ? e.message : 'Order could not be placed.');
+    } finally {
+      setExchangePending(false);
+    }
+  };
 
   const selectedMarket = selection?.marketType === 'TOSS_WINNER' ? match.markets.tossWinner : match.markets.matchWinner;
   const selectedTeam = selection?.teamCode === match.away.code ? match.away : match.home;
@@ -241,6 +311,23 @@ export const CricketBettingModal: React.FC<CricketBettingModalProps> = ({
                 {match.lastUpdatedAt && <span className="text-slate-500">Updated {new Date(match.lastUpdatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>}
               </div>
               {match.liveSummary && <p className="mt-2 rounded-xl border border-amber-400/15 bg-amber-400/5 px-3 py-2 text-[11px] leading-relaxed text-amber-100">{match.liveSummary}</p>}
+            </section>
+
+            <section className="mt-4 rounded-2xl border border-[var(--casino-border)] bg-[var(--casino-raised)] p-3.5 sm:p-4">
+              <div className="flex items-center justify-between gap-3"><h3 className="text-sm font-extrabold text-white">Exchange book</h3><span className="text-[10px] text-slate-400">Version {exchangeBook?.version ?? '—'}</span></div>
+              <div className="mt-3 grid grid-cols-2 gap-3">
+                {(['back', 'lay'] as const).map((bookSide) => <div key={bookSide}>
+                  <p className="mb-1 text-[10px] font-bold uppercase text-amber-200">{bookSide}</p>
+                  {(exchangeBook?.[bookSide] ?? []).map((level, index) => <button key={`${level.price}-${index}`} type="button" onClick={() => { setExchangeSide(bookSide === 'back' ? 'BACK' : 'LAY'); setExchangePrice(level.price); }} className="mb-1 flex w-full justify-between rounded-lg bg-[var(--casino-surface)] px-2 py-1.5 text-xs text-white"><span>{level.price}</span><span>{level.availableSize}</span></button>)}
+                </div>)}
+              </div>
+              {isAuthenticated && <div className="mt-3 space-y-2">
+                <div className="flex gap-2">{[match.home, match.away].map((team) => <button key={team.code} type="button" onClick={() => setExchangeTeam(team.code)} className={`rounded-lg px-3 py-1.5 text-xs font-bold ${exchangeTeam === team.code ? 'bg-amber-400 text-black' : 'bg-[var(--casino-surface)] text-white'}`}>{team.code}</button>)}{(['BACK', 'LAY'] as const).map((side) => <button key={side} type="button" onClick={() => setExchangeSide(side)} className={`rounded-lg px-3 py-1.5 text-xs font-bold ${exchangeSide === side ? 'bg-amber-400 text-black' : 'bg-[var(--casino-surface)] text-white'}`}>{side}</button>)}</div>
+                <div className="grid grid-cols-2 gap-2"><input aria-label="Exchange price" value={exchangePrice} onChange={(e) => setExchangePrice(e.target.value)} placeholder="Price" className="rounded-lg bg-[var(--casino-surface)] px-3 py-2 text-sm text-white" /><input aria-label="Exchange stake" value={exchangeStake} onChange={(e) => setExchangeStake(e.target.value)} placeholder="Stake" className="rounded-lg bg-[var(--casino-surface)] px-3 py-2 text-sm text-white" /></div>
+                <button type="button" disabled={exchangePending || !exchangePrice || !exchangeStake} onClick={() => void submitExchangeOrder()} className="w-full rounded-xl bg-amber-400 px-3 py-2.5 text-sm font-black text-black disabled:opacity-50">{exchangePending ? 'Submitting…' : 'Place exchange order'}</button>
+                {exchangeError && <p role="alert" className="text-xs text-rose-200">{exchangeError}</p>}
+              </div>}
+              {isAuthenticated && <div className="mt-4 space-y-2"><p className="text-xs font-bold text-white">My open orders</p>{exchangeOrders.map((order) => <div key={order.id} className="rounded-xl bg-[var(--casino-surface)] p-3 text-xs text-slate-200"><div className="flex justify-between"><span>{order.status} · matched {order.matchedStake} / unmatched {order.unmatchedStake}</span><button type="button" onClick={() => void cricketService.cancelExchangeOrder(order.id).then(refreshExchange).catch((e) => setExchangeError(e instanceof Error ? e.message : 'Cancel failed.'))} className="text-amber-200">Cancel</button></div><div className="mt-1 text-slate-400">Liability {order.liability} · potential profit {order.potentialProfit}</div></div>)}</div>}
             </section>
 
             <div className="mt-4 space-y-3.5">

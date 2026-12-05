@@ -33,6 +33,7 @@ from app.api.v1.live_wins import router as live_wins_router
 from app.websocket.endpoint import router as ws_router
 from app.services.lottery_service import LotteryService
 from app.services.cricket_service import CricketService
+from app.services.cricket_live_stream import exchange_router as cricket_exchange_stream_router
 from app.services.game_service import GameService
 from app.core.websocket_manager import ws_manager
 
@@ -174,6 +175,7 @@ app.include_router(telemetry_router)
 app.include_router(compliance_router, prefix=settings.API_V1_STR)
 app.include_router(admin_router, prefix=settings.API_V1_STR)
 app.include_router(cricket_router, prefix=settings.API_V1_STR)
+app.include_router(cricket_exchange_stream_router, prefix=settings.API_V1_STR)
 app.include_router(lottery_router)
 app.include_router(activity_router)
 app.include_router(promotion_router)

@@ -8,15 +8,15 @@ export default defineConfig({
     port: 3000,
     proxy: {
       '/api': {
-        target: 'https://mab-git-934372735077.asia-south2.run.app/',
+        target: 'http://0.0.0.0:8000/',
         changeOrigin: true,
       },
       '/bpi': {
-        target: 'https://mab-git-934372735077.asia-south2.run.app/',
+        target: 'http://0.0.0.0:8000/',
         changeOrigin: true,
       },
       '/ws': {
-        target: 'wss://mab-git-934372735077.asia-south2.run.app/',
+        target: 'wss://0.0.0.0:8000/',
         ws: true,
         changeOrigin: true,
       }
