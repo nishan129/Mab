@@ -1,6 +1,6 @@
 {
   "crons": [
-    { "path": "/api/v1/lottery/cron/tick", "schedule": "* * * * *" }
+    { "path": "/api/v1/lottery/cron/tick", "schedule": "0 0 * * *" }
   ],
   "rewrites": [
     { "source": "/api/:path*", "destination": "https://0.0.0.0:8000/api/:path*" },
