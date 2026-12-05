@@ -2,11 +2,13 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request
 from typing import Optional
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
+from decimal import Decimal
 
 from app.database import get_db
 from app.models.user import User
 from app.schemas.common import success_response
 from app.services.cricket_service import CricketService
+from app.services.cricket_demo_service import CricketDemoService
 from app.core.dependencies import get_current_user, get_current_admin
 from app.config import settings
 from app.core.websocket_manager import ws_manager
@@ -32,6 +34,15 @@ class CricketBetCalculationRequest(BaseModel):
     odds: float = Field(..., gt=1)
 
 
+class CricketDemoBetRequest(BaseModel):
+    marketType: str = Field("MATCH_WINNER", pattern="^MATCH_WINNER$")
+    selectedTeam: str = Field(..., pattern="^(CSK|MI)$")
+    betType: str = Field(..., pattern="^(?i:BACK|LAY)$")
+    betAmount: Decimal = Field(..., ge=50, le=50000)
+    odds: Decimal = Field(..., gt=1)
+    idempotencyKey: str = Field(..., min_length=16, max_length=128)
+
+
 @router.get("/matches")
 def get_cricket_matches(
     category: Optional[str] = Query(None, description="LIVE, TODAY, TOMORROW, COMPLETED, or ALL"),
@@ -39,6 +50,32 @@ def get_cricket_matches(
 ):
     matches = CricketService.get_matches(session=db, category=category)
     return success_response(data={"matches": matches, "total": len(matches)})
+
+
+@router.get("/demo/match")
+def get_demo_cricket_match(db: Session = Depends(get_db)):
+    """Return and advance only the fake CSK vs MI simulation."""
+    return success_response(data=CricketDemoService.get_match(db))
+
+
+@router.post("/demo/bets")
+def place_demo_cricket_bet(
+    req: CricketDemoBetRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Record a simulated selection without touching a wallet or real bet table."""
+    result = CricketDemoService.place_bet(
+        db,
+        user_id=current_user.id,
+        market_type=req.marketType,
+        selected_team=req.selectedTeam,
+        bet_type=req.betType.upper(),
+        stake=req.betAmount,
+        odds=req.odds,
+        idempotency_key=req.idempotencyKey,
+    )
+    return success_response(data=result, message="Simulated bet accepted. No real funds were used.")
 
 
 @router.get("/match/{match_id}")

@@ -83,7 +83,7 @@ export const GameGrid: React.FC<GameGridProps> = ({ games, title = 'All games', 
         <div className="flex items-center gap-2">
           <h2 className="mr-auto flex items-center gap-2 text-lg font-black text-white sm:text-xl">
             {title}
-            <span className="rounded-full bg-[#2ee6a6]/10 px-2 py-0.5 text-[11px] font-black text-[#2ee6a6]">{filtered.length}</span>
+            <span className="rounded-full bg-[#00B86B]/10 px-2 py-0.5 text-[11px] font-black text-[#00B86B]">{filtered.length}</span>
           </h2>
           {showFilters && (
             <>
@@ -92,13 +92,13 @@ export const GameGrid: React.FC<GameGridProps> = ({ games, title = 'All games', 
                 <input
                   type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search games"
                   aria-label="Search games"
-                  className="h-10 w-full rounded-xl border border-[var(--casino-border)] bg-white/[.05] pl-9 pr-8 text-xs font-medium text-white placeholder-stone-500 outline-none transition focus:border-[#f5c451]/60 focus:bg-white/[.08]"
+                  className="h-10 w-full rounded-xl border border-[var(--casino-border)] bg-white/[.05] pl-9 pr-8 text-xs font-medium text-white placeholder-stone-500 outline-none transition focus:border-[#D9AC52]/60 focus:bg-white/[.08]"
                 />
                 {query && <button aria-label="Clear search" onClick={() => setQuery('')} className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1 text-stone-400 hover:text-white"><X size={13} /></button>}
               </div>
               <select
                 aria-label="Provider" value={provider} onChange={(e) => setProvider(e.target.value)}
-                className="hidden h-10 rounded-xl border border-[var(--casino-border)] bg-[var(--casino-surface)] px-3 text-xs font-bold text-stone-200 outline-none focus:border-[#f5c451]/60 sm:block"
+                className="hidden h-10 rounded-xl border border-[var(--casino-border)] bg-[var(--casino-surface)] px-3 text-xs font-bold text-stone-200 outline-none focus:border-[#D9AC52]/60 sm:block"
               >
                 {providers.map((p) => <option key={p} value={p}>{p === 'ALL' ? 'All providers' : p}</option>)}
               </select>
@@ -121,7 +121,7 @@ export const GameGrid: React.FC<GameGridProps> = ({ games, title = 'All games', 
             </div>
             <select
               aria-label="Provider" value={provider} onChange={(e) => setProvider(e.target.value)}
-              className="h-10 w-full rounded-xl border border-[var(--casino-border)] bg-[var(--casino-surface)] px-3 text-xs font-bold text-stone-200 outline-none focus:border-[#f5c451]/60 sm:hidden"
+              className="h-10 w-full rounded-xl border border-[var(--casino-border)] bg-[var(--casino-surface)] px-3 text-xs font-bold text-stone-200 outline-none focus:border-[#D9AC52]/60 sm:hidden"
             >
               {providers.map((p) => <option key={p} value={p}>{p === 'ALL' ? 'All providers' : p}</option>)}
             </select>
@@ -134,19 +134,19 @@ export const GameGrid: React.FC<GameGridProps> = ({ games, title = 'All games', 
           <p className="text-4xl" aria-hidden>🎰</p>
           <p className="mt-3 font-black text-white">No games match</p>
           <p className="mt-1 text-xs text-stone-400">Try a different search or clear your filters.</p>
-          <button onClick={reset} className="mt-4 rounded-xl border border-[#f5c451]/40 px-4 py-2 text-xs font-black text-[#f5c451] hover:bg-[#f5c451]/10">Clear filters</button>
+          <button onClick={reset} className="mt-4 rounded-xl border border-[#D9AC52]/40 px-4 py-2 text-xs font-black text-[#D9AC52] hover:bg-[#D9AC52]/10">Clear filters</button>
         </div>
       ) : (
         <div className={`grid gap-2.5 sm:gap-4 ${category === 'LOTTERY' ? 'grid-cols-3 sm:grid-cols-4 lg:grid-cols-6' : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6'}`}>
           {filtered.map((game) => {
             const img = getGameImage(game);
             if (/^(wingo_|5d_|k3_)/i.test(game.gameId)) {
-              return <LotteryCard key={game.gameId} name={game.gameName} image={img} onClick={() => handlePlay(game)} />;
+              return <LotteryCard key={game.gameId} name={game.gameName} image={img} onClick={() => handlePlay(game)} selected={activeGame?.gameId === game.gameId} />;
             }
             return (
               <button
-                type="button" key={game.gameId} onClick={() => handlePlay(game)}
-                className="group relative flex w-full flex-col overflow-hidden rounded-2xl border border-[var(--casino-border)] bg-[var(--casino-surface)] text-left shadow-lg shadow-black/30 transition duration-200 hover:-translate-y-1 hover:border-[#f5c451]/50 hover:shadow-[0_12px_30px_rgba(245,196,81,.12)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f5c451] active:scale-[.97]"
+                type="button" key={game.gameId} onClick={() => handlePlay(game)} aria-pressed={activeGame?.gameId === game.gameId}
+                className={`group relative flex w-full flex-col overflow-hidden rounded-2xl border bg-[var(--casino-surface)] text-left shadow-lg shadow-black/30 transition duration-200 hover:-translate-y-1 hover:shadow-[0_12px_30px_rgba(217,172,82,.12)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9AC52] active:scale-[.97] ${activeGame?.gameId === game.gameId ? 'border-[#D9AC52] ring-2 ring-[#D9AC52]/50' : 'border-[var(--casino-border)] hover:border-[#D9AC52]/50'}`}
               >
                 <div className="relative aspect-[4/5] overflow-hidden bg-[var(--casino-surface)]">
                   <PosterImage
@@ -159,9 +159,9 @@ export const GameGrid: React.FC<GameGridProps> = ({ games, title = 'All games', 
 
                   <div className="absolute left-2 top-2 z-10 flex gap-1">
                     {game.isHot && <span className="flex items-center gap-0.5 rounded-full bg-gradient-to-r from-rose-600 to-orange-500 px-2 py-0.5 text-[9px] font-black text-white shadow"><Flame size={10} className="fill-white" />HOT</span>}
-                    {game.isNew && <span className="flex items-center gap-0.5 rounded-full bg-[#2ee6a6] px-2 py-0.5 text-[9px] font-black text-black shadow"><Sparkles size={10} />NEW</span>}
+                    {game.isNew && <span className="flex items-center gap-0.5 rounded-full bg-[#00B86B] px-2 py-0.5 text-[9px] font-black text-black shadow"><Sparkles size={10} />NEW</span>}
                   </div>
-                  <span className="absolute right-2 top-2 z-10 rounded-full bg-black/60 px-2 py-0.5 text-[9px] font-black text-[#2ee6a6] backdrop-blur">{game.rtp}% RTP</span>
+                  <span className="absolute right-2 top-2 z-10 rounded-full bg-black/60 px-2 py-0.5 text-[9px] font-black text-[#00B86B] backdrop-blur">{game.rtp}% RTP</span>
 
                   {/* Desktop hover play; always-visible bottom fade for name legibility */}
                   <div className="absolute inset-0 z-20 hidden items-center justify-center bg-black/55 opacity-0 transition-opacity group-hover:opacity-100 sm:flex">
@@ -171,12 +171,12 @@ export const GameGrid: React.FC<GameGridProps> = ({ games, title = 'All games', 
 
                 <div className="space-y-2 p-3">
                   <div className="min-w-0">
-                    <h3 className="truncate text-[13px] font-black leading-tight text-white group-hover:text-[#f5c451]">{game.gameName}</h3>
+                    <h3 className="truncate text-[13px] font-black leading-tight text-white group-hover:text-[#D9AC52]">{game.gameName}</h3>
                     <p className="truncate text-[10px] font-semibold text-stone-500">{game.provider}</p>
                   </div>
                   <div className="flex items-center justify-between rounded-lg bg-black/25 px-2 py-1.5 text-[10px] font-bold">
                     <span className="text-stone-400">Min ₹{game.minBet}</span>
-                    <span className="text-[#f5c451]">Max ₹{game.maxBet}</span>
+                    <span className="text-[#D9AC52]">Max ₹{game.maxBet}</span>
                   </div>
                 </div>
               </button>

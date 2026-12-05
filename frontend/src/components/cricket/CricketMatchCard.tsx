@@ -23,7 +23,7 @@ export const CricketMatchCard: React.FC<CricketMatchCardProps> = ({ match, onOpe
   const isCompleted = match.category === 'COMPLETED';
   const isStale = match.category === 'STALE';
   const tossUnavailable = !match.markets.tossWinner.orderPlacementEnabled;
-  const matchUnavailable = !match.markets.matchWinner.orderPlacementEnabled;
+  const matchUnavailable = !isLive && !match.markets.matchWinner.orderPlacementEnabled;
 
   return (
     <motion.div
@@ -31,7 +31,7 @@ export const CricketMatchCard: React.FC<CricketMatchCardProps> = ({ match, onOpe
       whileInView={{ opacity: 1, y: 0 }}
       viewport={{ once: true }}
       transition={{ duration: 0.3 }}
-      className="group relative rounded-3xl overflow-hidden bg-[var(--casino-surface)] border border-[var(--casino-border)] hover:border-[#f5c451]/40 shadow-xl hover:shadow-[#f5c451]/10 transition-all duration-300 flex flex-col justify-between h-full"
+      className="group relative rounded-3xl overflow-hidden bg-[var(--casino-surface)] border border-[var(--casino-border)] hover:border-[#D9AC52]/40 shadow-xl hover:shadow-[#D9AC52]/10 transition-all duration-300 flex flex-col justify-between h-full"
     >
       {/* Stadium Atmosphere Backdrop */}
       <div className="absolute inset-0 h-36 overflow-hidden pointer-events-none opacity-20 group-hover:opacity-30 transition-opacity">
@@ -67,7 +67,7 @@ export const CricketMatchCard: React.FC<CricketMatchCardProps> = ({ match, onOpe
                 DATA STALE
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1 bg-[#f5c451]/10 border border-[#f5c451]/30 text-[#f5c451] font-black text-[10px] px-2 py-0.5 rounded-full">
+              <span className="inline-flex items-center gap-1 bg-[#D9AC52]/10 border border-[#D9AC52]/30 text-[#D9AC52] font-black text-[10px] px-2 py-0.5 rounded-full">
                 <Clock className="w-3 h-3" />
                 <span>{match.statusText}</span>
               </span>
@@ -89,7 +89,7 @@ export const CricketMatchCard: React.FC<CricketMatchCardProps> = ({ match, onOpe
         {/* Teams Matchup Scoreboard */}
         <div 
           onClick={() => onOpenMatch(match)}
-          className="p-3 rounded-2xl bg-[var(--casino-raised)]/90 border border-[var(--casino-border)] hover:border-[#f5c451]/40 cursor-pointer transition-all space-y-2.5 shadow-inner"
+          className="p-3 rounded-2xl bg-[var(--casino-raised)]/90 border border-[var(--casino-border)] hover:border-[#D9AC52]/40 cursor-pointer transition-all space-y-2.5 shadow-inner"
           title="Click to open betting interface"
         >
           {/* Home Team Row */}
@@ -109,7 +109,7 @@ export const CricketMatchCard: React.FC<CricketMatchCardProps> = ({ match, onOpe
             </div>
 
             <div className="text-right shrink-0">
-              <span className="text-xs sm:text-sm font-black text-[#e9b949]">
+              <span className="text-xs sm:text-sm font-black text-[#bf913a]">
                 {match.home.score || 'Yet to bat'}
               </span>
             </div>
@@ -148,8 +148,19 @@ export const CricketMatchCard: React.FC<CricketMatchCardProps> = ({ match, onOpe
         {/* Live Commentary Summary (if available) */}
         {match.liveSummary && (
           <div className="p-2 rounded-xl bg-[var(--casino-raised)] border border-[var(--casino-border)] text-[11px] text-amber-200/90 flex items-center gap-2">
-            <Zap className="w-3.5 h-3.5 text-[#f5c451] shrink-0" />
-            <span className="truncate">{match.liveSummary}</span>
+            <Zap className="w-3.5 h-3.5 text-[#D9AC52] shrink-0" />
+            <span className="min-w-0">
+              <span className="block">{match.liveSummary}</span>
+              {match.liveDetails && (
+                <span className="mt-1 block whitespace-normal text-[10px] font-semibold leading-relaxed text-gray-300">
+                  CSK first innings: {match.liveDetails.firstInnings.score} in {match.liveDetails.firstInnings.overs} overs · Innings complete
+                  <br />
+                  MI batting: {match.liveDetails.batters.map((batter) => `${batter.name} ${batter.runs}${batter.onStrike ? '*' : ''} (${batter.balls})`).join(' · ')}
+                  <br />
+                  {match.liveDetails.bowler.name}: {match.liveDetails.bowler.wickets}/{match.liveDetails.bowler.runs} ({match.liveDetails.bowler.overs} ov) · {match.liveDetails.matchStatus}
+                </span>
+              )}
+            </span>
           </div>
         )}
 
@@ -185,11 +196,11 @@ export const CricketMatchCard: React.FC<CricketMatchCardProps> = ({ match, onOpe
                     ? match.markets.tossWinner.winningTeam === match.home.code
                       ? 'bg-emerald-950/40 border-emerald-500/50 text-emerald-300'
                       : 'bg-[var(--casino-raised)] border-gray-800 text-gray-500 opacity-60'
-                    : 'bg-[var(--casino-raised)] border-[var(--casino-border)] hover:border-[#f5c451] hover:bg-[var(--casino-raised)] text-white active:scale-95'
+                    : 'bg-[var(--casino-raised)] border-[var(--casino-border)] hover:border-[#D9AC52] hover:bg-[var(--casino-raised)] text-white active:scale-95'
                 }`}
               >
                 <span className="truncate text-[11px] sm:text-xs">{match.home.code}</span>
-                <span className="text-[#f5c451] text-[11px] sm:text-xs bg-black/40 px-1.5 py-0.5 rounded-md border border-amber-500/30">
+                <span className="text-[#D9AC52] text-[11px] sm:text-xs bg-black/40 px-1.5 py-0.5 rounded-md border border-amber-500/30">
                   {match.markets.tossWinner.homeOdds == null ? '—' : `${match.markets.tossWinner.homeOdds.toFixed(2)}x`}
                 </span>
               </button>
@@ -203,11 +214,11 @@ export const CricketMatchCard: React.FC<CricketMatchCardProps> = ({ match, onOpe
                     ? match.markets.tossWinner.winningTeam === match.away.code
                       ? 'bg-emerald-950/40 border-emerald-500/50 text-emerald-300'
                       : 'bg-[var(--casino-raised)] border-gray-800 text-gray-500 opacity-60'
-                    : 'bg-[var(--casino-raised)] border-[var(--casino-border)] hover:border-[#f5c451] hover:bg-[var(--casino-raised)] text-white active:scale-95'
+                    : 'bg-[var(--casino-raised)] border-[var(--casino-border)] hover:border-[#D9AC52] hover:bg-[var(--casino-raised)] text-white active:scale-95'
                 }`}
               >
                 <span className="truncate text-[11px] sm:text-xs">{match.away.code}</span>
-                <span className="text-[#f5c451] text-[11px] sm:text-xs bg-black/40 px-1.5 py-0.5 rounded-md border border-amber-500/30">
+                <span className="text-[#D9AC52] text-[11px] sm:text-xs bg-black/40 px-1.5 py-0.5 rounded-md border border-amber-500/30">
                   {match.markets.tossWinner.awayOdds == null ? '—' : `${match.markets.tossWinner.awayOdds.toFixed(2)}x`}
                 </span>
               </button>
@@ -218,10 +229,10 @@ export const CricketMatchCard: React.FC<CricketMatchCardProps> = ({ match, onOpe
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-[11px]">
               <span className="font-black text-white uppercase tracking-wider flex items-center gap-1">
-                <Trophy className="w-3 h-3 text-[#e9b949]" />
+                <Trophy className="w-3 h-3 text-[#bf913a]" />
                 <span>Match Winner</span>
               </span>
-              <span className="text-[10px] font-bold text-[#e9b949]">
+              <span className="text-[10px] font-bold text-[#bf913a]">
                 {matchUnavailable ? 'Odds unavailable' : (isLive ? 'Live In-Play' : 'Pre-Match')}
               </span>
             </div>
@@ -231,10 +242,10 @@ export const CricketMatchCard: React.FC<CricketMatchCardProps> = ({ match, onOpe
                 type="button"
                 disabled={matchUnavailable || isCompleted}
                 onClick={() => onOpenMatch(match, 'MATCH_WINNER', match.home.code, match.markets.matchWinner.homeOdds)}
-                className="p-2 sm:p-2.5 rounded-xl border bg-gradient-to-r from-[#121a2d] to-[#15213a] border-[var(--casino-border)] hover:border-[#e9b949] text-white flex items-center justify-between text-xs font-black transition-all active:scale-95 group/btn"
+                className="p-2 sm:p-2.5 rounded-xl border bg-gradient-to-r from-[#121a2d] to-[#15213a] border-[var(--casino-border)] hover:border-[#bf913a] text-white flex items-center justify-between text-xs font-black transition-all active:scale-95 group/btn"
               >
                 <span className="truncate text-[11px] sm:text-xs">{match.home.code}</span>
-                <span className="text-[#e9b949] font-black text-[11px] sm:text-xs bg-black/40 px-1.5 py-0.5 rounded-md border border-emerald-500/30 group-hover/btn:scale-105 transition-transform">
+                <span className="text-[#bf913a] font-black text-[11px] sm:text-xs bg-black/40 px-1.5 py-0.5 rounded-md border border-emerald-500/30 group-hover/btn:scale-105 transition-transform">
                   {match.markets.matchWinner.homeOdds == null ? '—' : `${match.markets.matchWinner.homeOdds.toFixed(2)}x`}
                 </span>
               </button>
@@ -243,10 +254,10 @@ export const CricketMatchCard: React.FC<CricketMatchCardProps> = ({ match, onOpe
                 type="button"
                 disabled={matchUnavailable || isCompleted}
                 onClick={() => onOpenMatch(match, 'MATCH_WINNER', match.away.code, match.markets.matchWinner.awayOdds)}
-                className="p-2 sm:p-2.5 rounded-xl border bg-gradient-to-r from-[#121a2d] to-[#15213a] border-[var(--casino-border)] hover:border-[#f5c451] text-white flex items-center justify-between text-xs font-black transition-all active:scale-95 group/btn"
+                className="p-2 sm:p-2.5 rounded-xl border bg-gradient-to-r from-[#121a2d] to-[#15213a] border-[var(--casino-border)] hover:border-[#D9AC52] text-white flex items-center justify-between text-xs font-black transition-all active:scale-95 group/btn"
               >
                 <span className="truncate text-[11px] sm:text-xs">{match.away.code}</span>
-                <span className="text-[#f5c451] font-black text-[11px] sm:text-xs bg-black/40 px-1.5 py-0.5 rounded-md border border-amber-500/30 group-hover/btn:scale-105 transition-transform">
+                <span className="text-[#D9AC52] font-black text-[11px] sm:text-xs bg-black/40 px-1.5 py-0.5 rounded-md border border-amber-500/30 group-hover/btn:scale-105 transition-transform">
                   {match.markets.matchWinner.awayOdds == null ? '—' : `${match.markets.matchWinner.awayOdds.toFixed(2)}x`}
                 </span>
               </button>
@@ -269,10 +280,10 @@ export const CricketMatchCard: React.FC<CricketMatchCardProps> = ({ match, onOpe
         <button
           type="button"
           onClick={() => onOpenMatch(match)}
-          className="w-full py-2.5 rounded-2xl bg-[var(--casino-raised)] hover:bg-[var(--casino-raised)] border border-[var(--casino-border)] hover:border-[#f5c451]/50 text-gray-300 hover:text-white text-xs font-black flex items-center justify-center gap-1.5 transition-all group/action"
+          className="w-full py-2.5 rounded-2xl bg-[var(--casino-raised)] hover:bg-[var(--casino-raised)] border border-[var(--casino-border)] hover:border-[#D9AC52]/50 text-gray-300 hover:text-white text-xs font-black flex items-center justify-center gap-1.5 transition-all group/action"
         >
           <span>Open Betting Interface</span>
-          <ArrowRight className="w-3.5 h-3.5 text-[#f5c451] group-hover/action:translate-x-1 transition-transform" />
+          <ArrowRight className="w-3.5 h-3.5 text-[#D9AC52] group-hover/action:translate-x-1 transition-transform" />
         </button>
       </div>
     </motion.div>

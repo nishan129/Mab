@@ -30,14 +30,14 @@ export const LotteryShowcase: React.FC = () => {
   if (games.length === 0) return null;
 
   return (
-    <section aria-labelledby="lottery-title" className="relative overflow-hidden rounded-3xl border border-violet-200/10 bg-gradient-to-br from-[#211d38] via-[#171b30] to-[#10222b] p-3 shadow-[0_20px_60px_rgba(7,9,30,.28)] sm:p-6">
-      <div aria-hidden className="pointer-events-none absolute -right-16 -top-20 h-56 w-56 rounded-full bg-fuchsia-500/10 blur-3xl" />
+    <section aria-labelledby="lottery-title" className="relative overflow-hidden rounded-3xl border border-[var(--casino-border)] bg-gradient-to-br from-[#19251D] via-[#151F19] to-[#101713] p-3 shadow-[0_20px_60px_rgba(0,0,0,.28)] sm:p-6">
+      <div aria-hidden className="pointer-events-none absolute -right-16 -top-20 h-56 w-56 rounded-full bg-emerald-500/10 blur-3xl" />
       <div className="mb-3 flex items-center justify-between gap-3 px-1">
         <h2 id="lottery-title" className="relative flex items-center gap-2 text-lg font-black text-white sm:text-2xl">
           <span className="grid h-8 w-8 place-items-center rounded-xl border border-amber-200/20 bg-gradient-to-br from-amber-300 to-orange-500 text-[#3d2a08] shadow-lg shadow-orange-900/20"><Zap size={15} className="fill-current" /></span>
           Lottery games
         </h2>
-        <Link to="/lottery" className="relative flex shrink-0 items-center gap-0.5 rounded-xl border border-violet-200/15 bg-violet-300/[.07] px-3 py-2 text-xs font-black text-violet-100 transition hover:bg-violet-300/[.13] active:scale-95">
+        <Link to="/lottery" className="relative flex shrink-0 items-center gap-0.5 rounded-xl border border-amber-300/20 bg-amber-300/[.07] px-3 py-2 text-xs font-black text-amber-200 transition hover:bg-amber-300/[.13] active:scale-95">
           View all <ChevronRight size={14} />
         </Link>
       </div>

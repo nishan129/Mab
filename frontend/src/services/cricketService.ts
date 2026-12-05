@@ -29,6 +29,21 @@ export const cricketService = {
     return api.get(`/api/cricket/matches${query}`);
   },
 
+  async getDemoMatch(): Promise<CricketMatch> {
+    return api.get('/api/cricket/demo/match');
+  },
+
+  async placeDemoBet(params: {
+    marketType: 'MATCH_WINNER';
+    selectedTeam: string;
+    betType: 'BACK' | 'LAY';
+    betAmount: number;
+    odds: number;
+    idempotencyKey: string;
+  }): Promise<{ demo: boolean; message: string; betId: string }> {
+    return api.post('/api/cricket/demo/bets', params);
+  },
+
   async getMatchById(matchId: string): Promise<CricketMatch> {
     return api.get(`/api/cricket/match/${matchId}`);
   },

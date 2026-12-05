@@ -178,6 +178,14 @@ export interface CricketTeam {
   flag?: string;
 }
 
+export interface CricketLiveDetails {
+  firstInnings: { team: string; score: string; overs: string; completed: boolean };
+  currentInnings: number;
+  batters: Array<{ name: string; runs: number; balls: number; out: boolean; onStrike: boolean }>;
+  bowler: { name: string; overs: string; runs: number; wickets: number };
+  matchStatus: string;
+}
+
 export interface CricketMarket {
   marketId: string;
   title: string;
@@ -199,6 +207,7 @@ export interface CricketMarket {
 
 export interface CricketMatch {
   id: string;
+  isDemoSimulation?: boolean;
   fantasyEnabled?: boolean;
   category: 'LIVE' | 'TODAY' | 'TOMORROW' | 'UPCOMING' | 'STALE' | 'COMPLETED';
   tournament: string;
@@ -210,6 +219,7 @@ export interface CricketMatch {
   home: CricketTeam;
   away: CricketTeam;
   liveSummary?: string;
+  liveDetails?: CricketLiveDetails;
   lastUpdatedAt?: string | null;
   markets: {
     tossWinner: CricketMarket;

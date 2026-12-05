@@ -29,7 +29,7 @@ function getQuote(market: CricketMarket, teamCode: string, side: MarketSide, mat
 function marketState(market: CricketMarket) {
   if (market.status === 'SETTLED' || market.status === 'VOID') return null;
   if (market.status !== 'OPEN' || !market.orderPlacementEnabled) {
-    if (market.availabilityReason === 'MATCH_LIVE') return 'Match is live; pre-match betting is suspended';
+    if (market.availabilityReason === 'MATCH_LIVE') return null;
     if (market.availabilityReason === 'ODDS_NOT_SUPPLIED') return 'Toss Winner odds are not supplied';
     if (market.availabilityReason === 'MARKET_CLOSED') return 'Market closed';
     return 'Model odds unavailable';
@@ -65,6 +65,7 @@ const TeamQuoteRow: React.FC<{
             key={side}
             type="button"
             disabled={!available}
+            aria-pressed={chosen}
             aria-label={`${side} ${team.name}${price ? ` at ${price.toFixed(2)}` : ', odds unavailable'}`}
             onClick={() => price && onSelect({ marketType, side, teamCode: team.code, odds: price })}
             className={`flex min-h-[48px] min-w-0 flex-col items-center justify-center rounded-lg border px-2 py-1.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300 disabled:cursor-not-allowed disabled:opacity-55 ${
@@ -102,7 +103,7 @@ const MarketPanel: React.FC<{
           <div className="min-w-0">
             <h3 className="text-sm font-extrabold text-white sm:text-base">{title}</h3>
             <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400">
-              {settled ? market.winningTeam ? `Result: ${market.winningTeam}` : 'Market closed' : 'Select an available pre-match model price'}
+              {settled ? market.winningTeam ? `Result: ${market.winningTeam}` : 'Market closed' : match.isDemoSimulation ? 'Select a simulated live price' : 'Select an available pre-match model price'}
             </p>
           </div>
         </div>
@@ -135,11 +136,12 @@ export const CricketBettingModal: React.FC<CricketBettingModalProps> = ({
   onBetPlaced,
   onOpenHistory,
 }) => {
-  const { isAuthenticated, refreshAccount } = useAuth();
+  const { isAuthenticated, refreshAccount, wallet } = useAuth();
   const [selection, setSelection] = useState<Selection | null>(null);
   const [stake, setStake] = useState('');
   const [stakeSheetOpen, setStakeSheetOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [isPlacing, setIsPlacing] = useState(false);
   const [calculation, setCalculation] = useState<{ liability: number; potentialProfit: number } | null>(null);
   const [calculationError, setCalculationError] = useState<string | null>(null);
@@ -164,6 +166,7 @@ export const CricketBettingModal: React.FC<CricketBettingModalProps> = ({
   }, [isAuthenticated, match.id]);
 
   useEffect(() => {
+    if (match.isDemoSimulation) return;
     let active = true;
     let connected = false;
     const initial = () => { void refreshExchange().catch((e) => { if (active) setExchangeError(e instanceof Error ? e.message : 'Exchange data unavailable.'); }); };
@@ -193,7 +196,7 @@ export const CricketBettingModal: React.FC<CricketBettingModalProps> = ({
     for (const type of ['book', 'order', 'wallet', 'market', 'snapshot']) stream.addEventListener(type, update as EventListener);
     stream.onerror = () => { if (connected) initial(); };
     return () => { active = false; stream.close(); };
-  }, [isAuthenticated, match.id, refreshExchange]);
+  }, [isAuthenticated, match.id, match.isDemoSimulation, refreshExchange]);
 
   const submitExchangeOrder = async () => {
     if (!isAuthenticated || !exchangePrice || !exchangeStake || exchangePending) return;
@@ -240,7 +243,21 @@ export const CricketBettingModal: React.FC<CricketBettingModalProps> = ({
     if (!selection) return false;
     setIsPlacing(true);
     setError(null);
+    setSuccessMessage(null);
     try {
+      if (match.isDemoSimulation) {
+        const result = await cricketService.placeDemoBet({
+          marketType: selection.marketType as 'MATCH_WINNER',
+          selectedTeam: selection.teamCode,
+          betType: selection.side,
+          betAmount: Number(stake),
+          odds: selection.odds,
+          idempotencyKey: crypto.randomUUID(),
+        });
+        setSuccessMessage(result.message);
+        onBetPlaced?.();
+        return true;
+      }
       await cricketService.placeBet({
         matchId: match.id,
         marketType: selection.marketType,
@@ -311,9 +328,12 @@ export const CricketBettingModal: React.FC<CricketBettingModalProps> = ({
                 {match.lastUpdatedAt && <span className="text-slate-500">Updated {new Date(match.lastUpdatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>}
               </div>
               {match.liveSummary && <p className="mt-2 rounded-xl border border-amber-400/15 bg-amber-400/5 px-3 py-2 text-[11px] leading-relaxed text-amber-100">{match.liveSummary}</p>}
+              {match.liveDetails && <p className="mt-2 rounded-xl border border-[var(--casino-border)] bg-[var(--casino-raised)] px-3 py-2 text-[10px] leading-relaxed text-slate-300">
+                CSK first innings complete: {match.liveDetails.firstInnings.score} in {match.liveDetails.firstInnings.overs} overs · MI batting: {match.liveDetails.batters.map((batter) => `${batter.name} ${batter.runs}${batter.onStrike ? '*' : ''} (${batter.balls})`).join(' · ')} · {match.liveDetails.bowler.name} {match.liveDetails.bowler.wickets}/{match.liveDetails.bowler.runs} ({match.liveDetails.bowler.overs} ov)
+              </p>}
             </section>
 
-            <section className="mt-4 rounded-2xl border border-[var(--casino-border)] bg-[var(--casino-raised)] p-3.5 sm:p-4">
+            {!match.isDemoSimulation && <section className="mt-4 rounded-2xl border border-[var(--casino-border)] bg-[var(--casino-raised)] p-3.5 sm:p-4">
               <div className="flex items-center justify-between gap-3"><h3 className="text-sm font-extrabold text-white">Exchange book</h3><span className="text-[10px] text-slate-400">Version {exchangeBook?.version ?? '—'}</span></div>
               <div className="mt-3 grid grid-cols-2 gap-3">
                 {(['back', 'lay'] as const).map((bookSide) => <div key={bookSide}>
@@ -328,7 +348,7 @@ export const CricketBettingModal: React.FC<CricketBettingModalProps> = ({
                 {exchangeError && <p role="alert" className="text-xs text-rose-200">{exchangeError}</p>}
               </div>}
               {isAuthenticated && <div className="mt-4 space-y-2"><p className="text-xs font-bold text-white">My open orders</p>{exchangeOrders.map((order) => <div key={order.id} className="rounded-xl bg-[var(--casino-surface)] p-3 text-xs text-slate-200"><div className="flex justify-between"><span>{order.status} · matched {order.matchedStake} / unmatched {order.unmatchedStake}</span><button type="button" onClick={() => void cricketService.cancelExchangeOrder(order.id).then(refreshExchange).catch((e) => setExchangeError(e instanceof Error ? e.message : 'Cancel failed.'))} className="text-amber-200">Cancel</button></div><div className="mt-1 text-slate-400">Liability {order.liability} · potential profit {order.potentialProfit}</div></div>)}</div>}
-            </section>
+            </section>}
 
             <div className="mt-4 space-y-3.5">
               <div className="flex items-end justify-between gap-3 px-1">
@@ -336,13 +356,14 @@ export const CricketBettingModal: React.FC<CricketBettingModalProps> = ({
                   <h3 className="text-sm font-extrabold text-white sm:text-base">Betting markets</h3>
                   <p className="mt-0.5 text-[10px] text-slate-400 sm:text-xs">Blue prices are Back · Pink prices are Lay</p>
                 </div>
-                <span className="shrink-0 text-[9px] font-semibold uppercase tracking-wide text-amber-300">{match.markets.matchWinner.orderPlacementEnabled ? 'Pre-match model prices' : 'Model prices unavailable'}</span>
+                <span className="shrink-0 text-[9px] font-semibold uppercase tracking-wide text-amber-300">{match.isDemoSimulation ? 'Demo simulated prices' : match.category === 'LIVE' ? 'Live exchange prices' : match.markets.matchWinner.orderPlacementEnabled ? 'Pre-match model prices' : 'Model prices unavailable'}</span>
               </div>
-              <MarketPanel title="Toss winner" marketType="TOSS_WINNER" market={match.markets.tossWinner} match={match} selection={selection} onSelect={(next) => { setSelection(next); setError(null); setStakeSheetOpen(true); }} />
-              <MarketPanel title="Match winner" marketType="MATCH_WINNER" market={match.markets.matchWinner} match={match} selection={selection} onSelect={(next) => { setSelection(next); setError(null); setStakeSheetOpen(true); }} />
+              <MarketPanel title="Toss winner" marketType="TOSS_WINNER" market={match.markets.tossWinner} match={match} selection={selection} onSelect={(next) => { setSelection(next); setError(null); setSuccessMessage(null); setStakeSheetOpen(true); }} />
+              <MarketPanel title="Match winner" marketType="MATCH_WINNER" market={match.markets.matchWinner} match={match} selection={selection} onSelect={(next) => { setSelection(next); setError(null); setSuccessMessage(null); setStakeSheetOpen(true); }} />
             </div>
 
             {error && <div className="mt-3 flex items-start gap-2 rounded-xl border border-amber-300/20 bg-amber-300/10 px-3 py-2.5 text-xs leading-relaxed text-amber-100"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />{error}</div>}
+            {successMessage && <div role="status" className="mt-3 rounded-xl border border-emerald-300/20 bg-emerald-300/10 px-3 py-2.5 text-xs leading-relaxed text-emerald-100">{successMessage}</div>}
           </div>
 
         </motion.div>
@@ -352,9 +373,15 @@ export const CricketBettingModal: React.FC<CricketBettingModalProps> = ({
         selectedOption={selection ? `${selection.side} · ${selectedTeam.name} · ${selection.marketType === 'TOSS_WINNER' ? 'Toss Winner' : 'Match Winner'}` : ''}
         amount={stake}
         busy={isPlacing}
-        disabled={!orderReady || !selection}
+        disabled={!orderReady || !selection || (Boolean(stake) && !calculation)}
         feedback={error || undefined}
-        details={<div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--casino-border)] bg-[var(--casino-raised)] px-3 py-2.5 text-xs"><div className="min-w-0"><p className="text-slate-400">Backend quote · {selection?.odds}</p></div><div className="shrink-0 text-right"><p className="text-[9px] uppercase tracking-wide text-slate-500">{selection?.side === 'LAY' ? 'Potential profit · Liability' : 'Potential profit · Liability'}</p><p className="font-extrabold tabular-nums text-emerald-200">{calculation ? `₹${calculation.potentialProfit} · ₹${calculation.liability}` : calculationError || 'Waiting for backend calculation…'}</p></div></div>}
+        odds={selection?.odds}
+        onOddsChange={(odds) => setSelection((current) => current ? { ...current, odds } : current)}
+        availableBalance={match.isDemoSimulation ? null : wallet?.balance ?? 0}
+        requiredBalance={calculation?.liability ?? null}
+        minimumStake={50}
+        maximumStake={50000}
+        details={<div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--casino-border)] bg-[var(--casino-raised)] px-3 py-2.5 text-xs"><div className="min-w-0"><p className="text-slate-400">Selected {selection?.side} odds · {selection?.odds?.toFixed(2)}</p>{!match.isDemoSimulation && <p className="mt-1 text-[10px] text-slate-500">Available wallet · ₹{(wallet?.balance ?? 0).toLocaleString()}</p>}</div><div className="shrink-0 text-right"><p className="text-[9px] uppercase tracking-wide text-slate-500">Potential profit · {selection?.side === 'LAY' ? 'liability' : 'stake'}</p><p className="font-extrabold tabular-nums text-emerald-200">{calculation ? `₹${calculation.potentialProfit.toLocaleString()} · ₹${calculation.liability.toLocaleString()}` : calculationError || '—'}</p></div></div>}
         confirmLabel={selection ? `Confirm ${selection.side} bet` : 'Select a market price'}
         onAmountChange={setStake}
         onClose={() => setStakeSheetOpen(false)}

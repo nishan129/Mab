@@ -6,13 +6,14 @@ interface LotteryCardProps {
   image: string | null;
   to?: string;
   onClick?: () => void;
+  selected?: boolean;
 }
 
 /** Full-bleed poster card: artwork fills the tile, gold title sits on a warm fade. */
-export const LotteryCard: React.FC<LotteryCardProps> = ({ name, image, to, onClick }) => {
+export const LotteryCard: React.FC<LotteryCardProps> = ({ name, image, to, onClick, selected = false }) => {
   const [failed, setFailed] = React.useState(false);
   const cls =
-    'group relative block w-full overflow-hidden rounded-xl bg-[var(--casino-surface)] text-left ring-1 ring-white/10 shadow-lg shadow-black/40 transition duration-200 hover:-translate-y-0.5 hover:ring-[#f6c25b]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f6c25b] active:scale-[.97]';
+    `group relative block w-full overflow-hidden rounded-xl bg-[var(--casino-surface)] text-left ring-1 shadow-lg shadow-black/40 transition duration-200 hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9AC52] active:scale-[.97] ${selected ? 'ring-2 ring-[#D9AC52] shadow-[0_0_22px_rgba(217,172,82,.25)]' : 'ring-white/10 hover:ring-[#D9AC52]/60'}`;
 
   const body = (
     <>
@@ -28,7 +29,7 @@ export const LotteryCard: React.FC<LotteryCardProps> = ({ name, image, to, onCli
         )}
       </div>
       <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-2/5 bg-gradient-to-t from-[#4a2a05] via-[#3a2306]/85 to-transparent" />
-      <span className="absolute inset-x-1 bottom-2 truncate text-center text-[13px] font-extrabold tracking-wide text-[#f6c25b] [text-shadow:0_1px_3px_rgba(0,0,0,.8)] sm:text-sm">
+      <span className="absolute inset-x-1 bottom-2 truncate text-center text-[13px] font-extrabold tracking-wide text-[#D9AC52] [text-shadow:0_1px_3px_rgba(0,0,0,.8)] sm:text-sm">
         {name}
       </span>
     </>
@@ -37,6 +38,6 @@ export const LotteryCard: React.FC<LotteryCardProps> = ({ name, image, to, onCli
   return to ? (
     <Link to={to} className={cls}>{body}</Link>
   ) : (
-    <button type="button" onClick={onClick} className={cls}>{body}</button>
+    <button type="button" aria-pressed={selected} onClick={onClick} className={cls}>{body}</button>
   );
 };

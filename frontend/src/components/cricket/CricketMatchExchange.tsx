@@ -231,17 +231,19 @@ const PriceCell: React.FC<{
   side: Side;
   level: PriceLevel;
   disabled: boolean;
+  selected?: boolean;
   onClick: () => void;
-}> = ({ side, level, disabled, onClick }) => {
+}> = ({ side, level, disabled, selected = false, onClick }) => {
   const flash = useFlash(`${level.price}|${level.size}`);
   const tone = side === 'BACK' ? 'bg-[#3b321e]' : 'bg-[#29251c]';
   return (
     <button
       type="button"
       disabled={disabled}
+      aria-pressed={selected}
       onClick={onClick}
       aria-label={`${side} ${priceText(level.price)}`}
-      className={`${tone} ${flash ? 'ring-2 ring-inset ring-amber-300' : ''} text-amber-100 flex flex-col items-center justify-center py-1.5 min-h-[56px] border-l border-[var(--casino-border)]/30 transition-shadow disabled:cursor-not-allowed`}
+      className={`${tone} ${selected ? 'ring-2 ring-inset ring-[#D9AC52]' : ''} ${flash ? 'ring-2 ring-inset ring-amber-300' : ''} text-amber-100 flex flex-col items-center justify-center py-1.5 min-h-[56px] border-l border-[var(--casino-border)]/30 transition-shadow disabled:cursor-not-allowed`}
     >
       <span className="text-base sm:text-lg font-extrabold leading-tight">{priceText(level.price)}</span>
       <span className="text-[11px] sm:text-xs font-medium leading-tight">{compact(level.size)}</span>
@@ -272,7 +274,7 @@ const SectionBar: React.FC<{
         <button
           type="button"
           onClick={onCashout}
-          className="bg-[#e9b949] hover:bg-[#f5d477] text-[#18130a] text-xs sm:text-sm font-extrabold px-2.5 py-1 rounded-sm shrink-0"
+          className="bg-[#bf913a] hover:bg-[#E7C477] text-[#18130a] text-xs sm:text-sm font-extrabold px-2.5 py-1 rounded-sm shrink-0"
         >
           CASHOUT
         </button>
@@ -298,9 +300,11 @@ const BackLayMarket: React.FC<{
   onSelect?: (s: BetSelection) => void;
   onCashout?: (m: Market) => void;
 }> = ({ market, matchId, onSelect, onCashout }) => {
+  const [selectedCell, setSelectedCell] = useState<string | null>(null);
   const pick = (r: Runner, side: Side) => {
     const level = side === 'BACK' ? r.back : r.lay;
     if (!onSelect || !level.price) return;
+    setSelectedCell(`${r.id}:${side}`);
     onSelect({
       matchId,
       marketId: market.id,
@@ -333,8 +337,8 @@ const BackLayMarket: React.FC<{
           <div key={r.id} className={`${GRID} bg-[var(--casino-surface)] border-b border-[var(--casino-border)] text-gray-100`}>
             <div className="px-2 py-2 text-sm sm:text-base font-semibold self-start break-words">{r.name}</div>
             <div className="relative col-span-2 grid grid-cols-2">
-              <PriceCell side="BACK" level={r.back} disabled={blocked || !r.back.price} onClick={() => pick(r, 'BACK')} />
-              <PriceCell side="LAY" level={r.lay} disabled={blocked || !r.lay.price} onClick={() => pick(r, 'LAY')} />
+              <PriceCell side="BACK" level={r.back} disabled={blocked || !r.back.price} selected={selectedCell === `${r.id}:BACK`} onClick={() => pick(r, 'BACK')} />
+              <PriceCell side="LAY" level={r.lay} disabled={blocked || !r.lay.price} selected={selectedCell === `${r.id}:LAY`} onClick={() => pick(r, 'LAY')} />
               <StatusOverlay status={status} />
             </div>
           </div>
@@ -350,6 +354,7 @@ const SessionMarket: React.FC<{
   matchId: string;
   onSelect?: (s: BetSelection) => void;
 }> = ({ markets, matchId, onSelect }) => {
+  const [selectedCell, setSelectedCell] = useState<string | null>(null);
   const rows = markets.flatMap((m) => m.runners.map((r) => ({ m, r })));
   if (rows.length === 0) return null;
 
@@ -357,6 +362,7 @@ const SessionMarket: React.FC<{
     // Session: NO is the LAY side, YES is the BACK side.
     const level = side === 'BACK' ? r.back : r.lay;
     if (!onSelect || !level.price) return;
+    setSelectedCell(`${m.id}:${r.id}:${side}`);
     onSelect({
       matchId,
       marketId: m.id,
@@ -390,8 +396,8 @@ const SessionMarket: React.FC<{
               <Info className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
             </div>
             <div className="relative col-span-2 grid grid-cols-2">
-              <PriceCell side="LAY" level={r.lay} disabled={blocked || !r.lay.price} onClick={() => pick(m, r, 'LAY')} />
-              <PriceCell side="BACK" level={r.back} disabled={blocked || !r.back.price} onClick={() => pick(m, r, 'BACK')} />
+              <PriceCell side="LAY" level={r.lay} disabled={blocked || !r.lay.price} selected={selectedCell === `${m.id}:${r.id}:LAY`} onClick={() => pick(m, r, 'LAY')} />
+              <PriceCell side="BACK" level={r.back} disabled={blocked || !r.back.price} selected={selectedCell === `${m.id}:${r.id}:BACK`} onClick={() => pick(m, r, 'BACK')} />
               <StatusOverlay status={status} />
             </div>
           </div>

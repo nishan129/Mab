@@ -16,14 +16,14 @@ export const BottomNav: React.FC = () => {
           end
           className={({ isActive }) =>
             `flex flex-col items-center justify-center py-1 px-2.5 rounded-xl transition-all ${
-              isActive ? 'text-[#f5c451]' : 'text-gray-400 hover:text-gray-200'
+              isActive ? 'text-[#D9AC52]' : 'text-gray-400 hover:text-gray-200'
             }`
           }
         >
           {({ isActive }) => (
             <>
               <Home className={`w-5 h-5 ${isActive ? 'stroke-[2.5] filter drop-shadow-[0_0_6px_rgba(233,185,73,0.6)]' : ''}`} />
-              <span className={`text-[10px] mt-0.5 ${isActive ? 'font-black text-[#f5c451]' : 'font-semibold'}`}>
+              <span className={`text-[10px] mt-0.5 ${isActive ? 'font-black text-[#D9AC52]' : 'font-semibold'}`}>
                 Home
               </span>
             </>
@@ -35,7 +35,7 @@ export const BottomNav: React.FC = () => {
           to="/cricket"
           className={({ isActive }) =>
             `flex flex-col items-center justify-center py-1 px-2.5 rounded-xl transition-all ${
-              isActive ? 'text-[#e9b949]' : 'text-gray-400 hover:text-gray-200'
+              isActive ? 'text-[#bf913a]' : 'text-gray-400 hover:text-gray-200'
             }`
           }
         >
@@ -45,7 +45,7 @@ export const BottomNav: React.FC = () => {
                 <Trophy className={`w-5 h-5 ${isActive ? 'stroke-[2.5] filter drop-shadow-[0_0_6px_rgba(233,185,73,0.6)]' : ''}`} />
                 <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
               </div>
-              <span className={`text-[10px] mt-0.5 ${isActive ? 'font-black text-[#e9b949]' : 'font-semibold'}`}>
+              <span className={`text-[10px] mt-0.5 ${isActive ? 'font-black text-[#bf913a]' : 'font-semibold'}`}>
                 Cricket
               </span>
             </>
@@ -57,10 +57,10 @@ export const BottomNav: React.FC = () => {
           to={isAuthenticated ? '/deposit' : '/login'}
           className="flex flex-col items-center justify-center -mt-5 group"
         >
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-[#f5c451] via-[#f5c451] to-[#e9b949] text-black flex items-center justify-center shadow-lg shadow-[#f5c451]/30 transform active:scale-95 group-hover:scale-105 transition-all border-[3px] border-[var(--casino-border)]">
+          <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-[#D9AC52] via-[#D9AC52] to-[#bf913a] text-black flex items-center justify-center shadow-lg shadow-[#D9AC52]/30 transform active:scale-95 group-hover:scale-105 transition-all border-[3px] border-[var(--casino-border)]">
             <Plus className="w-6 h-6 stroke-[3]" />
           </div>
-          <span className="text-[10px] font-black text-[#e9b949] mt-0.5 tracking-wider">
+          <span className="text-[10px] font-black text-[#bf913a] mt-0.5 tracking-wider">
             Deposit
           </span>
         </NavLink>
@@ -70,14 +70,14 @@ export const BottomNav: React.FC = () => {
           to="/games"
           className={({ isActive }) =>
             `flex flex-col items-center justify-center py-1 px-2.5 rounded-xl transition-all ${
-              isActive ? 'text-[#f5c451]' : 'text-gray-400 hover:text-gray-200'
+              isActive ? 'text-[#D9AC52]' : 'text-gray-400 hover:text-gray-200'
             }`
           }
         >
           {({ isActive }) => (
             <>
               <Gamepad2 className={`w-5 h-5 ${isActive ? 'stroke-[2.5] filter drop-shadow-[0_0_6px_rgba(233,185,73,0.6)]' : ''}`} />
-              <span className={`text-[10px] mt-0.5 ${isActive ? 'font-black text-[#f5c451]' : 'font-semibold'}`}>
+              <span className={`text-[10px] mt-0.5 ${isActive ? 'font-black text-[#D9AC52]' : 'font-semibold'}`}>
                 Casino
               </span>
             </>
@@ -89,14 +89,14 @@ export const BottomNav: React.FC = () => {
           to={isAuthenticated ? '/dashboard' : '/login'}
           className={({ isActive }) =>
             `flex flex-col items-center justify-center py-1 px-2.5 rounded-xl transition-all ${
-              isActive ? 'text-[#f5c451]' : 'text-gray-400 hover:text-gray-200'
+              isActive ? 'text-[#D9AC52]' : 'text-gray-400 hover:text-gray-200'
             }`
           }
         >
           {({ isActive }) => (
             <>
               <User className={`w-5 h-5 ${isActive ? 'stroke-[2.5] filter drop-shadow-[0_0_6px_rgba(233,185,73,0.6)]' : ''}`} />
-              <span className={`text-[10px] mt-0.5 ${isActive ? 'font-black text-[#f5c451]' : 'font-semibold'}`}>
+              <span className={`text-[10px] mt-0.5 ${isActive ? 'font-black text-[#D9AC52]' : 'font-semibold'}`}>
                 Account
               </span>
             </>

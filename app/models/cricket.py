@@ -80,6 +80,15 @@ class CricketProviderSyncState(Base):
     last_sync_at = Column(DateTime, nullable=True)
 
 
+class CricketDemoMatchState(Base):
+    """Persistent, fake-only state for the isolated CSK vs MI demo simulation."""
+    __tablename__ = "cricket_demo_match_state"
+
+    id = Column(String(64), primary_key=True)
+    payload = Column(Text, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
 class CricketBet(Base):
     __tablename__ = "cricket_bets"
 

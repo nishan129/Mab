@@ -3,7 +3,7 @@
     { "path": "/api/v1/lottery/cron/tick", "schedule": "0 0 * * *" }
   ],
   "rewrites": [
-    { "source": "/api/:path*", "destination": "https://mab-7lc3.onrender.com/api/:path*" },
+    { "source": "/api/:path*", "destination": "https://0.0.0.0:8000/api/:path*" },
     { "source": "/(.*)", "destination": "/index.html" }
   ]
 }

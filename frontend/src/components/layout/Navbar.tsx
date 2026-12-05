@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, NavLink, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { 
   Wallet as WalletIcon, 
@@ -38,15 +38,15 @@ export const Navbar: React.FC = () => {
           {/* Logo & Brand */}
           <div className="flex items-center gap-3 sm:gap-6 min-w-0 flex-1">
             <Link to="/" className="flex items-center gap-2 group shrink-0 min-w-0">
-              <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-tr from-[#f5c451] via-[#f5c451] to-[#e9b949] flex items-center justify-center font-black text-sm text-black shadow-lg shadow-[#f5c451]/25 group-hover:scale-105 transition-transform">
+              <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-tr from-[#D9AC52] via-[#D9AC52] to-[#bf913a] flex items-center justify-center font-black text-sm text-black shadow-lg shadow-[#D9AC52]/25 group-hover:scale-105 transition-transform">
                 CX
               </div>
               <div className="flex flex-col min-w-0">
                 <div className="flex items-center gap-1.5">
                   <span className="font-black text-base sm:text-lg text-white tracking-wider flex items-center">
-                    CRIC<span className="text-[#f5c451]">X</span>
+                    CRIC<span className="text-[#D9AC52]">X</span>
                   </span>
-                  <span className="text-[8px] sm:text-[9px] bg-[#e9b949]/15 text-[#e9b949] font-black px-1.5 py-0.2 rounded border border-[#e9b949]/30 uppercase tracking-wider">
+                  <span className="text-[8px] sm:text-[9px] bg-[#bf913a]/15 text-[#bf913a] font-black px-1.5 py-0.2 rounded border border-[#bf913a]/30 uppercase tracking-wider">
                     ARENA
                   </span>
                 </div>
@@ -58,21 +58,21 @@ export const Navbar: React.FC = () => {
 
             {/* Desktop Navigation */}
             <nav className="hidden md:flex items-center gap-1 text-xs font-black">
-              <Link to="/cricket" className="px-3 py-1.5 rounded-xl text-[#f5c451] hover:bg-[#f5c451]/10 transition-colors flex items-center gap-1.5">
+              <NavLink to="/cricket" className="px-3 py-1.5 rounded-xl text-[#D9AC52] hover:bg-[#D9AC52]/10 transition-colors flex items-center gap-1.5">
                 <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
                 <span>Cricket Arena</span>
-              </Link>
-              <Link to="/games" className="px-3 py-1.5 rounded-xl text-gray-300 hover:text-white hover:bg-[var(--casino-raised)] transition-colors">
+              </NavLink>
+              <NavLink to="/games" className="px-3 py-1.5 rounded-xl text-gray-300 hover:text-white hover:bg-[var(--casino-raised)] transition-colors">
                 Casino & Slots
-              </Link>
-              <Link to="/vip" className="px-3 py-1.5 rounded-xl text-amber-400 hover:text-amber-300 hover:bg-amber-500/10 transition-colors flex items-center gap-1">
+              </NavLink>
+              <NavLink to="/vip" className="px-3 py-1.5 rounded-xl text-amber-400 hover:text-amber-300 hover:bg-amber-500/10 transition-colors flex items-center gap-1">
                 <Crown className="w-3.5 h-3.5 text-amber-400" />
                 <span>VIP Club</span>
-              </Link>
-              <Link to="/responsible-gambling" className="px-3 py-1.5 rounded-xl text-gray-300 hover:text-white hover:bg-[var(--casino-raised)] transition-colors flex items-center gap-1">
+              </NavLink>
+              <NavLink to="/responsible-gambling" className="px-3 py-1.5 rounded-xl text-gray-300 hover:text-white hover:bg-[var(--casino-raised)] transition-colors flex items-center gap-1">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
                 <span>Play Safe (18+)</span>
-              </Link>
+              </NavLink>
             </nav>
           </div>
 
@@ -94,7 +94,7 @@ export const Navbar: React.FC = () => {
 
                   <Link
                     to="/deposit"
-                    className="flex items-center gap-1 bg-gradient-to-r from-[#f5c451] to-[#e9b949] hover:opacity-90 text-black font-black text-[11px] sm:text-xs px-2.5 sm:px-3 py-1 rounded-full shadow-md shadow-[#f5c451]/25 transition-all transform active:scale-95"
+                    className="flex items-center gap-1 bg-gradient-to-r from-[#D9AC52] to-[#bf913a] hover:opacity-90 text-black font-black text-[11px] sm:text-xs px-2.5 sm:px-3 py-1 rounded-full shadow-md shadow-[#D9AC52]/25 transition-all transform active:scale-95"
                   >
                     <PlusCircle className="w-3 h-3 stroke-[2.5]" />
                     <span className="hidden min-[380px]:inline">Deposit</span>
@@ -114,7 +114,7 @@ export const Navbar: React.FC = () => {
                 <div className="relative">
                   <button
                     onClick={() => setDropdownOpen(!dropdownOpen)}
-                    className="flex items-center gap-1 p-0.5 rounded-full bg-[var(--casino-raised)] border border-[var(--casino-border)] hover:border-[#f5c451]/40 transition-colors"
+                    className="flex items-center gap-1 p-0.5 rounded-full bg-[var(--casino-raised)] border border-[var(--casino-border)] hover:border-[#D9AC52]/40 transition-colors"
                   >
                     <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-gradient-to-tr from-amber-600 to-amber-600 flex items-center justify-center text-xs font-black text-white overflow-hidden shadow">
                       {user?.nickName ? user.nickName.charAt(0).toUpperCase() : <UserIcon className="w-3.5 h-3.5" />}
@@ -194,7 +194,7 @@ export const Navbar: React.FC = () => {
                 </Link>
                 <Link
                   to="/register"
-                  className="px-2.5 sm:px-4 py-2 rounded-xl text-[11px] sm:text-xs font-black text-black bg-gradient-to-r from-[#f5c451] to-[#e9b949] hover:opacity-95 shadow-md shadow-[#f5c451]/20 active:scale-95 transition-all"
+                  className="px-2.5 sm:px-4 py-2 rounded-xl text-[11px] sm:text-xs font-black text-black bg-gradient-to-r from-[#D9AC52] to-[#bf913a] hover:opacity-95 shadow-md shadow-[#D9AC52]/20 active:scale-95 transition-all"
                 >
                   Register
                 </Link>
@@ -223,7 +223,7 @@ export const Navbar: React.FC = () => {
           <Link
             to="/cricket"
             onClick={() => setMobileMenuOpen(false)}
-            className="flex items-center justify-between p-3 rounded-2xl bg-gradient-to-r from-[#112038] to-[#141b2c] border border-amber-500/40 text-[#f5c451]"
+            className="flex items-center justify-between p-3 rounded-2xl bg-gradient-to-r from-[#112038] to-[#141b2c] border border-amber-500/40 text-[#D9AC52]"
           >
             <div className="flex items-center gap-2.5">
               <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />

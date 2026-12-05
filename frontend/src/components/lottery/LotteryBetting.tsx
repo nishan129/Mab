@@ -6,12 +6,12 @@ import { BET_AMOUNTS, COLORS, DIGITS, FIVED_TABS, haptic, inr, Pick, Selection, 
 
 /* ───────────── bet controls ───────────── */
 
-export const WinGoControls = memo(function WinGoControls({ onPick }: { onPick: Pick }) {
+export const WinGoControls = memo(function WinGoControls({ onPick, selection }: { onPick: Pick; selection: Selection | null }) {
   return (
     <section className="lt-card lt-panel">
       <div className="lt-colors">
         {COLORS.map((c) => (
-          <button key={c} type="button" onClick={() => onPick('color', c)} className={`lt-color ${c} lt-pressable`}>
+          <button key={c} type="button" aria-pressed={selection?.type === 'color' && selection.value === c} onClick={() => onPick('color', c)} className={`lt-color ${c} lt-choice lt-pressable`}>
             {capitalize(c)}
           </button>
         ))}
@@ -22,22 +22,23 @@ export const WinGoControls = memo(function WinGoControls({ onPick }: { onPick: P
             key={n}
             type="button"
             aria-label={`Number ${n}`}
+            aria-pressed={selection?.type === 'number' && selection.value === String(n)}
             onClick={() => onPick('number', String(n))}
-            className={`lt-ball-btn lt-pressable ${n % 2 ? 'green' : 'red'} ${n === 0 || n === 5 ? 'violet-edge' : ''}`}
+            className={`lt-ball-btn lt-choice lt-pressable ${n % 2 ? 'green' : 'red'} ${n === 0 || n === 5 ? 'violet-edge' : ''}`}
           >
             <span>{n}</span>
           </button>
         ))}
       </div>
       <div className="lt-pair">
-        <button type="button" onClick={() => onPick('size', 'big')} className="lt-market orange lt-pressable"><span>Big</span></button>
-        <button type="button" onClick={() => onPick('size', 'small')} className="lt-market blue lt-pressable"><span>Small</span></button>
+        <button type="button" aria-pressed={selection?.type === 'size' && selection.value === 'big'} onClick={() => onPick('size', 'big')} className="lt-market orange lt-choice lt-pressable"><span>Big</span></button>
+        <button type="button" aria-pressed={selection?.type === 'size' && selection.value === 'small'} onClick={() => onPick('size', 'small')} className="lt-market blue lt-choice lt-pressable"><span>Small</span></button>
       </div>
     </section>
   );
 });
 
-export const K3Controls = memo(function K3Controls({ onPick, markets }: { onPick: Pick; markets: LotteryMarket[] }) {
+export const K3Controls = memo(function K3Controls({ onPick, markets, selection }: { onPick: Pick; markets: LotteryMarket[]; selection: Selection | null }) {
   const [market, setMarket] = useState('TOTAL');
   const activeMarket = markets.find((item) => item.betType === market) ?? markets[0];
   const marketTabs = markets.map(({ betType, label }) => [betType, label] as const);
@@ -50,7 +51,7 @@ export const K3Controls = memo(function K3Controls({ onPick, markets }: { onPick
       {activeMarket.betType === 'TOTAL' ? (
         <div className="lt-ball-grid cols-4">
           {activeMarket.choices.map(({ value, label, multiplier }) => (
-            <button key={value} type="button" onClick={() => onPick(activeMarket.betType, value)} className={`lt-ball-btn lt-pressable ${Number(value) % 2 ? 'red' : 'green'}`}>
+            <button key={value} type="button" aria-pressed={selection?.type === activeMarket.betType && selection.value === value} onClick={() => onPick(activeMarket.betType, value)} className={`lt-ball-btn lt-choice lt-pressable ${Number(value) % 2 ? 'red' : 'green'}`}>
               <span>{label}</span><small>{multiplier}X</small>
             </button>
           ))}
@@ -58,13 +59,13 @@ export const K3Controls = memo(function K3Controls({ onPick, markets }: { onPick
       ) : activeMarket.choices.length > 1 ? (
         <div className="lt-pair">
           {activeMarket.choices.map(({ value, label, multiplier }, index) => (
-            <button key={value} type="button" onClick={() => onPick(activeMarket.betType, value)} className={`lt-market ${index ? 'orange' : 'blue'} lt-pressable`}>
+            <button key={value} type="button" aria-pressed={selection?.type === activeMarket.betType && selection.value === value} onClick={() => onPick(activeMarket.betType, value)} className={`lt-market lt-choice ${index ? 'orange' : 'blue'} lt-pressable`}>
               <span>{label}</span><small>{multiplier}X</small>
             </button>
           ))}
         </div>
       ) : (
-        <button type="button" onClick={() => onPick(activeMarket.betType, activeMarket.choices[0].value)} className="lt-market blue lt-pressable w-full">
+        <button type="button" aria-pressed={selection?.type === activeMarket.betType && selection.value === activeMarket.choices[0].value} onClick={() => onPick(activeMarket.betType, activeMarket.choices[0].value)} className="lt-market blue lt-choice lt-pressable w-full">
           <span>{activeMarket.choices[0].label}</span><small>{activeMarket.choices[0].multiplier}X</small>
         </button>
       )}
@@ -74,7 +75,7 @@ export const K3Controls = memo(function K3Controls({ onPick, markets }: { onPick
   );
 });
 
-export const FiveDControls = memo(function FiveDControls({ onPick }: { onPick: Pick }) {
+export const FiveDControls = memo(function FiveDControls({ onPick, selection }: { onPick: Pick; selection: Selection | null }) {
   const [position, setPosition] = useState('A');
   const isSum = position === 'SUM';
   const markets = useMemo(
@@ -91,7 +92,7 @@ export const FiveDControls = memo(function FiveDControls({ onPick }: { onPick: P
       <Segmented items={FIVED_TABS} value={position} onChange={setPosition} label="5D position" />
       <div className="lt-quad">
         {markets.map(([label, type, value, tone]) => (
-          <button key={label} type="button" onClick={() => onPick(type, value)} className={`lt-market ${tone} lt-pressable`}>
+          <button key={label} type="button" aria-pressed={selection?.type === type && selection.value === value} onClick={() => onPick(type, value)} className={`lt-market lt-choice ${tone} lt-pressable`}>
             <span>{label}</span><small>2X</small>
           </button>
         ))}
@@ -102,8 +103,9 @@ export const FiveDControls = memo(function FiveDControls({ onPick }: { onPick: P
             key={digit}
             type="button"
             disabled={isSum}
+            aria-pressed={selection?.type === 'POSITION_NUMBER' && selection.value === `${position}:${digit}`}
             onClick={() => onPick('POSITION_NUMBER', `${position}:${digit}`)}
-            className="lt-ball-btn neutral lt-pressable"
+            className="lt-ball-btn neutral lt-choice lt-pressable"
           >
             <span>{digit}</span><small>9X</small>
           </button>
@@ -170,6 +172,7 @@ export const BetSheet: React.FC<BetSheetProps> = ({ selection, balance, canSubmi
             <button
               type="button"
               key={v}
+              aria-pressed={unit === v}
               onClick={() => setAmount(String(v))}
               className={`lt-chip lt-pressable ${unit === v ? 'selected' : ''}`}
             >

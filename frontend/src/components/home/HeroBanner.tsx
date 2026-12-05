@@ -24,7 +24,7 @@ const SLIDES: Slide[] = [
     ctaText: 'Enter Cricket Arena',
     ctaLink: '/cricket',
     bgGradient: 'from-[#0b1b36] via-[#0e1628] to-[#070b14]',
-    glowColor: '#f5c451',
+    glowColor: '#D9AC52',
     icon: Trophy,
   },
   {
@@ -35,7 +35,7 @@ const SLIDES: Slide[] = [
     ctaText: 'Claim Welcome Bonus',
     ctaLink: '/deposit',
     bgGradient: 'from-[#0a2624] via-[#0c1a24] to-[#070b14]',
-    glowColor: '#e9b949',
+    glowColor: '#bf913a',
     icon: Gift,
   },
   {
@@ -46,7 +46,7 @@ const SLIDES: Slide[] = [
     ctaText: 'Launch Game',
     ctaLink: '/games',
     bgGradient: 'from-[#1c1236] via-[#121629] to-[#070b14]',
-    glowColor: '#f5c451',
+    glowColor: '#D9AC52',
     icon: Zap,
   },
 ];
@@ -84,7 +84,7 @@ export const HeroBanner: React.FC = () => {
           
           {/* Badge */}
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--casino-surface)]/80 border border-[var(--casino-border)] text-xs font-black tracking-wider uppercase backdrop-blur-md">
-            <IconComponent className="w-3.5 h-3.5 text-[#f5c451]" />
+            <IconComponent className="w-3.5 h-3.5 text-[#D9AC52]" />
             <span className="text-gray-200">{slide.badge}</span>
           </div>
 
@@ -102,7 +102,7 @@ export const HeroBanner: React.FC = () => {
           <div className="pt-2">
             <Link
               to={slide.ctaLink}
-              className="inline-flex items-center gap-2 px-5 sm:px-6 py-2.5 rounded-2xl bg-gradient-to-r from-[#f5c451] via-[#f5c451] to-[#e9b949] hover:opacity-95 text-black font-black text-xs sm:text-sm shadow-xl shadow-[#f5c451]/20 transform active:scale-95 transition-all"
+              className="inline-flex items-center gap-2 px-5 sm:px-6 py-2.5 rounded-2xl bg-gradient-to-r from-[#D9AC52] via-[#D9AC52] to-[#bf913a] hover:opacity-95 text-black font-black text-xs sm:text-sm shadow-xl shadow-[#D9AC52]/20 transform active:scale-95 transition-all"
             >
               <span>{slide.ctaText}</span>
               <ChevronRight className="w-4 h-4 stroke-[3]" />
@@ -118,7 +118,7 @@ export const HeroBanner: React.FC = () => {
               onClick={() => setCurrentSlide(idx)}
               className={`h-1.5 rounded-full transition-all ${
                 currentSlide === idx
-                  ? 'w-6 bg-[#f5c451]'
+                  ? 'w-6 bg-[#D9AC52]'
                   : 'w-2 bg-gray-600 hover:bg-gray-400'
               }`}
               aria-label={`Go to slide ${idx + 1}`}

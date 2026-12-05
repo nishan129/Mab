@@ -64,18 +64,18 @@ export const GamesPage: React.FC = () => {
         <header className="flex items-end justify-between gap-4">
           <div className="min-w-0">
             <h1 className="text-3xl font-black leading-none tracking-tight sm:text-5xl">
-              Play <span className="bg-gradient-to-r from-[#ffe9a8] via-[#f5c451] to-[#ff8a3d] bg-clip-text text-transparent">now</span>
+              Play <span className="bg-gradient-to-r from-[#ffe9a8] via-[#D9AC52] to-[#ff8a3d] bg-clip-text text-transparent">now</span>
             </h1>
             <p className="mt-2 max-w-md text-sm text-stone-400">Fast rounds, crash, slots and live tables. Pick a game and place your bet.</p>
           </div>
           {!isLoading && !loadError && (
             <div className="flex shrink-0 gap-2">
               <div className="rounded-2xl border border-[var(--casino-border)] bg-white/[.04] px-3 py-2 text-center backdrop-blur">
-                <p className="text-lg font-black leading-none text-[#f5c451] sm:text-2xl">{games.length}</p>
+                <p className="text-lg font-black leading-none text-[#D9AC52] sm:text-2xl">{games.length}</p>
                 <p className="mt-1 text-[10px] font-semibold text-stone-400">Games</p>
               </div>
               <div className="rounded-2xl border border-[var(--casino-border)] bg-white/[.04] px-3 py-2 text-center backdrop-blur">
-                <p className="text-lg font-black leading-none text-[#2ee6a6] sm:text-2xl">{providerCount}</p>
+                <p className="text-lg font-black leading-none text-[#00B86B] sm:text-2xl">{providerCount}</p>
                 <p className="mt-1 text-[10px] font-semibold text-stone-400">Providers</p>
               </div>
             </div>
@@ -103,7 +103,7 @@ export const GamesPage: React.FC = () => {
                     Fast rounds
                     <span className="flex items-center gap-1 rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-black text-rose-300"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-rose-400" />LIVE</span>
                   </h2>
-                  <Link to="/lottery" className="flex items-center gap-0.5 text-xs font-bold text-[#f5c451] hover:text-white">See all <ChevronRight size={14} /></Link>
+                  <Link to="/lottery" className="flex items-center gap-0.5 text-xs font-bold text-[#D9AC52] hover:text-white">See all <ChevronRight size={14} /></Link>
                 </div>
                 <div className="-mx-3 flex snap-x snap-mandatory gap-3 overflow-x-auto px-3 pb-2 sm:mx-0 sm:px-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                   {fastRounds.map((g) => (

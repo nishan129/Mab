@@ -11,7 +11,7 @@ from app.models.fantasy import FantasyMatch, FantasyContest, FantasyEntry
 from app.models.vip import VipLevel, UserVipProgress
 from app.models.inventory import UserBagItem, MailMessage, UserFavorite
 from app.models.compliance import ResponsibleGamblingLimit, SelfExclusion, AuditLog, IdempotencyRecord
-from app.models.cricket import CricketMatch, CricketBet, CricketFantasySnapshot, CricketProviderSyncState
+from app.models.cricket import CricketMatch, CricketBet, CricketFantasySnapshot, CricketProviderSyncState, CricketDemoMatchState
 from app.models.lottery import LotteryPeriod, LotteryBet
 from app.models.activity import DailyAttendance, GiftCode, UserGiftRedemption
 from app.models.promotion import AffiliateCommission
@@ -51,6 +51,7 @@ __all__ = [
     "CricketBet",
     "CricketFantasySnapshot",
     "CricketProviderSyncState",
+    "CricketDemoMatchState",
     "LotteryPeriod",
     "LotteryBet",
     "DailyAttendance",

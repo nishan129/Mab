@@ -54,11 +54,11 @@ export const CricketBetHistoryModal: React.FC<CricketBetHistoryModalProps> = ({ 
         {/* Header */}
         <div className="p-5 sm:p-6 bg-[var(--casino-raised)] border-b border-[var(--casino-border)] flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-[#f5c451] to-[#e9b949] text-black font-black flex items-center justify-center text-sm shadow-lg shadow-[#f5c451]/20">
+            <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-[#D9AC52] to-[#bf913a] text-black font-black flex items-center justify-center text-sm shadow-lg shadow-[#D9AC52]/20">
               <History className="w-5 h-5 stroke-[2.5]" />
             </div>
             <div>
-              <span className="text-[10px] font-black tracking-widest text-[#e9b949] uppercase">
+              <span className="text-[10px] font-black tracking-widest text-[#bf913a] uppercase">
                 CRICX VERIFIED LEDGER
               </span>
               <h3 className="text-lg font-black text-white">
@@ -85,7 +85,7 @@ export const CricketBetHistoryModal: React.FC<CricketBetHistoryModalProps> = ({ 
                 onClick={() => setMarketFilter(m)}
                 className={`px-3 py-1 rounded-xl text-[11px] font-bold transition-all whitespace-nowrap ${
                   marketFilter === m
-                    ? 'bg-[#f5c451] text-black shadow-md'
+                    ? 'bg-[#D9AC52] text-black shadow-md'
                     : 'bg-[var(--casino-raised)] text-gray-400 hover:text-white border border-[var(--casino-border)]'
                 }`}
               >
@@ -102,7 +102,7 @@ export const CricketBetHistoryModal: React.FC<CricketBetHistoryModalProps> = ({ 
                 onClick={() => setStatusFilter(s)}
                 className={`px-3 py-1 rounded-xl text-[11px] font-bold transition-all ${
                   statusFilter === s
-                    ? 'bg-[#e9b949] text-black shadow-md'
+                    ? 'bg-[#bf913a] text-black shadow-md'
                     : 'bg-[var(--casino-raised)] text-gray-400 hover:text-white border border-[var(--casino-border)]'
                 }`}
               >
@@ -116,7 +116,7 @@ export const CricketBetHistoryModal: React.FC<CricketBetHistoryModalProps> = ({ 
         <div className="p-5 space-y-3 overflow-y-auto flex-1">
           {isLoading ? (
             <div className="py-16 flex flex-col items-center justify-center gap-2">
-              <div className="w-8 h-8 border-3 border-[#f5c451] border-t-transparent rounded-full animate-spin" />
+              <div className="w-8 h-8 border-3 border-[#D9AC52] border-t-transparent rounded-full animate-spin" />
               <p className="text-xs text-gray-400">Loading bet history...</p>
             </div>
           ) : bets.length > 0 ? (
@@ -151,7 +151,7 @@ export const CricketBetHistoryModal: React.FC<CricketBetHistoryModalProps> = ({ 
 
                       <h4 className="font-extrabold text-sm text-white flex items-center gap-1.5">
                         <span>Selected:</span>
-                        <strong className="text-[#f5c451]">{b.selectedTeam}</strong>
+                        <strong className="text-[#D9AC52]">{b.selectedTeam}</strong>
                         <span className="text-gray-400 text-xs font-normal">(@ {b.odds.toFixed(2)}x)</span>
                       </h4>
 
@@ -179,7 +179,7 @@ export const CricketBetHistoryModal: React.FC<CricketBetHistoryModalProps> = ({ 
                       </div>
 
                       {isWon && (
-                        <div className="text-sm font-black text-[#e9b949]">
+                        <div className="text-sm font-black text-[#bf913a]">
                           +₹{b.winAmount.toFixed(2)}
                         </div>
                       )}
@@ -204,7 +204,7 @@ export const CricketBetHistoryModal: React.FC<CricketBetHistoryModalProps> = ({ 
         {/* Footer */}
         <div className="p-4 bg-[var(--casino-surface)] border-t border-[var(--casino-border)] flex items-center justify-between text-[11px] text-gray-400">
           <div className="flex items-center gap-1.5">
-            <ShieldCheck className="w-3.5 h-3.5 text-[#e9b949]" />
+            <ShieldCheck className="w-3.5 h-3.5 text-[#bf913a]" />
             <span>Certified Provably Fair RNG & Sportsbook Ledger</span>
           </div>
 

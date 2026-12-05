@@ -35,7 +35,7 @@ const SectionHeader: React.FC<{
       {subtitle && <p className="mt-1 truncate text-[11px] text-stone-400 sm:text-xs">{subtitle}</p>}
     </div>
     {to && (
-      <Link to={to} className="flex shrink-0 items-center gap-0.5 rounded-xl border border-[var(--casino-border)] bg-white/[.05] px-3 py-2 text-xs font-black text-[#f6c25b] transition hover:bg-white/10 active:scale-95">
+      <Link to={to} className="flex shrink-0 items-center gap-0.5 rounded-xl border border-[var(--casino-border)] bg-white/[.05] px-3 py-2 text-xs font-black text-[#D9AC52] transition hover:bg-white/10 active:scale-95">
         {linkLabel} <ChevronRight size={14} />
       </Link>
     )}
@@ -140,7 +140,7 @@ export const HomePage: React.FC = () => {
 
           <Link
             to="/cricket"
-            className="group flex items-center justify-between gap-3 rounded-2xl border border-[var(--casino-border)] bg-gradient-to-r from-[#2a261e] via-[#221f19] to-[#2a261e] p-3.5 transition hover:border-[#f6c25b]/50 sm:p-4"
+            className="group flex items-center justify-between gap-3 rounded-2xl border border-[var(--casino-border)] bg-gradient-to-r from-[#2a261e] via-[#221f19] to-[#2a261e] p-3.5 transition hover:border-[#D9AC52]/50 sm:p-4"
           >
             <div className="flex min-w-0 items-center gap-3">
               <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-black/30 text-xl">🏏</span>
@@ -149,7 +149,7 @@ export const HomePage: React.FC = () => {
                 <p className="truncate text-[11px] text-stone-400">T20, IPL and international fixtures</p>
               </div>
             </div>
-            <span className="flex shrink-0 items-center gap-1 text-xs font-black text-[#f6c25b] transition-transform group-hover:translate-x-1">
+            <span className="flex shrink-0 items-center gap-1 text-xs font-black text-[#D9AC52] transition-transform group-hover:translate-x-1">
               Open <ArrowRight size={14} />
             </span>
           </Link>
@@ -182,7 +182,7 @@ export const HomePage: React.FC = () => {
               icon={<Trophy size={16} />}
               title="Mega Cricket League XI"
               subtitle="Join fantasy contests and win real cash prizes."
-              badge={<span className="hidden shrink-0 rounded-full border border-[#f6c25b]/30 bg-[#f6c25b]/10 px-2.5 py-0.5 text-[10px] font-black text-[#f6c25b] sm:inline">₹2,50,000 pool</span>}
+              badge={<span className="hidden shrink-0 rounded-full border border-[#D9AC52]/30 bg-[#D9AC52]/10 px-2.5 py-0.5 text-[10px] font-black text-[#D9AC52] sm:inline">₹2,50,000 pool</span>}
             />
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2 sm:gap-4">
               {fantasyCards.map((card) => (
@@ -193,11 +193,11 @@ export const HomePage: React.FC = () => {
         )}
 
         {/* VIP */}
-        <section className="relative overflow-hidden rounded-3xl border border-[#f6c25b]/25 bg-gradient-to-br from-[#3a2f17] via-[#241f14] to-[#171613] p-5 shadow-2xl sm:p-8">
-          <div aria-hidden className="pointer-events-none absolute -right-10 -top-10 h-48 w-48 rounded-full bg-[#f6c25b]/20 blur-3xl" />
+        <section className="relative overflow-hidden rounded-3xl border border-[#D9AC52]/25 bg-gradient-to-br from-[#3a2f17] via-[#241f14] to-[#171613] p-5 shadow-2xl sm:p-8">
+          <div aria-hidden className="pointer-events-none absolute -right-10 -top-10 h-48 w-48 rounded-full bg-[#D9AC52]/20 blur-3xl" />
           <div className="relative flex flex-col items-center justify-between gap-5 text-center sm:flex-row sm:text-left">
             <div className="space-y-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#f6c25b]/15 px-3 py-1 text-xs font-black text-[#f6c25b]"><Crown size={13} />CricX VIP</span>
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#D9AC52]/15 px-3 py-1 text-xs font-black text-[#D9AC52]"><Crown size={13} />CricX VIP</span>
               <h3 className="text-xl font-black text-white sm:text-3xl">Daily cashback on every bet</h3>
               <p className="max-w-xl text-xs text-stone-300 sm:text-sm">Climb 10 VIP tiers for zero-fee withdrawals, a weekly cricket salary and a personal account manager.</p>
             </div>

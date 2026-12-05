@@ -105,7 +105,7 @@ function AgeGateBanner() {
   return (
     <div className="fixed bottom-20 md:bottom-5 left-3 right-3 md:left-auto md:right-5 md:max-w-md z-50 bg-[var(--casino-raised)]/98 border border-amber-500/40 rounded-2xl p-4 shadow-2xl backdrop-blur-xl animate-in slide-in-from-bottom-5">
       <div className="flex items-start gap-3">
-        <div className="w-9 h-9 rounded-xl bg-[#f5c451]/15 text-[#f5c451] flex items-center justify-center shrink-0 border border-amber-500/30">
+        <div className="w-9 h-9 rounded-xl bg-[#D9AC52]/15 text-[#D9AC52] flex items-center justify-center shrink-0 border border-amber-500/30">
           <ShieldAlert className="w-5 h-5" />
         </div>
         <div className="space-y-1 text-xs min-w-0">
@@ -118,7 +118,7 @@ function AgeGateBanner() {
           <div className="pt-2 flex items-center gap-2">
             <button
               onClick={handleAgree}
-              className="px-3.5 py-1.5 bg-gradient-to-r from-[#f5c451] to-[#e9b949] text-black font-black rounded-xl hover:opacity-95 transition-all text-xs flex items-center gap-1 shadow-md shadow-[#f5c451]/25 active:scale-95"
+              className="px-3.5 py-1.5 bg-gradient-to-r from-[#D9AC52] to-[#bf913a] text-black font-black rounded-xl hover:opacity-95 transition-all text-xs flex items-center gap-1 shadow-md shadow-[#D9AC52]/25 active:scale-95"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
               <span>I Am 18+ & Agree</span>

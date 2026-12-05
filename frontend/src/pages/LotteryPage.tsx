@@ -145,7 +145,7 @@ export const LotteryPage: React.FC = () => {
         <RoundSection period={period} loading={loading} family={family} payload={latestPayload} onShowRules={openRules} />
 
         <div key={family} className="lt-swap">
-          {isK3 ? <K3Controls onPick={openBet} markets={period?.markets ?? []} /> : isFiveD ? <FiveDControls onPick={openBet} /> : <WinGoControls onPick={openBet} />}
+          {isK3 ? <K3Controls onPick={openBet} markets={period?.markets ?? []} selection={selection} /> : isFiveD ? <FiveDControls onPick={openBet} selection={selection} /> : <WinGoControls onPick={openBet} selection={selection} />}
         </div>
 
         {error && <p role="alert" className="lt-banner error">{error}</p>}

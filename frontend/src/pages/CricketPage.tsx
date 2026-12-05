@@ -11,7 +11,7 @@ import { useAuth } from '../context/AuthContext';
 import { wsService } from '../services/websocketService';
 import { PollingBackoff } from '../services/pollingBackoff';
 
-type TabId = 'ALL' | 'LIVE' | 'TODAY' | 'TOMORROW' | 'COMPLETED' | 'MY_BETS';
+type TabId = 'ALL' | 'LIVE' | 'INPLAY' | 'TODAY' | 'TOMORROW' | 'COMPLETED' | 'MY_BETS';
 type MarketId = 'TOSS_WINNER' | 'MATCH_WINNER';
 
 interface BettingTarget {
@@ -23,7 +23,8 @@ interface BettingTarget {
 
 const TABS: Array<{ id: TabId; label: string; icon?: React.ReactNode }> = [
   { id: 'ALL', label: 'All Matches' },
-  { id: 'LIVE', label: 'Live In-Play' },
+  { id: 'LIVE', label: 'Live' },
+  { id: 'INPLAY', label: 'In-Play', icon: <Zap className="w-3.5 h-3.5" aria-hidden="true" /> },
   { id: 'TODAY', label: "Today's Games" },
   { id: 'TOMORROW', label: 'Tomorrow' },
   { id: 'COMPLETED', label: 'Results' },
@@ -35,7 +36,7 @@ const oddsText = (value?: number | null) => (Number(value) || 0).toFixed(2);
 
 const Spinner: React.FC<{ className?: string }> = ({ className = 'w-10 h-10 border-4' }) => (
   <div
-    className={`${className} border-[#f5c451] border-t-transparent rounded-full animate-spin`}
+    className={`${className} border-[#D9AC52] border-t-transparent rounded-full animate-spin`}
     role="status"
     aria-label="Loading"
   />
@@ -99,10 +100,22 @@ export const CricketPage: React.FC = () => {
         setLoadError(null);
       }
       try {
-        const category = activeTab === 'ALL' || activeTab === 'MY_BETS' ? undefined : activeTab;
-        const res = await cricketService.getMatches(category);
+        const category = activeTab === 'ALL' || activeTab === 'MY_BETS' ? undefined : activeTab === 'INPLAY' ? 'LIVE' : activeTab;
+        const [matchesResult, demoResult] = await Promise.allSettled([
+          cricketService.getMatches(category),
+          activeTab === 'ALL' || activeTab === 'LIVE' || activeTab === 'INPLAY' ? cricketService.getDemoMatch() : Promise.resolve(null),
+        ]);
         if (requestId !== matchesRequestId.current) return; // a newer request superseded this one
-        setMatches(res.matches || []);
+        const demoMatch = demoResult.status === 'fulfilled' ? demoResult.value : null;
+        if (matchesResult.status === 'fulfilled') {
+          const nextMatches = matchesResult.value.matches || [];
+          if (demoMatch && (activeTab === 'ALL' || (activeTab === 'INPLAY' ? demoMatch.category === 'LIVE' : demoMatch.category === activeTab))) nextMatches.unshift(demoMatch);
+          setMatches(nextMatches);
+        } else if (demoMatch && (activeTab === 'ALL' || (activeTab === 'INPLAY' ? demoMatch.category === 'LIVE' : demoMatch.category === activeTab))) {
+          setMatches((current) => [...current.filter((match) => !match.isDemoSimulation), demoMatch]);
+        } else {
+          throw matchesResult.reason;
+        }
         setLoadError(null);
       } catch (e) {
         console.error('Failed to load cricket matches:', e);
@@ -171,7 +184,8 @@ export const CricketPage: React.FC = () => {
 
         setMatches((current) => {
           // Tabs are strict views: a match that no longer belongs is removed immediately.
-          if (tab !== 'ALL' && updated.category !== tab) {
+          const category = tab === 'INPLAY' ? 'LIVE' : tab;
+          if (tab !== 'ALL' && updated.category !== category) {
             return current.filter((m) => m.id !== updated.id);
           }
           const exists = current.some((m) => m.id === updated.id);
@@ -209,6 +223,32 @@ export const CricketPage: React.FC = () => {
       window.removeEventListener('visibilitychange', onVisible);
     };
   }, [activeTab, wsConnected, loadMatches, loadMyBets]);
+
+  useEffect(() => {
+    if (activeTab !== 'ALL' && activeTab !== 'LIVE' && activeTab !== 'INPLAY') return;
+    let active = true;
+    const refreshDemoMatch = async () => {
+      if (document.visibilityState !== 'visible') return;
+      try {
+        const demoMatch = await cricketService.getDemoMatch();
+        if (!active || !demoMatch) return;
+        setMatches((current) => {
+          if (!['ALL', 'LIVE', 'INPLAY'].includes(activeTabRef.current)) return current;
+          const exists = current.some((match) => match.id === demoMatch.id);
+          if (['LIVE', 'INPLAY'].includes(activeTabRef.current) && demoMatch.category !== 'LIVE') {
+            return current.filter((match) => match.id !== demoMatch.id);
+          }
+          return exists
+            ? current.map((match) => match.id === demoMatch.id ? demoMatch : match)
+            : [demoMatch, ...current];
+        });
+      } catch {
+        // Keep the last backend snapshot visible if a poll fails.
+      }
+    };
+    const timer = window.setInterval(() => void refreshDemoMatch(), 3000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [activeTab]);
 
   useEffect(() => {
     const refresh = () => {
@@ -312,7 +352,7 @@ export const CricketPage: React.FC = () => {
           <button
             type="button"
             onClick={() => void loadMatches(true)}
-            className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#f5c451] to-[#e9b949] text-black font-black text-xs"
+            className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#D9AC52] to-[#bf913a] text-black font-black text-xs"
           >
             Try again
           </button>
@@ -387,7 +427,7 @@ export const CricketPage: React.FC = () => {
           <button
             type="button"
             onClick={() => void loadMyBets()}
-            className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#f5c451] to-[#e9b949] text-black font-black text-xs"
+            className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#D9AC52] to-[#bf913a] text-black font-black text-xs"
           >
             Try again
           </button>
@@ -422,7 +462,7 @@ export const CricketPage: React.FC = () => {
 
                   <h4 className="text-base font-black text-white flex flex-wrap items-baseline gap-x-2">
                     <span>Predicted:</span>
-                    <strong className="text-[#f5c451] break-words">{b.selectedTeam}</strong>
+                    <strong className="text-[#D9AC52] break-words">{b.selectedTeam}</strong>
                     <span className="text-gray-400 text-xs font-normal">(@ {oddsText(b.odds)}x)</span>
                   </h4>
 
@@ -448,7 +488,7 @@ export const CricketPage: React.FC = () => {
 
                   <div className="text-right">
                     <span className="text-xs text-gray-400 block">Stake: {money(b.betAmount)}</span>
-                    {won && <span className="text-base font-black text-[#e9b949]">+{money(b.winAmount)}</span>}
+                    {won && <span className="text-base font-black text-[#bf913a]">+{money(b.winAmount)}</span>}
                   </div>
                 </div>
               </li>
@@ -467,7 +507,7 @@ export const CricketPage: React.FC = () => {
           <button
             type="button"
             onClick={() => setActiveTab('ALL')}
-            className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#f5c451] to-[#e9b949] text-black font-black text-xs"
+            className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#D9AC52] to-[#bf913a] text-black font-black text-xs"
           >
             Browse matches
           </button>
@@ -489,12 +529,12 @@ export const CricketPage: React.FC = () => {
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 sm:gap-4">
             <div className="min-w-0">
               <div className="flex items-center gap-2 min-w-0">
-                <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-2xl bg-gradient-to-tr from-[#f5c451] via-[#f5c451] to-[#e9b949] flex items-center justify-center text-black font-black text-xs shadow-md shadow-[#f5c451]/25 shrink-0">
+                <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-2xl bg-gradient-to-tr from-[#D9AC52] via-[#D9AC52] to-[#bf913a] flex items-center justify-center text-black font-black text-xs shadow-md shadow-[#D9AC52]/25 shrink-0">
                   CX
                 </div>
                 <h2 className="text-xl sm:text-3xl font-black text-white tracking-tight flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
                   <span>Cricket Arena</span>
-                  <span className="text-[9px] sm:text-[10px] bg-[#e9b949]/15 text-[#e9b949] font-black px-2 py-0.5 rounded-full border border-[#e9b949]/30 whitespace-nowrap">
+                  <span className="text-[9px] sm:text-[10px] bg-[#bf913a]/15 text-[#bf913a] font-black px-2 py-0.5 rounded-full border border-[#bf913a]/30 whitespace-nowrap">
                     TOSS & MATCH
                   </span>
                 </h2>
@@ -517,7 +557,7 @@ export const CricketPage: React.FC = () => {
                   placeholder="Search team, series or venue"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full bg-[var(--casino-surface)] border border-[var(--casino-border)] focus:border-[#f5c451] rounded-2xl pl-8 pr-8 py-2 text-xs text-white placeholder-gray-500 font-medium focus:outline-none transition-colors"
+                  className="w-full bg-[var(--casino-surface)] border border-[var(--casino-border)] focus:border-[#D9AC52] rounded-2xl pl-8 pr-8 py-2 text-xs text-white placeholder-gray-500 font-medium focus:outline-none transition-colors"
                 />
                 {searchQuery && (
                   <button
@@ -548,9 +588,9 @@ export const CricketPage: React.FC = () => {
                 onClick={() => setHistoryModalOpen(true)}
                 aria-label="View your prediction history"
                 title="View your prediction history"
-                className="px-3 py-2 rounded-2xl bg-gradient-to-r from-[#f5c451]/15 to-[#e9b949]/15 border border-amber-500/30 text-white text-xs font-black flex items-center gap-1.5 transition-colors hover:border-amber-400/60 shrink-0"
+                className="px-3 py-2 rounded-2xl bg-gradient-to-r from-[#D9AC52]/15 to-[#bf913a]/15 border border-amber-500/30 text-white text-xs font-black flex items-center gap-1.5 transition-colors hover:border-amber-400/60 shrink-0"
               >
-                <History className="w-3.5 h-3.5 text-[#e9b949]" aria-hidden="true" />
+                <History className="w-3.5 h-3.5 text-[#bf913a]" aria-hidden="true" />
                 <span className="hidden min-[380px]:inline text-[11px]">My Bets</span>
               </button>
             </div>
@@ -563,7 +603,7 @@ export const CricketPage: React.FC = () => {
               aria-live="polite"
               className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs font-bold flex items-start gap-2"
             >
-              <Zap className="w-3.5 h-3.5 text-[#f5c451] mt-0.5 shrink-0" aria-hidden="true" />
+              <Zap className="w-3.5 h-3.5 text-[#D9AC52] mt-0.5 shrink-0" aria-hidden="true" />
               <span className="break-words min-w-0">{syncFeedback}</span>
             </div>
           )}
@@ -585,8 +625,8 @@ export const CricketPage: React.FC = () => {
                   onClick={() => setActiveTab(tab.id)}
                   className={`px-4 py-2 rounded-xl text-xs font-black transition-colors whitespace-nowrap flex items-center gap-1.5 shrink-0 ${
                     selected
-                      ? 'bg-gradient-to-r from-[#f5c451] to-[#e9b949] text-black shadow-lg shadow-[#f5c451]/20'
-                      : 'bg-[var(--casino-raised)] text-gray-400 hover:text-white hover:bg-[var(--casino-raised)] border border-[var(--casino-border)]'
+                      ? 'bg-gradient-to-r from-[#D9AC52] to-[#b98b3c] text-[#101713] shadow-lg shadow-[#D9AC52]/20 ring-1 ring-[#f2d993]/30'
+                      : 'bg-[var(--casino-raised)] text-[var(--casino-muted)] hover:text-white hover:bg-white/[.06] border border-[var(--casino-border)]'
                   }`}
                 >
                   {tab.icon}
@@ -605,7 +645,7 @@ export const CricketPage: React.FC = () => {
 
         {/* Responsible gaming notice */}
         <div className="p-4 rounded-2xl bg-[var(--casino-surface)] border border-[var(--casino-border)] flex items-start gap-3 text-gray-400">
-          <ShieldCheck className="w-5 h-5 text-[#e9b949] shrink-0 mt-0.5" aria-hidden="true" />
+          <ShieldCheck className="w-5 h-5 text-[#bf913a] shrink-0 mt-0.5" aria-hidden="true" />
           <p className="text-[11px] leading-relaxed">
             CRICX operates certified provably fair RNG toss simulations and real-time sportsbook markets under Indian
             skill gaming regulations. Strictly 18+ only. Participation from restricted territories (Andhra Pradesh,

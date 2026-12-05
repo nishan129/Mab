@@ -8,15 +8,15 @@ export default defineConfig({
     port: 3000,
     proxy: {
       '/api': {
-        target: 'https://mab-7lc3.onrender.com/',
+        target: 'http://0.0.0.0:8000/',
         changeOrigin: true,
       },
       '/bpi': {
-        target: 'https://mab-7lc3.onrender.com/',
+        target: 'http://0.0.0.0:8000/',
         changeOrigin: true,
       },
       '/ws': {
-        target: 'wss://mab-7lc3.onrender.com/',
+        target: 'wss://0.0.0.0:8000/',
         ws: true,
         changeOrigin: true,
       }

@@ -44,15 +44,6 @@ export const Footer: React.FC = () => {
           </div>
         </div>
 
-        {/* Regulatory & Prohibited States Warning */}
-        <div className="my-6 p-4 rounded-xl bg-amber-500/5 border border-amber-500/20 text-[11px] leading-relaxed text-amber-200/80">
-          <p className="font-bold text-amber-300 mb-1 flex items-center gap-1.5">
-            <ShieldAlert className="w-4 h-4 text-amber-400" />
-            Regulatory Disclaimer & State Eligibility Notice
-          </p>
-          Online real-money gaming involves financial risk and may be habit-forming. Please play responsibly within your financial limits. Players must be 18 years of age or older. Participation is strictly prohibited from Indian jurisdictions where real-money skill gaming or wagering is restricted by state laws, including Andhra Pradesh, Telangana, Assam, Nagaland, Sikkim, and Odisha.
-        </div>
-
         {/* Footer Links & Copyright */}
         <div className="flex flex-col sm:flex-row items-center justify-between gap-4 pt-4 text-[12px]">
           <div className="flex flex-wrap items-center justify-center gap-4 text-gray-300">
