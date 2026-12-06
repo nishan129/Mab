@@ -133,7 +133,7 @@ async def get_lottery_history(
         limit: int = Query(20, ge=1, le=100),
         db: Session = Depends(get_db)
     ):
-    await history = LotteryService.get_history(db, game_type, limit=limit)
+    history = await LotteryService.get_history(db, game_type, limit=limit)
     return success_response(data=[h.model_dump() for h in history])
 
 
@@ -143,13 +143,13 @@ async def get_lottery_trend(
     game_type: str = Query("wingo_1min", alias="gameType"),
     db: Session = Depends(get_db)
 ):
-    await trend = LotteryService.get_trend(db, game_type)
+    trend = await LotteryService.get_trend(db, game_type)
     return success_response(data=trend)
 
 
 @router.get("/changlong")
 async def get_changlong_streaks(db: Session = Depends(get_db)):
-    await streaks = LotteryService.get_changlong(db)
+    streaks = await LotteryService.get_changlong(db)
     return success_response(data=[s.model_dump() for s in streaks])
 
 
@@ -160,5 +160,5 @@ async def get_my_lottery_bets(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    await bets = LotteryService.get_my_bets(db, current_user.id, game_type=game_type, limit=limit)
+    bets = await LotteryService.get_my_bets(db, current_user.id, game_type=game_type, limit=limit)
     return success_response(data=[b.model_dump() for b in bets])
