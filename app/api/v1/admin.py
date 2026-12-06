@@ -10,6 +10,8 @@ from app.models.wallet import Wallet
 from app.models.inventory import MailMessage
 from app.schemas.common import success_response
 from app.schemas.admin import (
+    AdminPaymentMethodRequest,
+    AdminPaymentMethodStatusRequest,
     AdminUserUpdate,
     VerifyUtrRequest,
     ReviewWithdrawalRequest,
@@ -40,6 +42,39 @@ def get_market_analysis(
         from fastapi import HTTPException
         raise HTTPException(status_code=422, detail="The start of the report period must be before its end")
     return success_response(data=MarketAnalysisService.get_report(db, start, end))
+
+
+@router.get("/payment-methods")
+def list_payment_methods(current_admin: User = Depends(get_current_admin), db: Session = Depends(get_db)):
+    return success_response(data=AdminService.list_payment_methods(db))
+
+
+@router.post("/payment-methods")
+def create_payment_method(req: AdminPaymentMethodRequest,
+                          current_admin: User = Depends(get_current_admin), db: Session = Depends(get_db)):
+    return success_response(data=AdminService.create_payment_method(db, current_admin.id, req),
+                            message="Payment method created")
+
+
+@router.put("/payment-methods/{method_id}")
+def update_payment_method(method_id: int, req: AdminPaymentMethodRequest,
+                          current_admin: User = Depends(get_current_admin), db: Session = Depends(get_db)):
+    return success_response(data=AdminService.update_payment_method(db, current_admin.id, method_id, req),
+                            message="Payment method updated")
+
+
+@router.patch("/payment-methods/{method_id}/status")
+def set_payment_method_status(method_id: int, req: AdminPaymentMethodStatusRequest,
+                              current_admin: User = Depends(get_current_admin), db: Session = Depends(get_db)):
+    return success_response(data=AdminService.set_payment_method_status(db, current_admin.id, method_id, req.isActive),
+                            message="Payment method status updated")
+
+
+@router.delete("/payment-methods/{method_id}")
+def delete_payment_method(method_id: int,
+                          current_admin: User = Depends(get_current_admin), db: Session = Depends(get_db)):
+    return success_response(data=AdminService.delete_payment_method(db, current_admin.id, method_id),
+                            message="Payment method deleted")
 
 
 @router.get("/users")

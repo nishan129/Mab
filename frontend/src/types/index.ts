@@ -92,6 +92,15 @@ export interface PayChannel {
   min: number;
   max: number;
   bonusPercent: number;
+  type: 'UPI' | 'BANK' | 'GATEWAY';
+  logoUrl?: string | null;
+  qrCodeUrl?: string | null;
+  instructions?: string | null;
+  upiId?: string | null;
+  accountHolder?: string | null;
+  bankName?: string | null;
+  accountNumber?: string | null;
+  ifscCode?: string | null;
 }
 
 export interface PayoutMethod {

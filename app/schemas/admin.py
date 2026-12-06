@@ -1,6 +1,69 @@
-from typing import List, Optional, Dict, Any
-from pydantic import BaseModel, Field, field_validator
+from typing import List, Optional, Dict, Any, Literal
+from pydantic import BaseModel, Field, field_validator, model_validator
 from decimal import Decimal
+import re
+from urllib.parse import urlsplit
+
+
+class AdminPaymentMethodRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=100)
+    type: Literal["UPI", "BANK", "GATEWAY"]
+    logoUrl: Optional[str] = Field(None, max_length=500)
+    qrCodeUrl: Optional[str] = Field(None, max_length=255)
+    instructions: Optional[str] = Field(None, max_length=2000)
+    upiId: Optional[str] = Field(None, max_length=128)
+    accountHolder: Optional[str] = Field(None, max_length=100)
+    bankName: Optional[str] = Field(None, max_length=100)
+    accountNumber: Optional[str] = Field(None, min_length=8, max_length=34)
+    ifscCode: Optional[str] = Field(None, max_length=11)
+    gatewayCode: Optional[Literal["STUB_GATEWAY"]] = None
+    minAmount: Decimal = Field(gt=0, max_digits=15, decimal_places=2)
+    maxAmount: Decimal = Field(gt=0, max_digits=15, decimal_places=2)
+    isActive: bool = True
+
+    @field_validator("name", "accountHolder", "bankName", "upiId", "accountNumber", "ifscCode", mode="before")
+    @classmethod
+    def trim_optional_text(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("instructions")
+    @classmethod
+    def trim_instructions(cls, value: Optional[str]) -> Optional[str]:
+        value = value.strip() if value else value
+        return value or None
+
+    @field_validator("logoUrl", "qrCodeUrl")
+    @classmethod
+    def validate_public_image_url(cls, value: Optional[str]) -> Optional[str]:
+        if value is None or not value.strip():
+            return None
+        value = value.strip()
+        parsed = urlsplit(value)
+        if value.startswith("//") or not (parsed.scheme == "https" and parsed.netloc or value.startswith("/")):
+            raise ValueError("Image URL must be an HTTPS URL or a same-site path")
+        return value
+
+    @model_validator(mode="after")
+    def validate_method_details(self):
+        if self.maxAmount < self.minAmount:
+            raise ValueError("Maximum deposit must be greater than or equal to the minimum")
+        if self.type == "UPI":
+            if not self.upiId or not re.fullmatch(r"[^@\s]{2,100}@[^@\s]{2,30}", self.upiId):
+                raise ValueError("Enter a valid UPI ID")
+        elif self.type == "BANK":
+            if not self.accountHolder or not self.bankName or not self.accountNumber or not self.ifscCode:
+                raise ValueError("Account holder, bank, account number, and IFSC are required")
+            if not re.fullmatch(r"[0-9]{8,34}", self.accountNumber):
+                raise ValueError("Bank account number must contain 8 to 34 digits")
+            if not re.fullmatch(r"[A-Z]{4}0[A-Z0-9]{6}", self.ifscCode.upper()):
+                raise ValueError("Enter a valid IFSC code")
+        elif self.type == "GATEWAY" and not self.gatewayCode:
+            raise ValueError("Select a supported payment gateway")
+        return self
+
+
+class AdminPaymentMethodStatusRequest(BaseModel):
+    isActive: bool
 
 
 class AdminUserUpdate(BaseModel):

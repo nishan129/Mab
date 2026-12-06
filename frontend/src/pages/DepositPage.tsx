@@ -19,7 +19,7 @@ export const DepositPage: React.FC = () => {
   const navigate = useNavigate();
 
   const [depositInfo, setDepositInfo] = useState<DepositInfo | null>(null);
-  const [selectedChannel, setSelectedChannel] = useState<string>('UPI_PAYTM');
+  const [selectedChannel, setSelectedChannel] = useState<string>('');
   const [selectedAmount, setSelectedAmount] = useState<number>(500);
   const [customAmount, setCustomAmount] = useState<string>('');
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -33,11 +33,7 @@ export const DepositPage: React.FC = () => {
   const [utrSuccessMsg, setUtrSuccessMsg] = useState<string | null>(null);
 
   const presetList = depositInfo?.presetAmounts || [100, 300, 500, 1000, 2000, 5000, 10000];
-  const channels: PayChannel[] = depositInfo?.channels || [
-    { id: 'UPI_PAYTM', name: 'Paytm UPI', min: 100, max: 50000, bonusPercent: 0 },
-    { id: 'UPI_PHONEPE', name: 'PhonePe UPI', min: 200, max: 100000, bonusPercent: 0 },
-    { id: 'QR_CODE', name: 'Direct UPI QR', min: 100, max: 20000, bonusPercent: 0 },
-  ];
+  const channels: PayChannel[] = depositInfo?.channels || [];
   const selectedPayChannel = channels.find((channel) => channel.id === selectedChannel);
 
   useEffect(() => {
@@ -47,6 +43,8 @@ export const DepositPage: React.FC = () => {
         setDepositInfo(info);
         if (info.channels?.length > 0) {
           setSelectedChannel(info.channels[0].id);
+        } else {
+          setSelectedChannel('');
         }
       } catch (e: any) {
         setErrorMsg(e.message || 'Failed to load deposit channels');
@@ -149,7 +147,7 @@ export const DepositPage: React.FC = () => {
             {/* Pay Channels */}
             <div className="space-y-2">
               <label className="text-xs font-bold text-gray-300 block">1. Select Payment Channel</label>
-              <div className="grid grid-cols-2 gap-2.5">
+              {channels.length === 0 ? <div className="rounded-2xl border border-[var(--casino-border)] bg-[var(--casino-surface)] p-4 text-xs text-gray-400">No deposit methods are currently available. Please check back later.</div> : <div className="grid grid-cols-2 gap-2.5">
                 {channels.map((ch) => (
                   <button
                     key={ch.id}
@@ -161,14 +159,26 @@ export const DepositPage: React.FC = () => {
                         : 'bg-[var(--casino-surface)] border-[var(--casino-border)] text-gray-300 hover:border-gray-500'
                     }`}
                   >
-                    <div>
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      {ch.logoUrl && <img src={ch.logoUrl} alt="" className="h-8 w-8 shrink-0 rounded-lg object-contain" />}
+                      <div className="min-w-0">
                       <p className="text-xs font-extrabold">{ch.name}</p>
-                      <p className="text-[10px] text-gray-400">Min: ₹{ch.min}</p>
+                      <p className="text-[10px] text-gray-400">₹{ch.min.toLocaleString('en-IN')} – ₹{ch.max.toLocaleString('en-IN')}</p>
+                      </div>
                     </div>
                   </button>
                 ))}
-              </div>
+              </div>}
             </div>
+
+            {selectedPayChannel && <div className="space-y-3 rounded-2xl border border-[var(--casino-border)] bg-[var(--casino-surface)] p-4">
+              <div className="flex items-center gap-2"><CreditCard className="h-4 w-4 text-amber-400" /><h3 className="text-xs font-extrabold text-white">{selectedPayChannel.name} payment details</h3></div>
+              {selectedPayChannel.type === 'UPI' && selectedPayChannel.upiId && <DetailRow label="UPI ID" value={selectedPayChannel.upiId} />}
+              {selectedPayChannel.type === 'BANK' && <div className="space-y-2"><DetailRow label="Account holder" value={selectedPayChannel.accountHolder || '—'} /><DetailRow label="Bank" value={selectedPayChannel.bankName || '—'} /><DetailRow label="Account number" value={selectedPayChannel.accountNumber || '—'} /><DetailRow label="IFSC" value={selectedPayChannel.ifscCode || '—'} /></div>}
+              {selectedPayChannel.instructions && <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-gray-300">{selectedPayChannel.instructions}</p>}
+              {selectedPayChannel.qrCodeUrl && <img src={selectedPayChannel.qrCodeUrl} alt={`${selectedPayChannel.name} payment QR code`} className="mx-auto max-h-56 max-w-full rounded-xl bg-white p-2 object-contain" />}
+              {selectedPayChannel.type === 'GATEWAY' && <p className="text-[11px] text-gray-400">You will be directed to the configured payment provider after creating the order.</p>}
+            </div>}
 
             {/* Quick Amount Selector */}
             <div className="space-y-2">
@@ -233,7 +243,7 @@ export const DepositPage: React.FC = () => {
           <div className="bg-[var(--casino-raised)] border border-[var(--casino-border)] rounded-3xl p-6 shadow-xl space-y-6 animate-in zoom-in-95 duration-200">
             <div className="flex items-center justify-between pb-3 border-b border-[var(--casino-border)]">
               <div>
-                <h3 className="text-base font-black text-white">Complete UPI Payment</h3>
+                <h3 className="text-base font-black text-white">Complete {selectedPayChannel?.name || 'payment'}</h3>
                 <p className="text-xs text-gray-400 font-mono">Order: {activeOrder.orderId}</p>
               </div>
               <div className="flex items-center gap-1.5 text-xs text-amber-400 font-bold bg-amber-500/10 px-2.5 py-1 rounded-full border border-amber-500/20">
@@ -250,63 +260,25 @@ export const DepositPage: React.FC = () => {
               </div>
             )}
 
-            {/* QR Code Presentation Box */}
-            <div className="flex flex-col items-center justify-center p-6 bg-[var(--casino-surface)] rounded-2xl border border-[var(--casino-border)] space-y-3">
-              <div className="w-52 h-52 bg-white p-2 rounded-2xl shadow-xl flex items-center justify-center">
-                <img
-                  src={activeOrder.qrCodeData}
-                  alt="UPI payment QR code"
-                  className="w-full h-full rounded-xl object-contain"
-                />
+            {selectedPayChannel?.type === 'GATEWAY' ? <div className="space-y-3 rounded-2xl border border-[var(--casino-border)] bg-[var(--casino-surface)] p-5 text-center">
+              <Clock className="mx-auto h-8 w-8 text-amber-400" />
+              <p className="text-sm font-bold text-white">Payment status: Pending</p>
+              <p className="text-xs text-gray-400">The configured payment provider will confirm this order. You can track its status in Transaction History.</p>
+              {activeOrder.payUrl.startsWith('https://') && <a href={activeOrder.payUrl} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center justify-center rounded-xl bg-amber-400 px-4 py-2.5 text-xs font-black text-black">Continue to payment provider</a>}
+            </div> : <>
+              <div className="space-y-3 rounded-2xl border border-[var(--casino-border)] bg-[var(--casino-surface)] p-4">
+                {activeOrder.qrCodeData && <div className="mx-auto flex h-52 w-52 items-center justify-center rounded-2xl bg-white p-2 shadow-xl"><img src={activeOrder.qrCodeData} alt={`${selectedPayChannel?.name || 'Payment'} QR code`} className="h-full w-full rounded-xl object-contain" /></div>}
+                <div className="text-center"><p className="text-sm font-black text-white">Amount: INR {selectedAmount.toLocaleString('en-IN')}</p>{activeOrder.qrCodeData && <p className="mt-1 text-xs text-gray-400">Scan the configured QR code</p>}</div>
+                {selectedPayChannel?.type === 'UPI' && selectedPayChannel.upiId && <DetailRow label="UPI ID" value={selectedPayChannel.upiId} />}
+                {selectedPayChannel?.type === 'BANK' && <div className="space-y-2"><DetailRow label="Account holder" value={selectedPayChannel.accountHolder || '—'} /><DetailRow label="Bank" value={selectedPayChannel.bankName || '—'} /><DetailRow label="Account number" value={selectedPayChannel.accountNumber || '—'} /><DetailRow label="IFSC" value={selectedPayChannel.ifscCode || '—'} /></div>}
+                {selectedPayChannel?.instructions && <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-gray-300">{selectedPayChannel.instructions}</p>}
+                <p className="text-center text-[11px] leading-relaxed text-gray-400">Pay the exact amount using the selected method, then submit the transaction reference for verification.</p>
               </div>
-              <div className="text-center space-y-1">
-                <p className="text-sm font-black text-white">Amount: INR {selectedAmount.toLocaleString('en-IN')}</p>
-                <p className="text-xs text-gray-400">Scan with any UPI app</p>
-              </div>
-              <p className="max-w-sm text-center text-[11px] leading-relaxed text-gray-400">
-                Pay exactly INR {selectedAmount.toLocaleString('en-IN')} using your UPI app, then enter the transaction reference below.
-              </p>
-            </div>
-
-            {/* 12-Digit UTR Form */}
-            <form onSubmit={handleSubmitUtr} className="space-y-4">
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-gray-300 flex items-center gap-1.5">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                  <span>Enter UTR / transaction reference after payment</span>
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. 432109876543"
-                  value={utrNumber}
-                  onChange={(e) => setUtrNumber(e.target.value.replace(/[^a-z0-9]/gi, '').slice(0, 30))}
-                  disabled={Boolean(utrSuccessMsg)}
-                  className="w-full bg-[var(--casino-surface)] border border-[var(--casino-border)] rounded-xl px-4 py-3 text-sm font-mono text-white tracking-widest focus:outline-none focus:border-amber-500"
-                  required
-                />
-                <p className="text-[11px] text-gray-400">
-                  Find the UTR or transaction reference in your UPI app's payment details.
-                </p>
-              </div>
-
-              <div className="flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => setActiveOrder(null)}
-                  className="px-4 py-3 rounded-2xl bg-[var(--casino-raised)] hover:bg-[var(--casino-raised)] text-gray-300 text-xs font-bold transition-colors"
-                >
-                  Cancel
-                </button>
-
-                <button
-                  type="submit"
-                  disabled={isSubmittingUtr || !utrNumber || Boolean(utrSuccessMsg)}
-                  className="flex-1 py-3 rounded-2xl bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-400 text-black font-black text-sm shadow-xl shadow-amber-500/20 active:scale-95 transition-all"
-                >
-                  {isSubmittingUtr ? 'Submitting UTR...' : 'Confirm Deposit (Submit UTR)'}
-                </button>
-              </div>
-            </form>
+              <form onSubmit={handleSubmitUtr} className="space-y-4">
+                <div className="space-y-1.5"><label className="flex items-center gap-1.5 text-xs font-bold text-gray-300"><CheckCircle2 className="h-4 w-4 text-emerald-400" /><span>Enter UTR / transaction reference after payment</span></label><input type="text" placeholder="e.g. 432109876543" value={utrNumber} onChange={(e) => setUtrNumber(e.target.value.replace(/[^a-z0-9]/gi, '').slice(0, 30))} disabled={Boolean(utrSuccessMsg)} className="w-full rounded-xl border border-[var(--casino-border)] bg-[var(--casino-surface)] px-4 py-3 text-sm font-mono tracking-widest text-white focus:border-amber-500 focus:outline-none" required /><p className="text-[11px] text-gray-400">Find the reference in your payment app or bank transaction details.</p></div>
+                <div className="flex items-center gap-3"><button type="button" onClick={() => setActiveOrder(null)} className="min-h-11 rounded-2xl bg-[var(--casino-raised)] px-4 py-3 text-xs font-bold text-gray-300 transition-colors hover:bg-[var(--casino-raised)]">Cancel</button><button type="submit" disabled={isSubmittingUtr || !utrNumber || Boolean(utrSuccessMsg)} className="min-h-11 flex-1 rounded-2xl bg-gradient-to-r from-amber-500 to-amber-400 py-3 text-sm font-black text-black shadow-xl shadow-amber-500/20 transition-all hover:from-amber-400 active:scale-95">{isSubmittingUtr ? 'Submitting UTR...' : 'Confirm Deposit (Submit UTR)'}</button></div>
+              </form>
+            </>}
           </div>
         )}
 
@@ -314,3 +286,7 @@ export const DepositPage: React.FC = () => {
     </div>
   );
 };
+
+function DetailRow({ label, value }: { label: string; value: string }) {
+  return <div className="flex flex-wrap items-start justify-between gap-2 rounded-xl border border-[var(--casino-border)] bg-[var(--casino-raised)] px-3 py-2.5 text-xs"><span className="text-gray-400">{label}</span><span className="max-w-full break-all text-right font-bold text-white">{value}</span></div>;
+}

@@ -2,7 +2,6 @@ import time
 import uuid
 import math
 import re
-import secrets
 import hashlib
 import base64
 from cryptography.fernet import Fernet
@@ -16,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.models.user import User
 from app.models.wallet import Wallet, WalletEntryType
-from app.models.payment import PaymentOrder, DepositUtrClaim, PayoutMethod, WithdrawalOrder, WithdrawalLedger
+from app.models.payment import PaymentOrder, PaymentMethod, DepositUtrClaim, PayoutMethod, WithdrawalOrder, WithdrawalLedger
 from app.schemas.wallet import (
     PayChannelInfo,
     DepositInfoResponse,
@@ -32,7 +31,6 @@ from app.core.exceptions import AppException, BadRequestException
 from app.core.websocket_manager import ws_manager
 from app.core.compliance_guard import compliance_guard
 from app.config import settings
-from app.services.payment_providers import provider_for_channel
 from app.services.wallet_ledger_service import WalletLedgerService
 
 QR_CODES_DIR = Path(__file__).resolve().parents[2] / "Qr Codes"
@@ -80,14 +78,18 @@ class WalletService:
         return base64.urlsafe_b64encode(hashlib.sha256(settings.SECRET_KEY.get_secret_value().encode()).digest())
 
     @staticmethod
-    def get_deposit_info() -> DepositInfoResponse:
-        channels = [
-            PayChannelInfo(id="UPI_PAYTM", name="Paytm UPI", min=100.0, max=50000.0, bonusPercent=0.0),
-            PayChannelInfo(id="UPI_PHONEPE", name="PhonePe UPI", min=200.0, max=100000.0, bonusPercent=0.0),
-            PayChannelInfo(id="QR_CODE", name="Direct QR", min=100.0, max=20000.0, bonusPercent=0.0),
-        ]
-        if settings.PAYMENT_STUB_ENABLED:
-            channels.append(PayChannelInfo(id="STUB_GATEWAY", name="Test Gateway", min=100.0, max=50000.0, bonusPercent=0.0))
+    def get_deposit_info(session: Session) -> DepositInfoResponse:
+        methods = session.execute(select(PaymentMethod).where(
+            PaymentMethod.is_active.is_(True)).order_by(PaymentMethod.id)).scalars().all()
+        channels = [PayChannelInfo(
+            id=method.code, name=method.name, min=float(method.min_amount), max=float(method.max_amount),
+            type=method.type, logoUrl=method.logo_url, qrCodeUrl=method.qr_code_url,
+            instructions=method.instructions, upiId=method.upi_id, accountHolder=method.account_holder,
+            bankName=method.bank_name,
+            accountNumber=WalletService.decrypt_account(method.account_number) if method.account_number else None,
+            ifscCode=method.ifsc_code,
+        ) for method in methods if method.type != "GATEWAY" or (
+            settings.PAYMENT_STUB_ENABLED and method.gateway_code == "STUB_GATEWAY")]
         return DepositInfoResponse(
             channels=channels,
             presetAmounts=[100, 300, 500, 1000, 2000, 5000, 10000],
@@ -98,23 +100,36 @@ class WalletService:
     def create_deposit_order(cls, session: Session, user_id: int, req: CreateScrRequest, idempotency_key: Optional[str] = None) -> CreateScrResponse:
         compliance_guard.check_self_exclusion(session, user_id)
         compliance_guard.check_deposit_limit(session, user_id, req.amount)
-        provider = provider_for_channel(req.payChannel)
-        return provider.create_deposit_order(cls, session, user_id, req, idempotency_key)
-
-    @classmethod
-    def _create_manual_deposit_order(cls, session: Session, user_id: int, req: CreateScrRequest, idempotency_key: Optional[str] = None) -> CreateScrResponse:
-        channels = {item.id: item for item in cls.get_deposit_info().channels}
-        channel = channels.get(req.payChannel.upper())
-        if not math.isfinite(req.amount) or channel is None:
-            raise BadRequestException("Select a valid UPI deposit channel and amount")
+        method = session.execute(select(PaymentMethod).where(
+            PaymentMethod.code == req.payChannel.upper(), PaymentMethod.is_active.is_(True)
+        )).scalars().first()
+        # Preserve the existing test gateway contract for installations that enabled
+        # the stub before adding database-managed methods; it is never advertised.
+        if not method and req.payChannel.upper() == "STUB_GATEWAY" and settings.PAYMENT_STUB_ENABLED:
+            return cls._create_stub_gateway_order(session, user_id, req, idempotency_key)
+        if not method:
+            raise BadRequestException("Select an active payment method")
         if req.currency and req.currency.upper() != "INR":
             raise BadRequestException("Only INR deposits are supported")
-        if req.amount < channel.min or req.amount > channel.max:
-            raise BadRequestException(f"Deposit amount must be between INR {channel.min:.0f} and INR {channel.max:.0f}")
+        if not math.isfinite(req.amount) or req.amount < float(method.min_amount) or req.amount > float(method.max_amount):
+            raise BadRequestException(
+                f"Deposit amount must be between INR {float(method.min_amount):.2f} and INR {float(method.max_amount):.2f}"
+            )
+        if method.type == "GATEWAY":
+            if method.gateway_code != "STUB_GATEWAY":
+                raise AppException(status=503, message="This payment gateway is not supported", message_code="ERR_PAYMENT_PROVIDER_UNAVAILABLE")
+            if not settings.PAYMENT_STUB_ENABLED:
+                raise AppException(status=503, message="Payment gateway is not enabled", message_code="ERR_PAYMENT_PROVIDER_UNAVAILABLE")
+            gateway_request = req.model_copy(update={"payChannel": "STUB_GATEWAY"})
+            return cls._create_stub_gateway_order(session, user_id, gateway_request, idempotency_key, method)
+        return cls._create_manual_deposit_order(session, user_id, req, idempotency_key, method)
 
-        qr_codes = available_qr_codes()
-        if not qr_codes:
-            raise AppException(status=503, message="UPI QR codes are temporarily unavailable", message_code="ERR_QR_UNAVAILABLE")
+    @classmethod
+    def _create_manual_deposit_order(cls, session: Session, user_id: int, req: CreateScrRequest,
+                                     idempotency_key: Optional[str] = None,
+                                     method: Optional[PaymentMethod] = None) -> CreateScrResponse:
+        if not method or method.type not in {"UPI", "BANK"}:
+            raise BadRequestException("Select a valid active UPI or bank transfer method")
 
         if idempotency_key:
             existing = session.execute(select(PaymentOrder).where(PaymentOrder.idempotency_key == idempotency_key)).scalars().first()
@@ -125,19 +140,21 @@ class WalletService:
                 return CreateScrResponse(
                     orderId=existing.order_id,
                     payUrl=existing.pay_url or "",
-                    qrCodeData=f"/api/pay/deposit/qr/{existing.qr_code}" if existing.qr_code else "",
+                    qrCodeData=cls._qr_code_data(existing.qr_code),
                     expireTime=int(existing.expire_time.timestamp() * 1000)
                 )
 
         order_id = f"ORD{datetime.utcnow().strftime('%Y%m%d%H%M%S')}{uuid.uuid4().hex[:6].upper()}"
-        qr_code = secrets.choice(qr_codes).name
+        qr_code = method.qr_code_url
         expire_time = datetime.utcnow() + timedelta(minutes=15)
         order = PaymentOrder(
             order_id=order_id,
             user_id=user_id,
             amount=req.amount,
             currency=req.currency or "INR",
-            pay_channel=req.payChannel.upper(),
+            pay_channel=method.code,
+            payment_method_id=method.id,
+            payment_method_name=method.name,
             status="PENDING",
             idempotency_key=idempotency_key,
             pay_url="",
@@ -149,27 +166,39 @@ class WalletService:
         return CreateScrResponse(
             orderId=order_id,
             payUrl="",
-            qrCodeData=f"/api/pay/deposit/qr/{qr_code}",
+            qrCodeData=cls._qr_code_data(qr_code),
             expireTime=int(expire_time.timestamp() * 1000)
         )
 
+    @staticmethod
+    def _qr_code_data(value: Optional[str]) -> str:
+        if not value:
+            return ""
+        if value.startswith(("https://", "/")):
+            return value
+        return f"/api/pay/deposit/qr/{value}"
+
     @classmethod
     def _create_stub_gateway_order(cls, session: Session, user_id: int, req: CreateScrRequest,
-                                   idempotency_key: Optional[str] = None) -> CreateScrResponse:
+                                   idempotency_key: Optional[str] = None,
+                                   method: Optional[PaymentMethod] = None) -> CreateScrResponse:
         if not settings.PAYMENT_STUB_ENABLED:
             raise AppException(status=503, message="Test payment gateway is not enabled", message_code="ERR_PAYMENT_PROVIDER_UNAVAILABLE")
         if not math.isfinite(req.amount) or req.payChannel.upper() != "STUB_GATEWAY":
             raise BadRequestException("Select a valid payment provider and amount")
         if req.currency and req.currency.upper() != "INR":
             raise BadRequestException("Only INR deposits are supported")
-        if not 100 <= req.amount <= 50000:
-            raise BadRequestException("Test gateway amount must be between INR 100 and INR 50000")
+        min_amount = float(method.min_amount) if method else 100.0
+        max_amount = float(method.max_amount) if method else 50000.0
+        if not min_amount <= req.amount <= max_amount:
+            raise BadRequestException(f"Test gateway amount must be between INR {min_amount:.2f} and INR {max_amount:.2f}")
         if idempotency_key:
             existing = session.execute(select(PaymentOrder).where(
                 PaymentOrder.idempotency_key == idempotency_key
             )).scalars().first()
             if existing:
-                if existing.user_id != user_id or Decimal(existing.amount) != Decimal(str(req.amount)) or existing.pay_channel != "STUB_GATEWAY":
+                expected_channel = method.code if method else "STUB_GATEWAY"
+                if existing.user_id != user_id or Decimal(existing.amount) != Decimal(str(req.amount)) or existing.pay_channel != expected_channel:
                     raise BadRequestException("Idempotency key has already been used")
                 return CreateScrResponse(orderId=existing.order_id, payUrl=existing.pay_url or "",
                     qrCodeData="", expireTime=int(existing.expire_time.timestamp() * 1000))
@@ -177,7 +206,10 @@ class WalletService:
         gateway_reference = f"stub_{uuid.uuid4().hex}"
         expire_time = datetime.utcnow() + timedelta(minutes=15)
         order = PaymentOrder(order_id=order_id, user_id=user_id, amount=req.amount, currency="INR",
-            pay_channel="STUB_GATEWAY", status="PENDING", idempotency_key=idempotency_key,
+            pay_channel=method.code if method else "STUB_GATEWAY",
+            payment_method_id=method.id if method else None,
+            payment_method_name=method.name if method else "Test Gateway",
+            status="PENDING", idempotency_key=idempotency_key,
             gateway_reference=gateway_reference, pay_url=f"stub://gateway/{gateway_reference}",
             qr_code=None, expire_time=expire_time)
         session.add(order)

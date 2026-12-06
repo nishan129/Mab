@@ -12,6 +12,8 @@ class PaymentOrder(Base):
     amount = Column(Numeric(15, 2), nullable=False)
     currency = Column(String(10), default="INR", nullable=False)
     pay_channel = Column(String(50), nullable=False)  # UPI_PAYTM, UPI_PHONEPE, QR_CODE
+    payment_method_id = Column(Integer, ForeignKey("payment_methods.id", ondelete="SET NULL"), nullable=True, index=True)
+    payment_method_name = Column(String(100), nullable=True)
     status = Column(String(20), default="PENDING", nullable=False)  # PENDING, APPROVED, REJECTED
     utr_number = Column(String(30), nullable=True, index=True)      # 12-digit Indian bank UTR
     utr_submitted_at = Column(DateTime, nullable=True)
@@ -25,6 +27,30 @@ class PaymentOrder(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
     user = relationship("User", back_populates="payment_orders")
+
+
+class PaymentMethod(Base):
+    """Admin-managed public deposit instructions; bank account numbers are encrypted at rest."""
+    __tablename__ = "payment_methods"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    code = Column(String(50), unique=True, nullable=False, index=True)
+    name = Column(String(100), nullable=False)
+    type = Column(String(20), nullable=False)  # UPI, BANK, GATEWAY
+    logo_url = Column(String(500), nullable=True)
+    qr_code_url = Column(String(500), nullable=True)
+    instructions = Column(Text, nullable=True)
+    upi_id = Column(String(128), nullable=True)
+    account_holder = Column(String(100), nullable=True)
+    bank_name = Column(String(100), nullable=True)
+    account_number = Column(String(255), nullable=True)
+    ifsc_code = Column(String(11), nullable=True)
+    gateway_code = Column(String(50), nullable=True)
+    min_amount = Column(Numeric(15, 2), nullable=False)
+    max_amount = Column(Numeric(15, 2), nullable=False)
+    is_active = Column(Boolean, default=True, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
 
 class DepositUtrClaim(Base):

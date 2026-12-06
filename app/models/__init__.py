@@ -2,7 +2,7 @@ from app.database import Base
 from app.models.user import User, UserCredential
 from app.models.auth_state import RevokedToken, SmsOtpChallenge, RefreshToken, StepUpToken
 from app.models.wallet import Wallet, WalletLedger, WalletTransaction
-from app.models.payment import PaymentOrder, DepositUtrClaim, PayoutMethod, WithdrawalOrder, WithdrawalLedger
+from app.models.payment import PaymentOrder, PaymentMethod, DepositUtrClaim, PayoutMethod, WithdrawalOrder, WithdrawalLedger
 from app.models.betting import Bet
 from app.models.game import Game
 from app.models.gamesession import GameSession
@@ -29,6 +29,7 @@ __all__ = [
     "WalletLedger",
     "WalletTransaction",
     "PaymentOrder",
+    "PaymentMethod",
     "DepositUtrClaim",
     "PayoutMethod",
     "WithdrawalOrder",

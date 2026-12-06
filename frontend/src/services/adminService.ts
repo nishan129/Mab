@@ -73,6 +73,29 @@ export interface AdminWithdrawalItem {
   paidAt?: string;
 }
 
+export type AdminPaymentMethodType = 'UPI' | 'BANK' | 'GATEWAY';
+
+export interface AdminPaymentMethod {
+  id: number;
+  code: string;
+  name: string;
+  type: AdminPaymentMethodType;
+  logoUrl?: string | null;
+  qrCodeUrl?: string | null;
+  instructions?: string | null;
+  upiId?: string | null;
+  accountHolder?: string | null;
+  bankName?: string | null;
+  accountNumber?: string | null;
+  ifscCode?: string | null;
+  gatewayCode?: 'STUB_GATEWAY' | null;
+  minAmount: number;
+  maxAmount: number;
+  isActive: boolean;
+}
+
+export type AdminPaymentMethodInput = Omit<AdminPaymentMethod, 'id' | 'code'>;
+
 export interface MarketAnalysisReport {
   period: { from: string | null; to: string | null };
   products: { name: string; settledBets: number; stake: number; payout: number; revenue: number }[];
@@ -83,6 +106,17 @@ export interface MarketAnalysisReport {
 }
 
 export const adminService = {
+  async listPaymentMethods(): Promise<AdminPaymentMethod[]> { return api.get('/api/admin/payment-methods'); },
+  async createPaymentMethod(input: AdminPaymentMethodInput): Promise<AdminPaymentMethod> { return api.post('/api/admin/payment-methods', input); },
+  async updatePaymentMethod(id: number, input: AdminPaymentMethodInput): Promise<AdminPaymentMethod> {
+    return api.request(`/api/admin/payment-methods/${id}`, { method: 'PUT', body: JSON.stringify(input) });
+  },
+  async setPaymentMethodActive(id: number, isActive: boolean): Promise<AdminPaymentMethod> {
+    return api.request(`/api/admin/payment-methods/${id}/status`, { method: 'PATCH', body: JSON.stringify({ isActive }) });
+  },
+  async deletePaymentMethod(id: number): Promise<void> {
+    await api.request(`/api/admin/payment-methods/${id}`, { method: 'DELETE' });
+  },
   async listUsers(page: number = 1, pageSize: number = 20, search = '', status = 'ALL'): Promise<{ users: AdminUserItem[]; totalCount: number; page: number; pageSize: number }> {
     const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
     if (search) query.set('search', search);

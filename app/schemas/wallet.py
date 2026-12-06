@@ -11,6 +11,15 @@ class PayChannelInfo(BaseModel):
     min: float
     max: float
     bonusPercent: float = 0.0
+    type: str = "UPI"
+    logoUrl: Optional[str] = None
+    qrCodeUrl: Optional[str] = None
+    instructions: Optional[str] = None
+    upiId: Optional[str] = None
+    accountHolder: Optional[str] = None
+    bankName: Optional[str] = None
+    accountNumber: Optional[str] = None
+    ifscCode: Optional[str] = None
 
 
 class DepositInfoResponse(BaseModel):

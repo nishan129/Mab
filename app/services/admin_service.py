@@ -1,5 +1,6 @@
 from datetime import datetime
 from typing import List, Dict, Any, Optional
+import secrets
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy import select, func, or_
 from sqlalchemy.exc import IntegrityError
@@ -7,14 +8,15 @@ from decimal import Decimal
 
 from app.models.user import User
 from app.models.wallet import Wallet, WalletTransaction, WalletEntryType
-from app.models.payment import PaymentOrder, WithdrawalOrder, WithdrawalLedger, PayoutMethod
+from app.models.payment import PaymentOrder, PaymentMethod, WithdrawalOrder, WithdrawalLedger, PayoutMethod
 from app.models.betting import Bet
 from app.models.compliance import AuditLog
 from app.models.inventory import MailMessage
-from app.schemas.admin import AdminUserUpdate, SystemStatsResponse
+from app.schemas.admin import AdminPaymentMethodRequest, AdminUserUpdate, SystemStatsResponse
 from app.services.wallet_service import WalletService
 from app.services.wallet_ledger_service import WalletLedgerService
 from app.core.exceptions import BadRequestException
+from app.config import settings
 
 
 class AdminService:
@@ -39,6 +41,106 @@ class AdminService:
         )
         session.add(log)
         session.flush()
+
+    @staticmethod
+    def _payment_method_data(method: PaymentMethod) -> Dict[str, Any]:
+        return {
+            "id": method.id, "code": method.code, "name": method.name, "type": method.type,
+            "logoUrl": method.logo_url, "qrCodeUrl": method.qr_code_url,
+            "instructions": method.instructions, "upiId": method.upi_id,
+            "accountHolder": method.account_holder, "bankName": method.bank_name,
+            "accountNumber": WalletService.decrypt_account(method.account_number) if method.account_number else None,
+            "ifscCode": method.ifsc_code, "gatewayCode": method.gateway_code,
+            "minAmount": float(method.min_amount), "maxAmount": float(method.max_amount),
+            "isActive": method.is_active, "createdAt": method.created_at.isoformat() if method.created_at else None,
+            "updatedAt": method.updated_at.isoformat() if method.updated_at else None,
+        }
+
+    @classmethod
+    def list_payment_methods(cls, session: Session) -> List[Dict[str, Any]]:
+        methods = session.execute(select(PaymentMethod).order_by(PaymentMethod.created_at.desc(), PaymentMethod.id.desc())).scalars().all()
+        return [cls._payment_method_data(method) for method in methods]
+
+    @staticmethod
+    def _validate_gateway(request: AdminPaymentMethodRequest) -> None:
+        if request.type == "GATEWAY":
+            if request.gatewayCode != "STUB_GATEWAY":
+                raise BadRequestException("Only the existing stub gateway adapter is supported")
+            if not settings.PAYMENT_STUB_ENABLED:
+                raise BadRequestException("Enable the existing stub gateway before configuring it")
+            if request.minAmount < Decimal("100") or request.maxAmount > Decimal("50000"):
+                raise BadRequestException("The configured stub gateway supports deposits from INR 100 to INR 50000")
+
+    @classmethod
+    def create_payment_method(cls, session: Session, admin_id: int, request: AdminPaymentMethodRequest) -> Dict[str, Any]:
+        cls._validate_gateway(request)
+        method = PaymentMethod(
+            code=f"PM{secrets.token_hex(24).upper()}", name=request.name.strip(), type=request.type,
+            logo_url=request.logoUrl, qr_code_url=request.qrCodeUrl, instructions=request.instructions,
+            upi_id=request.upiId, account_holder=request.accountHolder, bank_name=request.bankName,
+            account_number=WalletService._encrypt_account(request.accountNumber) if request.accountNumber else None,
+            ifsc_code=request.ifscCode.upper() if request.ifscCode else None, gateway_code=request.gatewayCode,
+            min_amount=request.minAmount, max_amount=request.maxAmount, is_active=request.isActive,
+        )
+        session.add(method)
+        session.flush()
+        cls.log_action(session, admin_id, "PAYMENT_METHOD_CREATED", "PAYMENT_METHOD", str(method.id),
+                       f"Created {method.type} payment method {method.name}")
+        session.commit()
+        return cls._payment_method_data(method)
+
+    @classmethod
+    def update_payment_method(cls, session: Session, admin_id: int, method_id: int,
+                              request: AdminPaymentMethodRequest) -> Dict[str, Any]:
+        cls._validate_gateway(request)
+        method = session.execute(select(PaymentMethod).where(PaymentMethod.id == method_id).with_for_update()).scalars().first()
+        if not method:
+            raise BadRequestException("Payment method not found")
+        method.name, method.type = request.name.strip(), request.type
+        method.logo_url, method.qr_code_url = request.logoUrl, request.qrCodeUrl
+        method.instructions, method.upi_id = request.instructions, request.upiId
+        method.account_holder, method.bank_name = request.accountHolder, request.bankName
+        if request.accountNumber:
+            method.account_number = WalletService._encrypt_account(request.accountNumber)
+        elif request.type != "BANK":
+            method.account_number = None
+        method.ifsc_code = request.ifscCode.upper() if request.ifscCode else None
+        method.gateway_code = request.gatewayCode
+        method.min_amount, method.max_amount, method.is_active = request.minAmount, request.maxAmount, request.isActive
+        method.updated_at = datetime.utcnow()
+        cls.log_action(session, admin_id, "PAYMENT_METHOD_UPDATED", "PAYMENT_METHOD", str(method.id),
+                       f"Updated {method.type} payment method {method.name}")
+        session.commit()
+        return cls._payment_method_data(method)
+
+    @classmethod
+    def set_payment_method_status(cls, session: Session, admin_id: int, method_id: int,
+                                  is_active: bool) -> Dict[str, Any]:
+        method = session.execute(select(PaymentMethod).where(PaymentMethod.id == method_id).with_for_update()).scalars().first()
+        if not method:
+            raise BadRequestException("Payment method not found")
+        if is_active and method.type == "GATEWAY" and (
+            method.gateway_code != "STUB_GATEWAY" or not settings.PAYMENT_STUB_ENABLED
+        ):
+            raise BadRequestException("The configured payment gateway is not enabled")
+        method.is_active = is_active
+        method.updated_at = datetime.utcnow()
+        cls.log_action(session, admin_id, "PAYMENT_METHOD_ENABLED" if is_active else "PAYMENT_METHOD_DISABLED",
+                       "PAYMENT_METHOD", str(method.id), f"Changed active status for {method.name}")
+        session.commit()
+        return cls._payment_method_data(method)
+
+    @classmethod
+    def delete_payment_method(cls, session: Session, admin_id: int, method_id: int) -> Dict[str, Any]:
+        method = session.execute(select(PaymentMethod).where(PaymentMethod.id == method_id).with_for_update()).scalars().first()
+        if not method:
+            raise BadRequestException("Payment method not found")
+        details = f"Deleted {method.type} payment method {method.name}"
+        method_id_value = method.id
+        session.delete(method)
+        cls.log_action(session, admin_id, "PAYMENT_METHOD_DELETED", "PAYMENT_METHOD", str(method_id_value), details)
+        session.commit()
+        return {"id": method_id_value, "deleted": True}
 
     @classmethod
     def list_users(cls, session: Session, page: int = 1, page_size: int = 20, search: Optional[str] = None, status: Optional[str] = None) -> Dict[str, Any]:
@@ -169,7 +271,7 @@ class AdminService:
                 "userId": o.user_id,
                 "userPhone": o.user.mobile if o.user else None,
                 "amount": float(o.amount),
-                "payChannel": o.pay_channel,
+                "payChannel": o.payment_method_name or o.pay_channel,
                 "utrNumber": o.utr_number,
                 "status": o.status,
                 "createdAt": (o.utr_submitted_at or o.created_at).strftime("%Y-%m-%d %H:%M:%S") if (o.utr_submitted_at or o.created_at) else ""
@@ -187,7 +289,7 @@ class AdminService:
         total = session.execute(count_stmt).scalar() or 0
         orders = session.execute(stmt.offset((page - 1) * page_size).limit(page_size)).scalars().all()
         rows = [{"orderId": o.order_id, "userId": o.user_id, "username": o.user.nickname if o.user else None,
-                 "userPhone": o.user.mobile if o.user else None, "amount": float(o.amount), "currency": o.currency, "payChannel": o.pay_channel,
+                 "userPhone": o.user.mobile if o.user else None, "amount": float(o.amount), "currency": o.currency, "payChannel": o.payment_method_name or o.pay_channel,
                  "utrNumber": o.utr_number, "status": o.status, "createdAt": o.created_at.isoformat() if o.created_at else None,
                  "utrSubmittedAt": o.utr_submitted_at.isoformat() if o.utr_submitted_at else None,
                  "gatewayReference": o.gateway_reference, "qrCode": o.qr_code,

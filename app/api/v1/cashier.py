@@ -104,8 +104,8 @@ def withdrawal_detail(withdrawal_id: str, current_user: User = Depends(get_curre
 
 @router.post("/api/pay/deposit/info2")
 @router.post("/api/pay/deposit/info3")
-def get_deposit_info():
-    info = WalletService.get_deposit_info()
+def get_deposit_info(db: Session = Depends(get_db)):
+    info = WalletService.get_deposit_info(db)
     return success_response(data=info.model_dump())
 
 
