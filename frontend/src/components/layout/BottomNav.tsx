@@ -1,6 +1,7 @@
 import React from 'react';
 import { NavLink } from 'react-router-dom';
 import { Home, Gamepad2, Plus, User, Trophy } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 
 export const BottomNav: React.FC = () => {
@@ -53,18 +54,18 @@ export const BottomNav: React.FC = () => {
         </NavLink>
 
         {/* 3. Center Deposit Quick Action */}
-        <NavLink
-          to={isAuthenticated ? '/deposit' : '/login'}
-          className="-mt-5 flex flex-col items-center justify-center overflow-hidden rounded-2xl group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#D9AC52]"
-        >
-          <div className={`${isAuthenticated ? 'h-12 w-12 rounded-2xl' : 'h-16 w-16 rounded-[22px]'} overflow-hidden border-[3px] border-[var(--casino-border)] bg-gradient-to-tr from-[#D9AC52] via-[#D9AC52] to-[#bf913a] text-black flex items-center justify-center shadow-[inset_0_2px_5px_rgba(255,255,255,0.3),inset_0_-3px_6px_rgba(120,80,15,0.2)] transform active:scale-95 transition-all`}>
-            <Plus className={`${isAuthenticated ? 'h-6 w-6' : 'h-8 w-8'} stroke-[3]`} />
-          </div>
-          <span className={`text-[10px] font-black text-[#bf913a] mt-0.5 tracking-wider ${isAuthenticated ? '' : 'text-[11px]'}`}>
-            Deposit
-          </span>
-        </NavLink>
+                      <Link
+                      to={isAuthenticated ? '/deposit' : '/login'}
+                      className="-mt-5 flex flex-col items-center justify-center rounded-2xl outline-none focus:outline-none focus-visible:outline-none [-webkit-tap-highlight-color:transparent]"
+                    >
+                      <div className="h-12 w-12 rounded-2xl overflow-hidden border-[3px] border-[var(--casino-border)] bg-gradient-to-tr from-[#D9AC52] via-[#D9AC52] to-[#bf913a] text-black flex items-center justify-center shadow-[inset_0_2px_5px_rgba(255,255,255,0.3),inset_0_-3px_6px_rgba(120,80,15,0.2)] transform active:scale-95 transition-all">
+                        <Plus className="h-6 w-6 stroke-[3]" />
+                      </div>
 
+                      <span className="text-[11px] font-black mt-0.5 tracking-wider !text-white">
+                        Deposit
+                      </span>
+                    </Link>
         {/* 4. Casino Games */}
         <NavLink
           to="/games"
