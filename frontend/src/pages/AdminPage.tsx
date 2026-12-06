@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Activity, ArrowDownLeft, ArrowUpRight, BadgeIndianRupee, Check, ChevronRight, CircleDollarSign, Clock3, LayoutDashboard, LogOut, Menu, RefreshCw, Search, ShieldCheck, SlidersHorizontal, UserRound, Users, Wallet, X } from 'lucide-react';
-import { adminService, AdminDepositItem, AdminTransactionItem, AdminUserItem, AdminWithdrawalItem } from '../services/adminService';
+import { Activity, ArrowDownLeft, ArrowUpRight, BadgeIndianRupee, BarChart3, Check, ChevronRight, CircleDollarSign, Clock3, LayoutDashboard, LogOut, Menu, RefreshCw, Search, ShieldCheck, SlidersHorizontal, UserRound, Users, Wallet, X } from 'lucide-react';
+import { adminService, AdminDepositItem, AdminTransactionItem, AdminUserItem, AdminWithdrawalItem, MarketAnalysisReport } from '../services/adminService';
 import { SystemStats } from '../types';
 
-type Section = 'Overview' | 'Users' | 'Payments' | 'Transactions';
+type Section = 'Overview' | 'Users' | 'Payments' | 'Transactions' | 'Market Analysis';
 const money = (n?: number) => `₹${Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const dateTime = (v?: string) => v ? new Date(v).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : '—';
+const dateInput = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+const utcBoundary = (date: string, nextDay = false) => { const value = new Date(`${date}T00:00:00`); if (nextDay) value.setDate(value.getDate() + 1); return value.toISOString(); };
 const panel = 'rounded-2xl border border-[var(--casino-border)] bg-[var(--casino-raised)]';
 const inputClass = 'w-full rounded-xl border border-[var(--casino-border)] bg-[var(--casino-surface)] px-3.5 py-2.5 text-sm text-slate-100 outline-none placeholder:text-slate-500 focus:border-amber-400/60';
 
@@ -23,6 +25,9 @@ export const AdminPage: React.FC = () => {
   const [withdrawalTo, setWithdrawalTo] = useState('');
   const [selectedWithdrawal, setSelectedWithdrawal] = useState<any>(null);
   const [transactions, setTransactions] = useState<AdminTransactionItem[]>([]);
+  const [marketReport, setMarketReport] = useState<MarketAnalysisReport | null>(null);
+  const [marketFrom, setMarketFrom] = useState(() => { const d = new Date(); d.setDate(d.getDate() - 29); return dateInput(d); });
+  const [marketTo, setMarketTo] = useState(() => dateInput(new Date()));
   const [recentUsers, setRecentUsers] = useState<AdminUserItem[]>([]);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
@@ -45,19 +50,21 @@ export const AdminPage: React.FC = () => {
   const loadPayments = useCallback(async () => { setBusy(true); try { const r = await adminService.listDeposits(paymentFilter, paymentPage); setDeposits(r.deposits); setPaymentTotal(r.totalCount); } finally { setBusy(false); } }, [paymentFilter, paymentPage]);
   const loadWithdrawals = useCallback(async () => { setBusy(true); try { setWithdrawals(await adminService.listPendingWithdrawals(withdrawalFilter, withdrawalSearch, withdrawalMethod, withdrawalFrom, withdrawalTo)); } finally { setBusy(false); } }, [withdrawalFilter, withdrawalSearch, withdrawalMethod, withdrawalFrom, withdrawalTo]);
   const loadTransactions = useCallback(async () => { setBusy(true); try { const r = await adminService.listTransactions(undefined, 1, 100); setTransactions(r.transactions); } finally { setBusy(false); } }, []);
+  const loadMarketReport = useCallback(async () => { setBusy(true); try { setMarketReport(await adminService.getMarketAnalysis(utcBoundary(marketFrom), utcBoundary(marketTo, true))); } finally { setBusy(false); } }, [marketFrom, marketTo]);
 
   useEffect(() => { loadOverview().catch((e) => setNotice(e.message || 'Could not load dashboard data')); }, [loadOverview]);
   useEffect(() => { if (section === 'Users') loadUsers().catch((e) => setNotice(e.message || 'Could not load users')); }, [section, loadUsers]);
   useEffect(() => { if (section === 'Payments') loadPayments().catch((e) => setNotice(e.message || 'Could not load payments')); }, [section, loadPayments]);
   useEffect(() => { if (section === 'Payments' && paymentKind === 'WITHDRAWALS') loadWithdrawals().catch((e) => setNotice(e.message || 'Could not load withdrawals')); }, [section, paymentKind, loadWithdrawals]);
   useEffect(() => { if (section === 'Transactions') loadTransactions().catch((e) => setNotice(e.message || 'Could not load transactions')); }, [section, loadTransactions]);
+  useEffect(() => { if (section === 'Market Analysis') loadMarketReport().catch((e) => setNotice(e.message || 'Could not load Market Analysis')); }, [section, loadMarketReport]);
   useEffect(() => {
     const onNewWithdrawal = (event: Event) => { const detail = (event as CustomEvent).detail; setNotice(`New withdrawal ${detail?.orderId || ''}: ${detail?.username || `user #${detail?.userId}`} · ${money(Number(detail?.amount))} · ${detail?.method || ''}`); loadOverview().catch(() => undefined); if (section === 'Payments' && paymentKind === 'WITHDRAWALS') loadWithdrawals().catch(() => undefined); };
     window.addEventListener('withdrawal-request', onNewWithdrawal);
     return () => window.removeEventListener('withdrawal-request', onNewWithdrawal);
   }, [section, paymentKind, loadOverview, loadWithdrawals]);
 
-  const refresh = async () => { try { await Promise.all([loadOverview(), section === 'Users' ? loadUsers() : Promise.resolve(), section === 'Payments' ? loadPayments() : Promise.resolve(), section === 'Transactions' ? loadTransactions() : Promise.resolve()]); setNotice('Data refreshed'); } catch (e: any) { setNotice(e.message || 'Refresh failed'); } };
+  const refresh = async () => { try { await Promise.all([loadOverview(), section === 'Users' ? loadUsers() : Promise.resolve(), section === 'Payments' ? loadPayments() : Promise.resolve(), section === 'Transactions' ? loadTransactions() : Promise.resolve(), section === 'Market Analysis' ? loadMarketReport() : Promise.resolve()]); setNotice('Data refreshed'); } catch (e: any) { setNotice(e.message || 'Refresh failed'); } };
   const updateStatus = async (u: AdminUserItem, status: 'ACTIVE' | 'RESTRICTED' | 'BANNED') => {
     if (!window.confirm(`Set user #${u.id} to ${status}?`)) return;
     try { await adminService.updateUserStatus(u.id, status); setNotice(`User #${u.id} updated`); await loadUsers(); await loadOverview(); } catch (e: any) { setNotice(e.message || 'User update failed'); }
@@ -130,7 +137,7 @@ export const AdminPage: React.FC = () => {
   const viewWithdrawal = async (w: AdminWithdrawalItem) => { try { setSelectedWithdrawal(await adminService.getWithdrawal(w.orderId)); } catch (e: any) { setNotice(e.message || 'Could not load withdrawal details'); } };
 
   const nav: { name: Section; icon: React.ElementType }[] = [
-    { name: 'Overview', icon: LayoutDashboard }, { name: 'Users', icon: Users }, { name: 'Payments', icon: BadgeIndianRupee }, { name: 'Transactions', icon: Activity },
+    { name: 'Overview', icon: LayoutDashboard }, { name: 'Users', icon: Users }, { name: 'Payments', icon: BadgeIndianRupee }, { name: 'Transactions', icon: Activity }, { name: 'Market Analysis', icon: BarChart3 },
   ];
   const cards = useMemo(() => [
     ['Registered users', stats?.totalUsers, Users, 'text-amber-300'], ['Active users', stats?.activeUsers, UserRound, 'text-emerald-300'], ['Inactive users', stats?.inactiveUsers, ShieldCheck, 'text-amber-300'],
@@ -182,6 +189,19 @@ export const AdminPage: React.FC = () => {
           </>}
         </section>}
 
+        {section === 'Market Analysis' && <div className="space-y-5">
+          <section className={`${panel} flex flex-wrap items-end justify-between gap-3 p-4`}>
+            <div><h2 className="font-extrabold">Recorded market activity</h2><p className="mt-1 text-[10px] text-slate-500">Settled wagers and exchange activity from backend records</p></div>
+            <div className="flex flex-wrap items-end gap-2"><label className="text-[10px] text-slate-400">From<input type="date" value={marketFrom} max={marketTo} onChange={(e) => setMarketFrom(e.target.value)} className={`${inputClass} mt-1 block w-auto`} /></label><label className="text-[10px] text-slate-400">To<input type="date" value={marketTo} min={marketFrom} onChange={(e) => setMarketTo(e.target.value)} className={`${inputClass} mt-1 block w-auto`} /></label><button onClick={() => loadMarketReport().catch((e) => setNotice(e.message || 'Could not load Market Analysis'))} className="rounded-xl bg-amber-300 px-4 py-2.5 text-xs font-black text-[#101713]">Apply</button></div>
+          </section>
+          {busy || !marketReport ? <section className={panel}><Loading /></section> : <>
+            <section className="grid grid-cols-2 gap-3 xl:grid-cols-4">{[
+              ['Settled wagers', marketReport.totals.settledBets.toLocaleString('en-IN')], ['Stake volume', money(marketReport.totals.stake)], ['Player payouts', money(marketReport.totals.payout)], ['Gross gaming revenue', money(marketReport.totals.grossGamingRevenue)],
+            ].map(([label, value]) => <div key={label} className={`${panel} p-4`}><div className="text-[11px] font-bold text-slate-400">{label}</div><div className="mt-3 text-lg font-black tabular-nums sm:text-xl">{value}</div></div>)}</section>
+            <section className={`${panel} overflow-hidden`}><div className="border-b border-[var(--casino-border)] p-4"><h2 className="font-extrabold">Product performance</h2><p className="mt-1 text-[10px] text-slate-500">Revenue is stake minus payout, except Cricket uses recorded settlement P/L.</p></div><div className="overflow-x-auto"><table className="w-full min-w-[620px] text-left text-xs"><thead className="bg-[var(--casino-surface)] text-[10px] uppercase tracking-wide text-slate-500"><tr><th className="px-4 py-3">Product</th><th className="px-4 py-3 text-right">Settled bets</th><th className="px-4 py-3 text-right">Stake</th><th className="px-4 py-3 text-right">Payout</th><th className="px-4 py-3 text-right">Revenue</th></tr></thead><tbody className="divide-y divide-[var(--casino-border)]">{marketReport.products.map((row) => <tr key={row.name}><td className="px-4 py-3 font-bold">{row.name}</td><td className="px-4 py-3 text-right">{row.settledBets.toLocaleString('en-IN')}</td><td className="px-4 py-3 text-right tabular-nums">{money(row.stake)}</td><td className="px-4 py-3 text-right tabular-nums">{money(row.payout)}</td><td className={`px-4 py-3 text-right font-black tabular-nums ${row.revenue < 0 ? 'text-rose-200' : 'text-emerald-200'}`}>{money(row.revenue)}</td></tr>)}</tbody></table></div></section>
+            <section className="grid gap-4 xl:grid-cols-3"><div className={`${panel} p-4`}><h3 className="text-sm font-extrabold">Cashier activity</h3><div className="mt-3 space-y-2 text-xs"><Detail label="Approved deposits" value={`${marketReport.payments.approvedDeposits.toLocaleString('en-IN')} · ${money(marketReport.payments.depositAmount)}`} /><Detail label="Paid withdrawals" value={`${marketReport.payments.paidWithdrawals.toLocaleString('en-IN')} · ${money(marketReport.payments.withdrawalAmount)}`} /></div></div><div className={`${panel} p-4`}><h3 className="text-sm font-extrabold">Exchange activity</h3><div className="mt-3 space-y-2 text-xs"><Detail label="Recorded fills / matched volume" value={`${marketReport.exchange.fills.toLocaleString('en-IN')} · ${money(marketReport.exchange.matchedVolume)}`} /><Detail label="Commission ledger entries" value={`${marketReport.exchange.commissionEntries.toLocaleString('en-IN')} · ${money(marketReport.exchange.commissions)}`} /></div></div><div className={`${panel} p-4`}><h3 className="text-sm font-extrabold">Current exposure snapshot</h3><div className="mt-3 space-y-2 text-xs"><Detail label="Open exchange orders" value={marketReport.exchange.openOrders.toLocaleString('en-IN')} /><Detail label="Reserved liability" value={money(marketReport.exchange.reservedLiability)} /><Detail label="Current wallet balance" value={money(marketReport.currentWalletBalance)} /></div><p className="mt-2 text-[10px] text-slate-500">Open orders and wallet balance are current snapshots, not date-filtered.</p></div></section>
+          </>}
+        </div>}
         {section === 'Transactions' && <section className={`${panel} overflow-hidden`}><div className="border-b border-[var(--casino-border)] p-4"><h2 className="font-extrabold">Wallet transactions</h2><p className="mt-1 text-[10px] text-slate-500">Deposits, withdrawals, game outcomes and audited admin adjustments</p></div>{busy ? <Loading /> : <TransactionRows rows={transactions} onUser={openUser} />}</section>}
       </main>
     </div>

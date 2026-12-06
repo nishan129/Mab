@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import select
 from decimal import Decimal
-from datetime import datetime
+from datetime import datetime, timezone
 
 from app.database import get_db
 from app.models.user import User
@@ -18,10 +18,28 @@ from app.schemas.admin import (
     WalletAdjustmentRequest,
 )
 from app.services.admin_service import AdminService
+from app.services.market_analysis_service import MarketAnalysisService
 from app.core.dependencies import get_current_admin
 from app.core.websocket_manager import ws_manager
 
 router = APIRouter(prefix="/admin", tags=["Operator Backoffice & Administration"])
+
+
+@router.get("/market-analysis")
+def get_market_analysis(
+    start: datetime | None = Query(None, alias="from"),
+    end: datetime | None = Query(None, alias="to"),
+    current_admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    if start and start.tzinfo:
+        start = start.astimezone(timezone.utc).replace(tzinfo=None)
+    if end and end.tzinfo:
+        end = end.astimezone(timezone.utc).replace(tzinfo=None)
+    if start and end and start >= end:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=422, detail="The start of the report period must be before its end")
+    return success_response(data=MarketAnalysisService.get_report(db, start, end))
 
 
 @router.get("/users")

@@ -73,6 +73,15 @@ export interface AdminWithdrawalItem {
   paidAt?: string;
 }
 
+export interface MarketAnalysisReport {
+  period: { from: string | null; to: string | null };
+  products: { name: string; settledBets: number; stake: number; payout: number; revenue: number }[];
+  totals: { settledBets: number; stake: number; payout: number; grossGamingRevenue: number };
+  payments: { approvedDeposits: number; depositAmount: number; paidWithdrawals: number; withdrawalAmount: number };
+  exchange: { fills: number; matchedVolume: number; openOrders: number; reservedLiability: number; commissionEntries: number; commissions: number };
+  currentWalletBalance: number;
+}
+
 export const adminService = {
   async listUsers(page: number = 1, pageSize: number = 20, search = '', status = 'ALL'): Promise<{ users: AdminUserItem[]; totalCount: number; page: number; pageSize: number }> {
     const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
@@ -121,6 +130,11 @@ export const adminService = {
 
   async getSystemStats(): Promise<SystemStats> {
     return api.get('/api/admin/stats');
+  },
+
+  async getMarketAnalysis(from: string, to: string): Promise<MarketAnalysisReport> {
+    const query = new URLSearchParams({ from, to });
+    return api.get(`/api/admin/market-analysis?${query.toString()}`);
   },
 
   async listTransactions(userId?: number, page = 1, pageSize = 50): Promise<{ transactions: AdminTransactionItem[]; totalCount: number }> {
