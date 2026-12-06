@@ -57,10 +57,10 @@ export const BottomNav: React.FC = () => {
           to={isAuthenticated ? '/deposit' : '/login'}
           className="-mt-5 flex flex-col items-center justify-center overflow-hidden rounded-2xl group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#D9AC52]"
         >
-          <div className="w-12 h-12 overflow-hidden rounded-2xl border-[3px] border-[var(--casino-border)] bg-gradient-to-tr from-[#D9AC52] via-[#D9AC52] to-[#bf913a] text-black flex items-center justify-center shadow-inner transform active:scale-95 transition-all">
-            <Plus className="w-6 h-6 stroke-[3]" />
+          <div className={`${isAuthenticated ? 'h-12 w-12 rounded-2xl' : 'h-16 w-16 rounded-[22px]'} overflow-hidden border-[3px] border-[var(--casino-border)] bg-gradient-to-tr from-[#D9AC52] via-[#D9AC52] to-[#bf913a] text-black flex items-center justify-center shadow-[inset_0_2px_5px_rgba(255,255,255,0.3),inset_0_-3px_6px_rgba(120,80,15,0.2)] transform active:scale-95 transition-all`}>
+            <Plus className={`${isAuthenticated ? 'h-6 w-6' : 'h-8 w-8'} stroke-[3]`} />
           </div>
-          <span className="text-[10px] font-black text-[#bf913a] mt-0.5 tracking-wider">
+          <span className={`text-[10px] font-black text-[#bf913a] mt-0.5 tracking-wider ${isAuthenticated ? '' : 'text-[11px]'}`}>
             Deposit
           </span>
         </NavLink>
