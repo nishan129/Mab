@@ -55,9 +55,9 @@ export const BottomNav: React.FC = () => {
         {/* 3. Center Deposit Quick Action */}
         <NavLink
           to={isAuthenticated ? '/deposit' : '/login'}
-          className="flex flex-col items-center justify-center -mt-5 group"
+          className="-mt-5 flex flex-col items-center justify-center overflow-hidden rounded-2xl group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#D9AC52]"
         >
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-[#D9AC52] via-[#D9AC52] to-[#bf913a] text-black flex items-center justify-center shadow-lg shadow-[#D9AC52]/30 transform active:scale-95 group-hover:scale-105 transition-all border-[3px] border-[var(--casino-border)]">
+          <div className="w-12 h-12 overflow-hidden rounded-2xl border-[3px] border-[var(--casino-border)] bg-gradient-to-tr from-[#D9AC52] via-[#D9AC52] to-[#bf913a] text-black flex items-center justify-center shadow-inner transform active:scale-95 transition-all">
             <Plus className="w-6 h-6 stroke-[3]" />
           </div>
           <span className="text-[10px] font-black text-[#bf913a] mt-0.5 tracking-wider">
