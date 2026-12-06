@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import json
 import logging
+import secrets
 import uuid
 from decimal import Decimal, ROUND_HALF_UP
 from datetime import datetime, timezone
@@ -9,10 +10,9 @@ from typing import Any, Dict, List, Optional
 
 from sqlalchemy import desc, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from app.core.exceptions import AppException, BadRequestException
-from app.services.lottery_rng import SeededStream, uniform_int, new_seed, commitment
 from app.models.lottery import LotteryBet, LotteryPeriod
 from app.models.game import Game
 from app.models.promotion import AffiliateCommission
@@ -27,7 +27,7 @@ from app.schemas.lottery import (
     LotteryMyBetItem,
     LotteryPeriodResponse,
 )
-
+from app.random_utils import randbelow
 from app.services.runtime_cache import cache_json, delete_prefix
 from app.services.wallet_ledger_service import WalletLedgerService
 
@@ -119,10 +119,10 @@ class LotteryService:
 
     @staticmethod
     def _seed_commitment(seed: str) -> str:
-        return commitment(seed)
+        return hashlib.sha256(bytes.fromhex(seed)).hexdigest()
 
     @classmethod
-    async def _ensure_period_seed(cls, session: AsyncSession, period: LotteryPeriod) -> bool:
+    def _ensure_period_seed(cls, session: Session, period: LotteryPeriod) -> bool:
         """Repair rows created before seed fields existed, and reject malformed seed data."""
         seed = period.server_seed
         valid_seed = isinstance(seed, str) and len(seed) == 64
@@ -132,20 +132,35 @@ class LotteryService:
             except ValueError:
                 valid_seed = False
         if not valid_seed:
-            seed = new_seed()          # was: secrets.token_hex(32)
+            seed = secrets.token_hex(32)
             period.server_seed = seed
             period.seed_commitment = cls._seed_commitment(seed)
-            await session.flush()
+            session.flush()
             return True
         elif not period.seed_commitment:
             period.seed_commitment = cls._seed_commitment(seed)
-            await session.flush()
+            session.flush()
             return True
         return False
 
     @staticmethod
     def _draw_int(seed: str, game_type: str, issue_number: str, label: str, upper: int) -> int:
-        return uniform_int(SeededStream(seed, game_type, issue_number, label), upper)
+        if upper <= 0:
+            raise ValueError("upper must be positive")
+        key = bytes.fromhex(seed)
+        message = f"{game_type}:{issue_number}:{label}".encode("utf-8")
+        counter = 0
+        block = b""
+
+        def next_byte() -> int:
+            nonlocal counter, block
+            if not block:
+                block = hmac.new(key, message + counter.to_bytes(8, "big"), hashlib.sha256).digest()
+                counter += 1
+            value, block = block[0], block[1:]
+            return value
+
+        return randbelow(upper, next_byte)
 
     @classmethod
     def _draw_result(cls, period: LotteryPeriod) -> Dict[str, Any]:
@@ -173,13 +188,18 @@ class LotteryService:
             return {"number": total, "color": "odd" if total % 2 else "even", "size": "small" if total <= 10 else "big", "extra": json.dumps({"dice": dice, "sum": total}, separators=(",", ":"))}
 
         # Retain deterministic settlement for legacy MotoRace rounds created before retirement.
+        # MotoRace is excluded from GAME_DURATIONS, so this path cannot create new rounds.
+        if game_type == "motorace_1min":
+            positions = [cls._draw_int(period.server_seed, game_type, period.issue_number, f"rank-{i}", 10) for i in range(1, 4)]
+            first = positions[0]
+            return {"number": first, "color": "odd" if first % 2 else "even", "size": "small" if first < 6 else "big", "extra": json.dumps({"ranks": positions}, separators=(",", ":"))}
 
         raise AppException(status=503, message="No result engine is configured for this game", message_code="ERR_GAME_ENGINE_UNAVAILABLE")
 
     @classmethod
-    async def _new_period(cls, session: AsyncSession, game_type: str, now_ts: Optional[int] = None) -> LotteryPeriod:
+    def _new_period(cls, session: Session, game_type: str, now_ts: Optional[int] = None) -> LotteryPeriod:
         _, start_time, end_time, issue_number = cls._period_window(game_type, now_ts)
-        seed = new_seed()  # was: secrets.token_hex(32)
+        seed = secrets.token_hex(32)
         period = LotteryPeriod(
             game_type=game_type,
             issue_number=issue_number,
@@ -192,44 +212,44 @@ class LotteryService:
         )
         session.add(period)
         try:
-            await session.commit()
-            await session.refresh(period)
+            session.commit()
+            session.refresh(period)
             return period
         except IntegrityError:
-            await session.rollback()
-            existing = (await session.execute(select(LotteryPeriod).where(
+            session.rollback()
+            existing = session.execute(select(LotteryPeriod).where(
                 LotteryPeriod.game_type == game_type,
                 LotteryPeriod.issue_number == issue_number,
-            ))).scalars().first()
+            )).scalars().first()
             if existing:
                 return existing
             raise
 
     @classmethod
-    async def get_or_create_current_period(cls, session: AsyncSession, game_type: str) -> LotteryPeriod:
+    def get_or_create_current_period(cls, session: Session, game_type: str) -> LotteryPeriod:
         game_type = game_type.strip().lower()
         cls.get_duration(game_type)
         _, _, _, issue_number = cls._period_window(game_type)
-        period = (await session.execute(select(LotteryPeriod).where(
+        period = session.execute(select(LotteryPeriod).where(
             LotteryPeriod.game_type == game_type,
             LotteryPeriod.issue_number == issue_number,
-        ))).scalars().first()
+        )).scalars().first()
         if period is None:
-            period = await cls._new_period(session, game_type)
-        if await cls._ensure_period_seed(session, period):
-            await session.commit()
-            await session.refresh(period)
+            period = cls._new_period(session, game_type)
+        if cls._ensure_period_seed(session, period):
+            session.commit()
+            session.refresh(period)
 
         now = datetime.now(timezone.utc)
         remaining = max(0, int((_as_utc(period.end_time) - now).total_seconds()))
         if remaining <= PERIOD_SEAL_WINDOW_SECONDS and period.status == "OPEN":
             period.status = "SEALED"
-            await session.commit()
-            await session.refresh(period)
+            session.commit()
+            session.refresh(period)
         return period
 
     @classmethod
-    async def settle_expired_periods(cls, session: AsyncSession, game_type: Optional[str] = None) -> List[Dict[str, Any]]:
+    def settle_expired_periods(cls, session: Session, game_type: Optional[str] = None) -> List[Dict[str, Any]]:
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         query = select(LotteryPeriod.id).where(
             LotteryPeriod.status.in_(("OPEN", "SEALED")),
@@ -237,22 +257,22 @@ class LotteryService:
         ).order_by(LotteryPeriod.end_time)
         if game_type:
             query = query.where(LotteryPeriod.game_type == game_type)
-        period_ids = (await session.execute(query)).scalars().all()
+        period_ids = session.execute(query).scalars().all()
         results = []
         for period_id in period_ids:
             try:
-                period = await session.get(LotteryPeriod, period_id)
-                result = await cls._settle_period(session, period) if period else None
+                period = session.get(LotteryPeriod, period_id)
+                result = cls._settle_period(session, period) if period else None
                 if result:
                     results.append(result)
             except Exception as exc:
-                await session.rollback()
+                session.rollback()
                 logger.exception("Lottery settlement failed for period_id=%s (%s)", period_id, type(exc).__name__)
         return results
 
     @classmethod
-    async def _settle_period(cls, session: AsyncSession, period: LotteryPeriod) -> Optional[Dict[str, Any]]:
-        locked = (await session.execute(select(LotteryPeriod).where(LotteryPeriod.id == period.id).with_for_update())).scalars().first()
+    def _settle_period(cls, session: Session, period: LotteryPeriod) -> Optional[Dict[str, Any]]:
+        locked = session.execute(select(LotteryPeriod).where(LotteryPeriod.id == period.id).with_for_update()).scalars().first()
         if not locked or locked.status == "SETTLED":
             return None
         if _as_utc(locked.end_time) > datetime.now(timezone.utc):
@@ -260,17 +280,17 @@ class LotteryService:
         if locked.game_type == "trx_1min":
             return None
 
-        await cls._ensure_period_seed(session, locked)
+        cls._ensure_period_seed(session, locked)
         draw = cls._draw_result(locked)
         locked.result_number = draw["number"]
         locked.result_color = draw["color"]
         locked.result_size = draw["size"]
         locked.extra_data = draw["extra"]
         locked.status = "SETTLED"
-        bets = (await session.execute(select(LotteryBet).where(
+        bets = session.execute(select(LotteryBet).where(
             LotteryBet.period_id == locked.id,
             LotteryBet.status == "PENDING",
-        ).with_for_update())).scalars().all()
+        ).with_for_update()).scalars().all()
 
         wallet_updates = {}
         bet_updates = []
@@ -297,9 +317,9 @@ class LotteryService:
                 },
             })
             if payout > 0:
-                wallet = (await session.execute(select(Wallet).where(Wallet.user_id == bet.user_id).with_for_update())).scalars().first()
+                wallet = session.execute(select(Wallet).where(Wallet.user_id == bet.user_id).with_for_update()).scalars().first()
                 if wallet:
-                    await WalletLedgerService.post(
+                    WalletLedgerService.post(
                         session, wallet.id, "cash_balance", payout, WalletEntryType.BET_PAYOUT.value,
                         transaction_id=f"lottery-payout-{bet.id}", reference_type="LOTTERY_BET",
                         reference_id=str(bet.id), idempotency_key=f"lottery-payout-{bet.id}",
@@ -332,11 +352,9 @@ class LotteryService:
                 for user_id, wallet in wallet_updates.items()
             ],
         }
-        await session.commit()
-        # Read from `result`, not `locked`: attributes expire on commit and a lazy
-        # reload is not possible on an AsyncSession.
-        delete_prefix(f"lottery:current:{result['gameType']}")
-        delete_prefix(f"lottery:history:{result['gameType']}:")
+        session.commit()
+        delete_prefix(f"lottery:current:{locked.game_type}")
+        delete_prefix(f"lottery:history:{locked.game_type}:")
         return result
 
     @staticmethod
@@ -462,7 +480,7 @@ class LotteryService:
             raise BadRequestException("Selection is not valid for this game and market")
 
     @classmethod
-    async def place_bet(cls, session: AsyncSession, user_id: int, req: LotteryBetRequest, idempotency_key: Optional[str] = None) -> LotteryBetResponse:
+    def place_bet(cls, session: Session, user_id: int, req: LotteryBetRequest, idempotency_key: Optional[str] = None) -> LotteryBetResponse:
         game_type = req.gameType.strip().lower()
         cls.get_duration(game_type)
         bet_type = req.betType.upper()
@@ -475,37 +493,37 @@ class LotteryService:
         }, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
         if idempotency_key:
-            existing = (await session.execute(select(LotteryBet).where(
+            existing = session.execute(select(LotteryBet).where(
                 LotteryBet.user_id == user_id,
                 LotteryBet.idempotency_key == idempotency_key,
-            ))).scalars().first()
+            )).scalars().first()
             if existing:
                 if existing.request_hash != request_hash:
                     raise BadRequestException("Idempotency key was already used for a different wager")
-                wallet = (await session.execute(select(Wallet).where(Wallet.user_id == user_id))).scalars().first()
+                wallet = session.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().first()
                 return cls._bet_response(existing, wallet)
 
-        period = (await session.execute(select(LotteryPeriod).where(
+        period = session.execute(select(LotteryPeriod).where(
             LotteryPeriod.game_type == game_type,
             LotteryPeriod.issue_number == req.issueNumber,
-        ).with_for_update())).scalars().first()
+        ).with_for_update()).scalars().first()
         if not period:
             raise BadRequestException("The requested game issue does not exist")
         if period.status != "OPEN" or (_as_utc(period.end_time) - datetime.now(timezone.utc)).total_seconds() <= PERIOD_SEAL_WINDOW_SECONDS:
             raise BadRequestException("Current issue is sealed. Please wait for the next round.")
 
         gross = _money(req.amount * req.multiple)
-        max_bet = (await session.execute(select(Game.max_bet).where(
+        max_bet = session.execute(select(Game.max_bet).where(
             Game.id == game_type,
             Game.status == "ACTIVE",
-        ))).scalar_one_or_none()
+        )).scalar_one_or_none()
         if max_bet is None:
             raise AppException(status=503, message="Game betting limit is not configured", message_code="ERR_GAME_CONFIG")
         if gross > Decimal(max_bet):
             raise BadRequestException("Total wager exceeds this game's maximum bet")
         fee = _money(gross * BET_FEE_RATE)
         net = gross - fee
-        wallet = (await session.execute(select(Wallet).where(Wallet.user_id == user_id).with_for_update())).scalars().first()
+        wallet = session.execute(select(Wallet).where(Wallet.user_id == user_id).with_for_update()).scalars().first()
         if not wallet:
             raise BadRequestException("User wallet not found")
         # The balance shown in the game UI is cash + bonus. Spend cash first,
@@ -521,13 +539,13 @@ class LotteryService:
         ledger_key = idempotency_key or f"lottery-bet-{uuid.uuid4().hex}"
         ledger_id = f"lottery-bet-{hashlib.sha256(ledger_key.encode()).hexdigest()[:32]}"
         if cash_stake:
-            await WalletLedgerService.post(
+            WalletLedgerService.post(
                 session, wallet.id, "cash_balance", -cash_stake, WalletEntryType.BET_DEBIT.value,
                 transaction_id=ledger_id, reference_type="LOTTERY_BET",
                 reference_id=ledger_id, idempotency_key=ledger_id,
             )
         if bonus_stake:
-            await WalletLedgerService.post(
+            WalletLedgerService.post(
                 session, wallet.id, "bonus_balance", -bonus_stake, WalletEntryType.BET_DEBIT.value,
                 transaction_id=ledger_id, reference_type="LOTTERY_BET",
                 reference_id=ledger_id, idempotency_key=ledger_id,
@@ -553,7 +571,7 @@ class LotteryService:
         )
         session.add(bet)
 
-        user = (await session.execute(select(User).where(User.id == user_id))).scalars().first()
+        user = session.execute(select(User).where(User.id == user_id)).scalars().first()
         if user and user.agent_id:
             session.add(AffiliateCommission(
                 user_id=user.agent_id,
@@ -564,25 +582,22 @@ class LotteryService:
                 commission_amount=_money(gross * Decimal("0.006")),
                 status="UNCLAIMED",
             ))
-        vip = (await session.execute(select(UserVipProgress).where(UserVipProgress.user_id == user_id).with_for_update())).scalars().first()
+        vip = session.execute(select(UserVipProgress).where(UserVipProgress.user_id == user_id).with_for_update()).scalars().first()
         if vip:
             vip.current_experience += int(gross * 100)
 
         try:
-            await session.commit()
-            await session.refresh(bet)
-            # Commit expires `wallet`; reload it here because _bet_response reads
-            # wallet.total_balance synchronously (no lazy load on AsyncSession).
-            await session.refresh(wallet)
+            session.commit()
+            session.refresh(bet)
         except IntegrityError:
-            await session.rollback()
+            session.rollback()
             if idempotency_key:
-                existing = (await session.execute(select(LotteryBet).where(
+                existing = session.execute(select(LotteryBet).where(
                     LotteryBet.user_id == user_id,
                     LotteryBet.idempotency_key == idempotency_key,
-                ))).scalars().first()
+                )).scalars().first()
                 if existing and existing.request_hash == request_hash:
-                    current_wallet = (await session.execute(select(Wallet).where(Wallet.user_id == user_id))).scalars().first()
+                    current_wallet = session.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().first()
                     return cls._bet_response(existing, current_wallet)
             raise BadRequestException("Wager could not be committed; please refresh the issue and retry") from None
         return cls._bet_response(bet, wallet)
@@ -602,13 +617,13 @@ class LotteryService:
         )
 
     @classmethod
-    async def get_period_response(cls, session: AsyncSession, game_type: str) -> LotteryPeriodResponse:
+    def get_period_response(cls, session: Session, game_type: str) -> LotteryPeriodResponse:
         game_type = game_type.strip().lower()
-        period = await cls.get_or_create_current_period(session, game_type)
+        period = cls.get_or_create_current_period(session, game_type)
         now = datetime.now(timezone.utc)
         period_end = _as_utc(period.end_time)
         server_now = datetime.now(timezone.utc)
-        history = await cls.get_history(session, game_type, limit=1)
+        history = cls.get_history(session, game_type, limit=1)
         return LotteryPeriodResponse(
             id=period.id,
             gameType=period.game_type,
@@ -657,14 +672,14 @@ class LotteryService:
         ]
 
     @classmethod
-    async def get_history(cls, session: AsyncSession, game_type: str, limit: int = 20) -> List[LotteryHistoryItem]:
+    def get_history(cls, session: Session, game_type: str, limit: int = 20) -> List[LotteryHistoryItem]:
         game_type = game_type.strip().lower()
         cls.get_duration(game_type)
-        async def load():
-            periods = (await session.execute(select(LotteryPeriod).where(
+        def load():
+            periods = session.execute(select(LotteryPeriod).where(
                 LotteryPeriod.game_type == game_type,
                 LotteryPeriod.status == "SETTLED",
-            ).order_by(desc(LotteryPeriod.end_time)).limit(limit))).scalars().all()
+            ).order_by(desc(LotteryPeriod.end_time)).limit(limit)).scalars().all()
             return [LotteryHistoryItem(
                 issueNumber=p.issue_number,
                 number=p.result_number if p.result_number is not None else 0,
@@ -676,14 +691,14 @@ class LotteryService:
                 serverSeed=p.server_seed,
                 time=p.end_time.strftime("%H:%M:%S"),
             ).model_dump() for p in periods]
-        rows = await cache_json(f"lottery:history:{game_type}:{limit}", 3, load)
+        rows = cache_json(f"lottery:history:{game_type}:{limit}", 3, load)
         return [LotteryHistoryItem.model_validate(row) for row in rows]
 
     @classmethod
-    async def tick(cls, session: AsyncSession) -> List[Dict[str, Any]]:
+    def tick(cls, session: Session) -> List[Dict[str, Any]]:
         """Advance all local game periods and return events for WebSocket fanout."""
         events = []
-        for result in await cls.settle_expired_periods(session):
+        for result in cls.settle_expired_periods(session):
             bet_updates = result.pop("betUpdates", [])
             wallet_updates = result.pop("walletUpdates", [])
             events.extend(
@@ -696,12 +711,12 @@ class LotteryService:
 
         for game_type in LIVE_GAME_TYPES:
             _, _, _, issue_number = cls._period_window(game_type)
-            period = (await session.execute(select(LotteryPeriod).where(
+            period = session.execute(select(LotteryPeriod).where(
                 LotteryPeriod.game_type == game_type,
                 LotteryPeriod.issue_number == issue_number,
-            ))).scalars().first()
+            )).scalars().first()
             if period is None:
-                period = await cls._new_period(session, game_type)
+                period = cls._new_period(session, game_type)
                 events.append({"code": "LOTTERY_PERIOD", "data": {
                     "gameType": game_type,
                     "issueNumber": period.issue_number,
@@ -714,9 +729,7 @@ class LotteryService:
             remaining = int((_as_utc(period.end_time) - datetime.now(timezone.utc)).total_seconds())
             if period.status == "OPEN" and remaining <= PERIOD_SEAL_WINDOW_SECONDS:
                 period.status = "SEALED"
-                await session.commit()
-                # Commit expires `period`; reload before reading attributes below.
-                await session.refresh(period)
+                session.commit()
                 events.append({"code": "LOTTERY_PERIOD", "data": {
                     "gameType": game_type,
                     "issueNumber": period.issue_number,
@@ -732,8 +745,8 @@ class LotteryService:
         return events
 
     @classmethod
-    async def get_trend(cls, session: AsyncSession, game_type: str) -> Dict[str, Any]:
-        history = await cls.get_history(session, game_type, limit=50)
+    def get_trend(cls, session: Session, game_type: str) -> Dict[str, Any]:
+        history = cls.get_history(session, game_type, limit=50)
         normalized = game_type.strip().lower()
         if normalized.startswith("k3_"):
             number_range = range(3, 19)
@@ -764,15 +777,15 @@ class LotteryService:
         return trend
 
     @classmethod
-    async def get_changlong(cls, session: AsyncSession) -> List[ChangLongItem]:
+    def get_changlong(cls, session: Session) -> List[ChangLongItem]:
         streaks = []
         for game_type in ("wingo_30s", "wingo_1min", "wingo_3min", "trx_1min"):
             if game_type == "trx_1min":
                 continue
-            history = await cls.get_history(session, game_type, limit=15)
+            history = cls.get_history(session, game_type, limit=15)
             if len(history) < 2:
                 continue
-            current = await cls.get_or_create_current_period(session, game_type)
+            current = cls.get_or_create_current_period(session, game_type)
             for attr, label in (("color", None), ("size", None)):
                 first = history[0].color if attr == "color" else history[0].size
                 if attr == "color" and first not in ("red", "green", "red_violet", "green_violet"):
@@ -790,11 +803,11 @@ class LotteryService:
         return streaks
 
     @classmethod
-    async def get_my_bets(cls, session: AsyncSession, user_id: int, game_type: Optional[str] = None, limit: int = 20) -> List[LotteryMyBetItem]:
+    def get_my_bets(cls, session: Session, user_id: int, game_type: Optional[str] = None, limit: int = 20) -> List[LotteryMyBetItem]:
         query = select(LotteryBet).where(LotteryBet.user_id == user_id)
         if game_type:
             query = query.where(LotteryBet.game_type == game_type.strip().lower())
-        bets = (await session.execute(query.order_by(desc(LotteryBet.placed_at)).limit(limit))).scalars().all()
+        bets = session.execute(query.order_by(desc(LotteryBet.placed_at)).limit(limit)).scalars().all()
         return [LotteryMyBetItem(
             betId=b.id,
             issueNumber=b.issue_number,

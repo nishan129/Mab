@@ -128,37 +128,36 @@ async def place_lottery_bet(
 
 
 @router.get("/history")
-async def get_lottery_history(
-        game_type: str = Query("wingo_1min", alias="gameType"),
-        limit: int = Query(20, ge=1, le=100),
-        db: Session = Depends(get_db)
-    ):
-    history = await LotteryService.get_history(db, game_type, limit=limit)
+def get_lottery_history(
+    game_type: str = Query("wingo_1min", alias="gameType"),
+    limit: int = Query(20, ge=1, le=100),
+    db: Session = Depends(get_db)
+):
+    history = LotteryService.get_history(db, game_type, limit=limit)
     return success_response(data=[h.model_dump() for h in history])
 
 
 @router.get("/trend")
-async def get_lottery_trend(
-    
+def get_lottery_trend(
     game_type: str = Query("wingo_1min", alias="gameType"),
     db: Session = Depends(get_db)
 ):
-    trend = await LotteryService.get_trend(db, game_type)
+    trend = LotteryService.get_trend(db, game_type)
     return success_response(data=trend)
 
 
 @router.get("/changlong")
-async def get_changlong_streaks(db: Session = Depends(get_db)):
-    streaks = await LotteryService.get_changlong(db)
+def get_changlong_streaks(db: Session = Depends(get_db)):
+    streaks = LotteryService.get_changlong(db)
     return success_response(data=[s.model_dump() for s in streaks])
 
 
 @router.get("/my-bets")
-async def get_my_lottery_bets(
+def get_my_lottery_bets(
     game_type: Optional[str] = Query(None, alias="gameType"),
     limit: int = Query(20, ge=1, le=50),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    bets = await LotteryService.get_my_bets(db, current_user.id, game_type=game_type, limit=limit)
+    bets = LotteryService.get_my_bets(db, current_user.id, game_type=game_type, limit=limit)
     return success_response(data=[b.model_dump() for b in bets])

@@ -6,7 +6,6 @@ import logging
 import threading
 import time
 from typing import Any
-import inspect
 
 from app.config import settings
 
@@ -84,12 +83,10 @@ def delete_prefix(prefix: str) -> None:
             _memory.pop(key, None)
 
 
-async def cache_json(key, ttl_seconds, loader):
+def cache_json(key: str, ttl_seconds: int, compute):
     cached = get_json(key)
     if cached is not None:
         return cached
-    value = loader()
-    if inspect.isawaitable(value):
-        value = await value
+    value = compute()
     set_json(key, value, ttl_seconds)
     return value
