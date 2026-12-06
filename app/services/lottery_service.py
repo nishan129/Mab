@@ -2,7 +2,6 @@ import hashlib
 import hmac
 import json
 import logging
-import secrets
 import uuid
 from decimal import Decimal, ROUND_HALF_UP
 from datetime import datetime, timezone
@@ -27,7 +26,7 @@ from app.schemas.lottery import (
     LotteryMyBetItem,
     LotteryPeriodResponse,
 )
-from app.random_utils import randbelow
+from app.services.lottery_rng import SeededStream, uniform_int, new_seed, commitment
 from app.services.runtime_cache import cache_json, delete_prefix
 from app.services.wallet_ledger_service import WalletLedgerService
 
@@ -119,7 +118,7 @@ class LotteryService:
 
     @staticmethod
     def _seed_commitment(seed: str) -> str:
-        return hashlib.sha256(bytes.fromhex(seed)).hexdigest()
+        return commitment(seed)
 
     @classmethod
     def _ensure_period_seed(cls, session: Session, period: LotteryPeriod) -> bool:
@@ -132,7 +131,7 @@ class LotteryService:
             except ValueError:
                 valid_seed = False
         if not valid_seed:
-            seed = secrets.token_hex(32)
+            seed = new_seed()          # was: secrets.token_hex(32)
             period.server_seed = seed
             period.seed_commitment = cls._seed_commitment(seed)
             session.flush()
@@ -145,22 +144,7 @@ class LotteryService:
 
     @staticmethod
     def _draw_int(seed: str, game_type: str, issue_number: str, label: str, upper: int) -> int:
-        if upper <= 0:
-            raise ValueError("upper must be positive")
-        key = bytes.fromhex(seed)
-        message = f"{game_type}:{issue_number}:{label}".encode("utf-8")
-        counter = 0
-        block = b""
-
-        def next_byte() -> int:
-            nonlocal counter, block
-            if not block:
-                block = hmac.new(key, message + counter.to_bytes(8, "big"), hashlib.sha256).digest()
-                counter += 1
-            value, block = block[0], block[1:]
-            return value
-
-        return randbelow(upper, next_byte)
+        return uniform_int(SeededStream(seed, game_type, issue_number, label), upper)
 
     @classmethod
     def _draw_result(cls, period: LotteryPeriod) -> Dict[str, Any]:
@@ -187,19 +171,12 @@ class LotteryService:
             total = sum(dice)
             return {"number": total, "color": "odd" if total % 2 else "even", "size": "small" if total <= 10 else "big", "extra": json.dumps({"dice": dice, "sum": total}, separators=(",", ":"))}
 
-        # Retain deterministic settlement for legacy MotoRace rounds created before retirement.
-        # MotoRace is excluded from GAME_DURATIONS, so this path cannot create new rounds.
-        if game_type == "motorace_1min":
-            positions = [cls._draw_int(period.server_seed, game_type, period.issue_number, f"rank-{i}", 10) for i in range(1, 4)]
-            first = positions[0]
-            return {"number": first, "color": "odd" if first % 2 else "even", "size": "small" if first < 6 else "big", "extra": json.dumps({"ranks": positions}, separators=(",", ":"))}
-
         raise AppException(status=503, message="No result engine is configured for this game", message_code="ERR_GAME_ENGINE_UNAVAILABLE")
 
     @classmethod
     def _new_period(cls, session: Session, game_type: str, now_ts: Optional[int] = None) -> LotteryPeriod:
         _, start_time, end_time, issue_number = cls._period_window(game_type, now_ts)
-        seed = secrets.token_hex(32)
+        seed = new_seed()
         period = LotteryPeriod(
             game_type=game_type,
             issue_number=issue_number,
