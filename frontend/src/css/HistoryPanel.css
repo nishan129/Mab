@@ -1,0 +1,322 @@
+/*
+ * HistoryPanel: modern layout layer.
+ *
+ * Theme-safe by design:
+ *  - No hard-coded colors and no background/color overrides on elements that
+ *    your existing lt-* styles already color (dots, badges, dice, digits, tones).
+ *  - Lines and soft fills are derived from the current text color with color-mix,
+ *    so they follow whatever theme the page is using.
+ *  - Selectors are scoped under .lt-history so nothing leaks to other lottery UI.
+ */
+
+.lt-history {
+  --m-line: color-mix(in srgb, currentColor 12%, transparent);
+  --m-soft: color-mix(in srgb, currentColor 6%, transparent);
+  --m-hover: color-mix(in srgb, currentColor 10%, transparent);
+  --m-radius: 16px;
+}
+
+/* ───────── header: tabs + refresh ───────── */
+
+.lt-history .lt-m-head {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.75rem 0.75rem 0.5rem;
+}
+.lt-history .lt-m-head .lt-history-tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+}
+.lt-history .lt-m-head .lt-refresh {
+  flex: 0 0 auto;
+  width: 2.5rem;
+  height: 2.5rem;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 12px;
+  border: 1px solid var(--m-line);
+  transition: background-color 0.15s ease, transform 0.15s ease;
+}
+.lt-history .lt-m-head .lt-refresh:hover { background-color: var(--m-hover); }
+.lt-history .lt-m-head .lt-refresh:active { transform: scale(0.94); }
+.lt-history .lt-m-head .lt-refresh:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.lt-history .lt-swap { padding: 0.25rem 0.75rem 0.9rem; }
+
+/* ───────── shared table shell ───────── */
+
+.lt-history .lt-htable,
+.lt-history .lt-game-history {
+  border: 1px solid var(--m-line);
+  border-radius: var(--m-radius);
+  overflow: hidden;
+}
+
+.lt-history .lt-hhead,
+.lt-history .lt-game-history-head {
+  display: grid;
+  align-items: center;
+  padding: 0.7rem 1rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-align: center;
+  background-color: var(--m-soft);
+}
+.lt-history .lt-hhead span,
+.lt-history .lt-game-history-head span { opacity: 0.75; }
+
+.lt-history .lt-hrow,
+.lt-history .lt-game-history-row {
+  display: grid;
+  align-items: center;
+  padding: 0.65rem 1rem;
+  text-align: center;
+  font-size: 0.85rem;
+  border-top: 1px solid var(--m-line);
+  transition: background-color 0.15s ease;
+}
+.lt-history .lt-hrow:hover,
+.lt-history .lt-game-history-row:hover { background-color: var(--m-hover); }
+
+.lt-history .lt-hhead > :first-child,
+.lt-history .lt-hrow > :first-child,
+.lt-history .lt-game-history-head > :first-child,
+.lt-history .lt-game-history-row > :first-child { text-align: left; }
+
+.lt-history .lt-hrow .period,
+.lt-history .lt-history-period {
+  font-variant-numeric: tabular-nums;
+  font-size: 0.8rem;
+}
+.lt-history .lt-hrow .num { font-size: 1.1rem; font-weight: 800; }
+.lt-history .lt-hrow .dot-cell { display: grid; place-items: center; }
+
+/* ───────── column layouts ───────── */
+
+.lt-history .lt-htable .lt-hhead,
+.lt-history .lt-htable .lt-hrow {
+  grid-template-columns: minmax(0, 1.7fr) minmax(0, 0.8fr) minmax(0, 1fr) minmax(0, 0.6fr);
+  column-gap: 0.5rem;
+}
+
+.lt-history .lt-game-history.k3 .lt-game-history-head,
+.lt-history .lt-game-history.k3 .lt-game-history-row {
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 0.55fr) minmax(0, 0.85fr) minmax(0, 0.85fr) minmax(0, 1.5fr);
+  column-gap: 0.5rem;
+}
+.lt-history .lt-game-history.fived .lt-game-history-head,
+.lt-history .lt-game-history.fived .lt-game-history-row {
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 2fr) minmax(0, 0.9fr);
+  column-gap: 0.5rem;
+}
+
+.lt-history .lt-history-total { font-size: 1.05rem; font-weight: 800; }
+
+/* shape and spacing only: colors stay with your existing styles */
+.lt-history .lt-history-digits,
+.lt-history .lt-history-badges,
+.lt-history .lt-history-dice {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
+}
+.lt-history .lt-history-digits i {
+  display: inline-grid;
+  place-items: center;
+  width: 1.65rem;
+  height: 1.65rem;
+  border-radius: 50%;
+  font-style: normal;
+  font-size: 0.8rem;
+  font-weight: 800;
+}
+.lt-history .lt-class-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 2rem;
+  padding: 0.2rem 0.6rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.lt-history .lt-history-error {
+  margin: 0 0 0.6rem;
+  padding: 0.6rem 0.8rem;
+  border-radius: 12px;
+  border: 1px solid currentColor;
+  font-size: 0.8rem;
+}
+
+/* ───────── pagination ───────── */
+
+.lt-history .lt-history-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.9rem;
+  padding: 0.9rem 0 0.1rem;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+.lt-history .lt-history-pagination button {
+  width: 2.25rem;
+  height: 2.25rem;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 12px;
+  border: 1px solid var(--m-line);
+  font-size: 1.1rem;
+  line-height: 1;
+  transition: background-color 0.15s ease, transform 0.15s ease;
+}
+.lt-history .lt-history-pagination button:hover:not(:disabled) { background-color: var(--m-hover); }
+.lt-history .lt-history-pagination button:active:not(:disabled) { transform: scale(0.94); }
+.lt-history .lt-history-pagination button:disabled { cursor: not-allowed; }
+.lt-history .lt-history-pagination button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+/* ───────── my bets ───────── */
+
+.lt-history .lt-bets {
+  display: grid;
+  gap: 0.5rem;
+}
+.lt-history .lt-bet-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.8rem 1rem;
+  border: 1px solid var(--m-line);
+  border-radius: 14px;
+  transition: background-color 0.15s ease;
+}
+.lt-history .lt-bet-row:hover { background-color: var(--m-hover); }
+.lt-history .lt-bet-row > div { display: grid; gap: 0.2rem; min-width: 0; }
+.lt-history .lt-bet-row .end { justify-items: end; text-align: right; }
+.lt-history .lt-bet-row small { font-size: 0.72rem; }
+.lt-history .lt-bet-row > div:first-child small {
+  opacity: 0.7;
+  font-variant-numeric: tabular-nums;
+}
+/* status becomes a pill; its border follows the status text color you already set */
+.lt-history .lt-bet-row .end small {
+  padding: 0.12rem 0.6rem;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-weight: 700;
+}
+
+/* ───────── trend ───────── */
+
+.lt-history .lt-chart { padding: 0.25rem 0.25rem 0; }
+.lt-history .lt-m-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+.lt-history .lt-m-section-head .lt-chart-title { margin: 0; font-weight: 700; }
+.lt-history .lt-m-section-head small { opacity: 0.7; font-size: 0.75rem; }
+
+.lt-history .lt-bars {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 0.4rem;
+  align-items: end;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid var(--m-line);
+}
+.lt-history .lt-bar {
+  display: grid;
+  justify-items: center;
+  gap: 0.35rem;
+  font-size: 0.72rem;
+}
+.lt-history .lt-bar b { font-weight: 700; }
+.lt-history .lt-bar-track {
+  position: relative;
+  width: 100%;
+  max-width: 1.6rem;
+  height: 7rem;
+  overflow: hidden;
+  border-radius: 999px;
+}
+.lt-history .lt-bar-track i {
+  position: absolute;
+  inset: auto 0 0 0;
+  height: calc(var(--v, 0) * 100%);
+  transform: none;
+  border-radius: inherit;
+  transition: height 0.5s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.lt-history .lt-recent { margin-top: 1.25rem; }
+.lt-history .lt-recent h3 {
+  margin: 0 0 0.6rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+  opacity: 0.75;
+}
+.lt-history .lt-m-draws {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.lt-history .lt-m-draws .lt-draw {
+  display: inline-grid;
+  place-items: center;
+  width: 2.1rem;
+  height: 2.1rem;
+  border-radius: 50%;
+  font-size: 0.85rem;
+  font-weight: 800;
+}
+
+/* ───────── small screens ───────── */
+
+@media (max-width: 480px) {
+  .lt-history .lt-m-head { padding: 0.6rem 0.5rem 0.4rem; gap: 0.5rem; }
+  .lt-history .lt-swap { padding: 0.25rem 0.5rem 0.75rem; }
+  .lt-history .lt-hhead,
+  .lt-history .lt-hrow,
+  .lt-history .lt-game-history-head,
+  .lt-history .lt-game-history-row { padding: 0.6rem 0.6rem; font-size: 0.78rem; }
+  .lt-history .lt-hrow .period,
+  .lt-history .lt-history-period { font-size: 0.7rem; }
+  .lt-history .lt-history-digits i { width: 1.35rem; height: 1.35rem; font-size: 0.7rem; }
+  .lt-history .lt-history-dice { gap: 0.2rem; }
+  .lt-history .lt-bar-track { height: 5.5rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lt-history * { transition: none !important; }
+}
+
+/* ───────── loading the next page: keep rows visible, just soften them ───────── */
+
+/* K3 + 5D: same background theme as WinGo */
+.lt-history .lt-game-history-wrap,
+.lt-history .lt-game-history,
+.lt-history .lt-history-pagination {
+  background: var(--lt-surface);
+}
+
+/* WinGo's header has no fill of its own, just a divider line */
+.lt-history .lt-game-history-head {
+  background: transparent;
+  border-bottom: 1px solid var(--lt-line);
+}
