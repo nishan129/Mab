@@ -1,6 +1,9 @@
 import { ApiResponse } from '../types';
 
 class ApiClient {
+  private refreshInFlight: Promise<boolean> | null = null;
+  private authGeneration = 0;
+
   private getHeaders(): HeadersInit {
     const headers: HeadersInit = {
       'Content-Type': 'application/json',
@@ -9,7 +12,12 @@ class ApiClient {
   }
 
   public async request<T = any>(endpoint: string, options: RequestInit = {}): Promise<T> {
+    return this.execute<T>(endpoint, options, true);
+  }
+
+  private async execute<T>(endpoint: string, options: RequestInit, canRefresh: boolean): Promise<T> {
     const url = endpoint.startsWith('http') ? endpoint : endpoint;
+    const generationAtStart = this.authGeneration;
     const startedAt = performance.now();
     let response: Response;
     try {
@@ -24,6 +32,15 @@ class ApiClient {
     } catch (error) {
       console.info(`[api.timing] ${options.method || 'GET'} ${endpoint} failed after ${(performance.now() - startedAt).toFixed(1)}ms`);
       throw error;
+    }
+
+    if (response.status === 401) {
+      if (canRefresh && endpoint !== '/api/auth/refresh') {
+        const refreshed = generationAtStart !== this.authGeneration || await this.refreshSession();
+        if (refreshed) return this.execute<T>(endpoint, options, false);
+      }
+      this.expireSession();
+      throw new Error('Session expired. Please log in again.');
     }
     if (response.status === 304) {
       console.info(`[api.timing] ${options.method || 'GET'} ${endpoint} http_status=304 duration_ms=${(performance.now() - startedAt).toFixed(1)}`);
@@ -57,9 +74,7 @@ class ApiClient {
 
     // Check application level status codes
     if (data.status === 2) {
-      // Session expired / unauthorized
-      localStorage.removeItem('7e_user');
-      window.dispatchEvent(new Event('auth-expired'));
+      this.expireSession();
       throw new Error(data.message || 'Session expired. Please log in again.');
     }
 
@@ -74,6 +89,33 @@ class ApiClient {
     }
 
     return data.data as T;
+  }
+
+  private refreshSession(): Promise<boolean> {
+    if (!this.refreshInFlight) {
+      this.refreshInFlight = (async () => {
+        try {
+          const response = await fetch('/api/auth/refresh', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+          });
+          if (!response.ok) return false;
+          const body = await response.json().catch(() => null);
+          if (body?.status !== 200) return false;
+          this.authGeneration += 1;
+          return true;
+        } catch {
+          return false;
+        }
+      })().finally(() => { this.refreshInFlight = null; });
+    }
+    return this.refreshInFlight;
+  }
+
+  private expireSession(): void {
+    localStorage.removeItem('7e_user');
+    window.dispatchEvent(new Event('auth-expired'));
   }
 
   public get<T = any>(endpoint: string, headers?: HeadersInit): Promise<T> {

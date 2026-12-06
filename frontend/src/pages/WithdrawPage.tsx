@@ -90,11 +90,15 @@ export const WithdrawPage: React.FC = () => {
     }
 
     if (!window.confirm(`Submit a withdrawal request for ₹${amount.toFixed(2)} to the selected destination? The amount will be reserved while an admin reviews it.`)) return;
+    let password = window.prompt('Re-enter your account password to verify this withdrawal.');
+    if (password === null || !password.trim()) return;
 
     setErrorMsg(null);
     setIsSubmitting(true);
     try {
-      const res = await walletService.applyWithdrawal(amount, selectedPayTypeId);
+      const verification = await walletService.stepUp(password);
+      password = '';
+      const res = await walletService.applyWithdrawal(amount, selectedPayTypeId, verification.token);
       setSuccessMsg(res.message || 'Withdrawal application submitted successfully!');
       confetti({ particleCount: 75, spread: 65, origin: { y: 0.6 } });
       // The withdrawal is already committed at this point. A failed balance
@@ -104,6 +108,7 @@ export const WithdrawPage: React.FC = () => {
         navigate('/history?tab=orders&filter=WITHDRAWAL');
       }, 2500);
     } catch (e: any) {
+      password = '';
       setErrorMsg(e.message || 'Failed to submit withdrawal request.');
     } finally {
       setIsSubmitting(false);

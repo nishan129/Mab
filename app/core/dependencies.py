@@ -61,6 +61,9 @@ def get_current_user(
     if user.status in ["BANNED", "RESTRICTED"]:
         raise AccountHoldException()
 
+    # Used by logout and password change to revoke this login's refresh family.
+    user.auth_family_id = payload.get("family_id")
+
     # Check Responsible Gambling Self-Exclusion
     compliance_guard.check_self_exclusion(db, user.id)
 

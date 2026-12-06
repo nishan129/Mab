@@ -1,17 +1,18 @@
-import uuid
 import logging
 import time
 import hashlib
 import hmac
 import re
+import secrets
+import uuid
 from datetime import datetime, timedelta
 from typing import Optional, Dict, Any
 from sqlalchemy.orm import Session, selectinload
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.models.user import User, UserCredential
-from app.models.auth_state import SmsOtpChallenge
+from app.models.auth_state import SmsOtpChallenge, RefreshToken, StepUpToken
 from app.models.wallet import Wallet
 from app.models.vip import VipLevel, UserVipProgress
 from app.schemas.auth import (
@@ -23,11 +24,12 @@ from app.schemas.auth import (
     WalletSnapshot,
     VipInfo
 )
-from app.core.security import verify_password, get_password_hash, create_access_token, revoke_token
+from app.core.security import verify_password, get_password_hash, create_access_token, revoke_token, decode_token
 from app.core.exceptions import (
     AppException,
     BadRequestException,
-    AccountHoldException
+    AccountHoldException,
+    UnauthorizedException,
 )
 from app.core.compliance_guard import compliance_guard
 from app.config import settings
@@ -35,6 +37,123 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 class AuthService:
+    @staticmethod
+    def _token_hash(token: str) -> str:
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    @classmethod
+    def issue_refresh_token(cls, session: Session, user_id: int, family_id: str,
+                            ip: Optional[str], user_agent: Optional[str]) -> str:
+        token = secrets.token_urlsafe(48)
+        session.add(RefreshToken(
+            token_hash=cls._token_hash(token), user_id=user_id, family_id=family_id,
+            expires_at=datetime.utcnow() + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
+            ip=ip, user_agent=(user_agent or "")[:512] or None,
+        ))
+        session.commit()
+        return token
+
+    @classmethod
+    def rotate_refresh_token(cls, session: Session, raw_token: str, ip: Optional[str],
+                             user_agent: Optional[str]) -> Dict[str, Any]:
+        token_hash = cls._token_hash(raw_token)
+        row = session.execute(select(RefreshToken).where(
+            RefreshToken.token_hash == token_hash
+        ).with_for_update()).scalars().first()
+        if row is None:
+            raise UnauthorizedException("Refresh token is invalid")
+        now = datetime.utcnow()
+        if row.used_at is not None or row.revoked_at is not None:
+            family_id = row.family_id
+            session.rollback()
+            cls.revoke_refresh_family(session, family_id)
+            session.commit()
+            raise UnauthorizedException("Refresh token reuse detected; please sign in again")
+        if row.expires_at <= now:
+            raise UnauthorizedException("Refresh token has expired")
+
+        replacement = secrets.token_urlsafe(48)
+        replacement_hash = cls._token_hash(replacement)
+        changed = session.execute(update(RefreshToken).where(
+            RefreshToken.token_hash == token_hash,
+            RefreshToken.used_at.is_(None),
+            RefreshToken.revoked_at.is_(None),
+            RefreshToken.expires_at > now,
+        ).values(used_at=now, replaced_by=replacement_hash))
+        if changed.rowcount != 1:
+            session.rollback()
+            row = session.execute(select(RefreshToken).where(
+                RefreshToken.token_hash == token_hash
+            ).with_for_update()).scalars().first()
+            if row is not None and (row.used_at is not None or row.revoked_at is not None):
+                cls.revoke_refresh_family(session, row.family_id)
+                session.commit()
+            raise UnauthorizedException("Refresh token reuse detected; please sign in again")
+
+        user = session.get(User, row.user_id)
+        if user is None or user.status in {"BANNED", "RESTRICTED"}:
+            cls.revoke_refresh_family(session, row.family_id)
+            session.commit()
+            raise UnauthorizedException("Account cannot refresh this session")
+        session.add(RefreshToken(
+            token_hash=replacement_hash, user_id=row.user_id, family_id=row.family_id,
+            expires_at=now + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
+            ip=ip, user_agent=(user_agent or "")[:512] or None,
+        ))
+        session.commit()
+        access = create_access_token(user.id, role=user.role, mobile=user.mobile, family_id=row.family_id)
+        return {"refresh_token": replacement, "access_token": access}
+
+    @staticmethod
+    def revoke_refresh_family(session: Session, family_id: Optional[str], commit: bool = False) -> None:
+        if not family_id:
+            return
+        session.execute(update(RefreshToken).where(
+            RefreshToken.family_id == family_id,
+            RefreshToken.revoked_at.is_(None),
+        ).values(revoked_at=datetime.utcnow()))
+        if commit:
+            session.commit()
+
+    @classmethod
+    def create_step_up_token(cls, session: Session, user_id: int, password: str,
+                             ip: Optional[str]) -> str:
+        cred = session.execute(select(UserCredential).where(
+            UserCredential.user_id == user_id,
+            UserCredential.identity_type == "PHONE_PASSWORD",
+        )).scalars().first()
+        if not cred or not verify_password(password, cred.credential_hash or ""):
+            logger.warning("auth.step_up result=failure user_id=%s action=withdrawal ip=%s", user_id, ip or "-")
+            if cred:
+                session.rollback()
+            raise AppException(status=403, message="Password verification failed", message_code="ERR_STEP_UP_FAILED")
+        token = secrets.token_urlsafe(32)
+        session.add(StepUpToken(
+            token_hash=cls._token_hash(token), user_id=user_id, action="withdrawal",
+            expires_at=datetime.utcnow() + timedelta(minutes=settings.STEP_UP_TOKEN_EXPIRE_MINUTES),
+        ))
+        session.commit()
+        logger.info("auth.step_up result=success user_id=%s action=withdrawal ip=%s", user_id, ip or "-")
+        return token
+
+    @classmethod
+    def consume_step_up_token(cls, session: Session, user_id: int, token: str,
+                              action: str = "withdrawal", ip: Optional[str] = None) -> None:
+        now = datetime.utcnow()
+        changed = session.execute(update(StepUpToken).where(
+            StepUpToken.token_hash == cls._token_hash(token),
+            StepUpToken.user_id == user_id,
+            StepUpToken.action == action,
+            StepUpToken.used_at.is_(None),
+            StepUpToken.expires_at > now,
+        ).values(used_at=now))
+        if changed.rowcount != 1:
+            session.rollback()
+            logger.warning("auth.step_up_consume result=failure user_id=%s action=%s ip=%s", user_id, action, ip or "-")
+            raise AppException(status=403, message="Step-up verification is missing, expired, or already used", message_code="ERR_STEP_UP_REQUIRED")
+        session.commit()
+        logger.info("auth.step_up_consume result=success user_id=%s action=%s ip=%s", user_id, action, ip or "-")
+
     @staticmethod
     def _normalize_phone(value: str) -> str:
         digits = re.sub(r"\D", "", value or "")
@@ -333,5 +452,16 @@ class AuthService:
 
     @classmethod
     def logout(cls, token: str, session: Session) -> bool:
+        payload = decode_token(token)
+        if payload:
+            cls.revoke_refresh_family(session, payload.get("family_id"))
+        else:
+            try:
+                from jose import jwt
+                payload = jwt.decode(token, settings.SECRET_KEY.get_secret_value(), algorithms=[settings.ALGORITHM], options={"verify_exp": False})
+                cls.revoke_refresh_family(session, payload.get("family_id"))
+            except Exception:
+                payload = None
         revoke_token(token, session)
+        session.commit()
         return True

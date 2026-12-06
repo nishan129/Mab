@@ -6,7 +6,7 @@ from jose import jwt, JWTError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.config import settings
-from app.models.auth_state import RevokedToken
+from app.models.auth_state import RevokedToken, RefreshToken
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
@@ -28,7 +28,8 @@ def create_access_token(
     subject: Union[str, Any],
     role: str = "PLAYER",
     mobile: Optional[str] = None,
-    expires_delta: Optional[timedelta] = None
+    expires_delta: Optional[timedelta] = None,
+    family_id: Optional[str] = None,
 ) -> str:
     if expires_delta:
         expire = datetime.utcnow() + expires_delta
@@ -42,6 +43,8 @@ def create_access_token(
         "exp": expire,
         "iat": datetime.utcnow()
     }
+    if family_id:
+        to_encode["family_id"] = family_id
     encoded_jwt = jwt.encode(to_encode, settings.SECRET_KEY.get_secret_value(), algorithm=settings.ALGORITHM)
     return encoded_jwt
 
@@ -56,6 +59,14 @@ def decode_token(token: str, session: Optional[Session] = None) -> Optional[dict
             ).first()
             if revoked:
                 return None
+            family_id = payload.get("family_id")
+            if family_id:
+                revoked_family = session.execute(select(RefreshToken.token_hash).where(
+                    RefreshToken.family_id == family_id,
+                    RefreshToken.revoked_at.is_not(None),
+                ).limit(1)).first()
+                if revoked_family:
+                    return None
         return payload
     except (JWTError, ValueError, TypeError):
         return None

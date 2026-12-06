@@ -20,6 +20,7 @@ from app.schemas.user import (
 from app.core.dependencies import get_current_user
 from app.core.security import verify_password, get_password_hash
 from app.core.exceptions import BadRequestException
+from app.services.auth_service import AuthService
 
 router = APIRouter(prefix="/account", tags=["User Profile & Account"])
 
@@ -107,6 +108,7 @@ def update_password(
         raise BadRequestException("New password must be at least 6 characters")
 
     cred.credential_hash = get_password_hash(req.newPwd)
+    AuthService.revoke_refresh_family(db, getattr(current_user, "auth_family_id", None))
     db.commit()
     return success_response(message="Password changed successfully")
 

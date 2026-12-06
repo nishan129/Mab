@@ -13,12 +13,15 @@ class Settings(BaseSettings):
     SECRET_KEY: SecretStr
     WITHDRAWAL_ENCRYPTION_KEY: SecretStr | None = None
     ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7  # 7 Days token life
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
+    REFRESH_TOKEN_EXPIRE_DAYS: int = 30
+    STEP_UP_TOKEN_EXPIRE_MINUTES: int = 5
     
     # Database
     DATABASE_URL: SecretStr
     REDIS_URL: SecretStr | None = None
     AUTH_COOKIE_NAME: str = "sat_access_token"
+    REFRESH_COOKIE_NAME: str = "sat_refresh_token"
     AUTH_COOKIE_SECURE: bool = True
     PAYMENT_WEBHOOK_SECRET: SecretStr | None = None
     PAYMENT_STUB_ENABLED: bool = False

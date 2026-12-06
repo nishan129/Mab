@@ -13,7 +13,7 @@ from app.core.exceptions import AppException, app_exception_handler, validation_
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 # Import Routers
-from app.api.v1.auth import router as auth_router
+from app.api.v1.auth import router as auth_router, session_router as auth_session_router
 from app.api.v1.account import router as account_router
 from app.api.v1.cashier import router as cashier_router
 from app.api.v1.games import router as games_router
@@ -163,6 +163,7 @@ app.add_middleware(
 
 # Mount API Routers
 app.include_router(auth_router, prefix=settings.API_V1_STR)
+app.include_router(auth_session_router, prefix=settings.API_V1_STR)
 app.include_router(account_router, prefix=settings.API_V1_STR)
 app.include_router(cashier_router)
 app.include_router(games_router)

@@ -26,6 +26,10 @@ export interface WithdrawalInfo {
 }
 
 export const walletService = {
+  async stepUp(password: string): Promise<{ token: string; expiresIn: number }> {
+    return api.post('/api/auth/step-up', { password });
+  },
+
   async getDepositInfo(): Promise<DepositInfo> {
     return api.post<DepositInfo>('/api/pay/deposit/info2', {});
   },
@@ -61,7 +65,7 @@ export const walletService = {
     return api.post<PayoutMethod>('/api/account/add/withdrawal/payType', params);
   },
 
-  async applyWithdrawal(amount: number, payTypeId: number): Promise<{ orderId: string; amount: number; status: string; message: string }> {
+  async applyWithdrawal(amount: number, payTypeId: number, stepUpToken: string): Promise<{ orderId: string; amount: number; status: string; message: string }> {
     const payloadKey = `${amount.toFixed(2)}:${payTypeId}`;
     let key = sessionStorage.getItem('withdrawal-idempotency-key');
     if (!key || sessionStorage.getItem('withdrawal-idempotency-payload') !== payloadKey) {
@@ -69,7 +73,10 @@ export const walletService = {
       sessionStorage.setItem('withdrawal-idempotency-payload', payloadKey);
     }
     sessionStorage.setItem('withdrawal-idempotency-key', key);
-    const result = await api.post('/api/withdrawals', { amount, payTypeId }, { 'X-Idempotency-Key': key });
+    const result = await api.post('/api/withdrawals', { amount, payTypeId }, {
+      'X-Idempotency-Key': key,
+      'X-Step-Up-Token': stepUpToken,
+    });
     sessionStorage.removeItem('withdrawal-idempotency-key');
     sessionStorage.removeItem('withdrawal-idempotency-payload');
     return result;

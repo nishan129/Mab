@@ -44,6 +44,10 @@ class SendSmsRequest(BaseModel):
     turnstileToken: Optional[str] = None
 
 
+class StepUpRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=72)
+
+
 class VipInfo(BaseModel):
     vipLevel: int = 1
     experience: int = 0

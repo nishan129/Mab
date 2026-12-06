@@ -27,6 +27,8 @@ from app.services.wallet_service import WalletService, available_qr_codes
 from app.services.payment_providers import STUB_GATEWAY_PROVIDER
 from app.config import settings
 from app.core.dependencies import get_current_user
+from app.services.auth_service import AuthService
+from app.core.exceptions import AppException
 
 router = APIRouter(prefix="", tags=["Cashier & Payment Gateway"])
 logger = logging.getLogger("cashier_api")
@@ -168,11 +170,22 @@ def delete_withdrawal_pay_type(
 @router.post("/api/withdrawals")
 @router.post("/api/pay/withdrawal/apply/create")
 async def apply_withdrawal(
+    request: Request,
     req: WithdrawalApplyRequest,
     x_idempotency_key: Optional[str] = Header(None, alias="X-Idempotency-Key", max_length=128),
+    step_up_token: Optional[str] = Header(None, alias="X-Step-Up-Token"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    if not step_up_token:
+        raise HTTPException(status_code=403, detail="Withdrawal step-up verification is required")
+    try:
+        await run_in_threadpool(AuthService.consume_step_up_token, db, current_user.id, step_up_token,
+                                "withdrawal", request.client.host if request.client else None)
+    except AppException as exc:
+        if exc.status == 403:
+            raise HTTPException(status_code=403, detail=exc.message) from None
+        raise
     result = await run_in_threadpool(WalletService.apply_withdrawal, db, current_user.id, req, idempotency_key=x_idempotency_key)
     if result.get("created"):
         # The withdrawal and reservation are committed atomically by the service.

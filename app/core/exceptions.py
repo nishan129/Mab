@@ -56,7 +56,7 @@ async def app_exception_handler(request: Request, exc: AppException) -> JSONResp
     }
     if exc.message_code:
         content["messageCode"] = exc.message_code
-    return JSONResponse(status_code=200, content=content)
+    return JSONResponse(status_code=401 if isinstance(exc, UnauthorizedException) else 200, content=content)
 
 
 async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
