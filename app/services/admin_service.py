@@ -258,6 +258,7 @@ class AdminService:
 
     @classmethod
     def list_pending_deposits(cls, session: Session) -> List[Dict[str, Any]]:
+        WalletService.expire_stale_deposits(session)
         stmt = (
             select(PaymentOrder)
             .options(selectinload(PaymentOrder.user))
@@ -281,7 +282,9 @@ class AdminService:
 
     @classmethod
     def list_deposits(cls, session: Session, status: Optional[str] = None, page: int = 1, page_size: int = 50) -> Dict[str, Any]:
-        stmt = select(PaymentOrder).options(selectinload(PaymentOrder.user)).order_by(PaymentOrder.created_at.desc())
+        WalletService.expire_stale_deposits(session)
+        stmt = select(PaymentOrder).options(selectinload(PaymentOrder.user)).order_by(
+            PaymentOrder.utr_number.is_(None), PaymentOrder.created_at.desc())
         count_stmt = select(func.count(PaymentOrder.order_id))
         if status and status.upper() != "ALL":
             stmt = stmt.where(PaymentOrder.status == status.upper())
@@ -646,6 +649,7 @@ class AdminService:
 
     @classmethod
     def get_system_stats(cls, session: Session) -> SystemStatsResponse:
+        WalletService.expire_stale_deposits(session)
         total_users = session.execute(select(func.count(User.id))).scalar() or 0
         active_users = session.execute(select(func.count(User.id)).where(User.status == "ACTIVE")).scalar() or 0
         inactive_users = total_users - active_users
@@ -656,7 +660,10 @@ class AdminService:
         total_bets = session.execute(select(func.sum(Bet.bet_amount)).where(Bet.status == "SETTLED")).scalar() or 0.0
         total_wins = session.execute(select(func.sum(Bet.win_amount)).where(Bet.status == "SETTLED")).scalar() or 0.0
         
-        pending_deposits = session.execute(select(func.count(PaymentOrder.order_id)).where(PaymentOrder.status == "PENDING", PaymentOrder.utr_number.is_not(None))).scalar() or 0
+        pending_deposits_with_utr = session.execute(select(func.count(PaymentOrder.order_id)).where(
+            PaymentOrder.status == "PENDING", PaymentOrder.utr_number.is_not(None))).scalar() or 0
+        pending_deposits_without_utr = session.execute(select(func.count(PaymentOrder.order_id)).where(
+            PaymentOrder.status == "PENDING", PaymentOrder.utr_number.is_(None))).scalar() or 0
         pending_withdrawals = session.execute(select(func.count(WithdrawalOrder.order_id)).where(WithdrawalOrder.status == "IN_REVIEW")).scalar() or 0
         pending_payments = session.execute(select(func.count(PaymentOrder.order_id)).where(PaymentOrder.status == "PENDING")).scalar() or 0
         approved_payments = session.execute(select(func.count(PaymentOrder.order_id)).where(PaymentOrder.status == "APPROVED")).scalar() or 0
@@ -673,7 +680,9 @@ class AdminService:
             totalBetsAmount=float(total_bets),
             totalWinsAmount=float(total_wins),
             grossGamingRevenue=round(ggr, 2),
-            pendingDepositsCount=pending_deposits,
+            pendingDepositsCount=pending_deposits_with_utr,
+            pendingDepositsWithUtrCount=pending_deposits_with_utr,
+            pendingDepositsWithoutUtrCount=pending_deposits_without_utr,
             pendingWithdrawalsCount=pending_withdrawals,
             inactiveUsers=inactive_users,
             pendingPaymentsCount=pending_payments,

@@ -8,6 +8,7 @@ from app.models.user import User
 from app.models.payment import PaymentOrder, WithdrawalOrder
 from app.schemas.common import success_response
 from app.services.bet_history_service import get_user_bet_history
+from app.services.wallet_service import WalletService
 from app.core.dependencies import get_current_user
 
 router = APIRouter(prefix="", tags=["Betting & Order Ledger"])
@@ -48,6 +49,7 @@ def get_my_financial_orders(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    WalletService.expire_stale_deposits(db)
     order_type = payload.get("type", "ALL")
     page = payload.get("page", 1)
     page_size = payload.get("pageSize", 20)
@@ -93,6 +95,7 @@ def show_order_detail(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    WalletService.expire_stale_deposits(db)
     order_id = payload.get("orderId")
     if str(order_id).startswith("ORD"):
         stmt = select(PaymentOrder).where(PaymentOrder.order_id == order_id, PaymentOrder.user_id == current_user.id)

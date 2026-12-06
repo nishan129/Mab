@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from typing import List, Dict, Any, Optional
 from pathlib import Path
 from sqlalchemy.orm import Session
-from sqlalchemy import select, func
+from sqlalchemy import select, func, update
 from sqlalchemy.exc import IntegrityError
 
 from app.models.user import User
@@ -46,6 +46,20 @@ def available_qr_codes() -> List[Path]:
 
 
 class WalletService:
+    @staticmethod
+    def expire_stale_deposits(session: Session) -> int:
+        """Expire unpaid orders after 24 hours, preserving orders with submitted UTRs."""
+        cutoff = datetime.utcnow() - timedelta(hours=24)
+        result = session.execute(update(PaymentOrder).where(
+            PaymentOrder.status == "PENDING",
+            PaymentOrder.utr_number.is_(None),
+            PaymentOrder.created_at <= cutoff,
+        ).values(status="EXPIRED"))
+        expired_count = result.rowcount or 0
+        if expired_count:
+            session.commit()
+        return expired_count
+
     @staticmethod
     def _encrypt_account(value: Optional[str]) -> Optional[str]:
         if not value:
@@ -219,6 +233,7 @@ class WalletService:
 
     @classmethod
     def add_utr(cls, session: Session, user_id: int, req: AddUtrRequest) -> Dict[str, Any]:
+        cls.expire_stale_deposits(session)
         order = session.execute(select(PaymentOrder).where(PaymentOrder.order_id == req.orderId)).scalars().first()
         if not order:
             raise BadRequestException("Payment order not found")
@@ -228,6 +243,8 @@ class WalletService:
         utr = req.utr.strip().upper()
         if not re.fullmatch(r"[A-Z0-9]{10,30}", utr):
             raise BadRequestException("Invalid bank reference / UTR number")
+        if order.status == "EXPIRED":
+            raise BadRequestException("This deposit order has expired; create a new deposit")
         if order.status != "PENDING" or order.utr_number:
             raise BadRequestException("This deposit has already been submitted or reviewed")
         if session.execute(select(PaymentOrder.order_id).where(func.upper(PaymentOrder.utr_number) == utr)).first():

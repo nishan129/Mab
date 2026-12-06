@@ -171,6 +171,8 @@ export interface SystemStats {
   totalWinsAmount: number;
   grossGamingRevenue: number;
   pendingDepositsCount: number;
+  pendingDepositsWithUtrCount?: number;
+  pendingDepositsWithoutUtrCount?: number;
   pendingWithdrawalsCount: number;
   inactiveUsers?: number;
   pendingPaymentsCount?: number;

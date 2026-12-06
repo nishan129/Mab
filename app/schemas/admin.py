@@ -180,6 +180,8 @@ class SystemStatsResponse(BaseModel):
     totalWinsAmount: float
     grossGamingRevenue: float
     pendingDepositsCount: int
+    pendingDepositsWithUtrCount: int = 0
+    pendingDepositsWithoutUtrCount: int = 0
     pendingWithdrawalsCount: int
     inactiveUsers: int = 0
     pendingPaymentsCount: int = 0

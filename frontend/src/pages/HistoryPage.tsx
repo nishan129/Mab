@@ -29,7 +29,10 @@ export const HistoryPage: React.FC = () => {
 
   // Orders State
   const [orders, setOrders] = useState<FinancialOrder[]>([]);
-  const [orderFilter, setOrderFilter] = useState<'ALL' | 'DEPOSIT' | 'WITHDRAWAL'>(() => new URLSearchParams(window.location.search).get('filter') === 'WITHDRAWAL' ? 'WITHDRAWAL' : 'ALL');
+  const [orderFilter, setOrderFilter] = useState<'ALL' | 'DEPOSIT' | 'WITHDRAWAL'>(() => {
+    const filter = new URLSearchParams(window.location.search).get('filter');
+    return filter === 'WITHDRAWAL' || filter === 'DEPOSIT' ? filter : 'ALL';
+  });
   const [loadingOrders, setLoadingOrders] = useState<boolean>(false);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
 
@@ -270,6 +273,7 @@ export const HistoryPage: React.FC = () => {
                       {ord.type === 'WITHDRAWAL' && ord.rejectionReason && <p className="text-[10px] text-rose-300">{ord.status === 'FAILED' ? 'Transfer failed' : 'Rejected'}: {ord.rejectionReason}{ord.refunded ? ' · Refund credited' : ''}</p>}
                       {ord.type === 'WITHDRAWAL' && ord.reviewedAt && <p className="text-[10px] text-emerald-300">Reviewed: {ord.reviewedAt}{ord.status === 'APPROVED' ? ' · Approved for transfer' : ''}</p>}
                       {ord.type === 'WITHDRAWAL' && ord.paidAt && <p className="text-[10px] text-emerald-300">Transfer marked paid: {ord.paidAt}</p>}
+                      {ord.type === 'DEPOSIT' && ord.status === 'PENDING' && ord.utr && <p className="text-[10px] text-amber-200">Submitted - waiting for admin verification · Current status: PENDING</p>}
                       {ord.type === 'DEPOSIT' && ord.status === 'APPROVED' && <p className="text-[10px] text-emerald-300">Credited: {ord.confirmedAt || 'Approved'}{ord.transactionId ? ` · Transaction: ${ord.transactionId}` : ''}</p>}
                     </div>
 

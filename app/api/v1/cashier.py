@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
 from app.models.wallet import Wallet
-from app.models.payment import WithdrawalOrder, PayoutMethod
+from app.models.payment import PaymentOrder, WithdrawalOrder, PayoutMethod
 from app.models.inventory import MailMessage
 
 from app.database import get_db
@@ -27,6 +27,7 @@ from app.services.wallet_service import WalletService, available_qr_codes
 from app.services.payment_providers import STUB_GATEWAY_PROVIDER
 from app.config import settings
 from app.core.dependencies import get_current_user
+from app.core.websocket_manager import ws_manager
 from app.services.auth_service import AuthService
 from app.core.exceptions import AppException
 
@@ -129,12 +130,20 @@ def create_deposit_order(
 
 
 @router.post("/api/pay/add/utr")
-def add_utr(
+async def add_utr(
     req: AddUtrRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     result = WalletService.add_utr(db, current_user.id, req)
+    admin_ids = db.execute(select(User.id).where(User.role == "ADMIN", User.status == "ACTIVE")).scalars().all()
+    event = {"code": "ADMIN_UTR_SUBMITTED", "data": {
+        "orderId": result["orderId"], "userId": current_user.id, "amount": float(
+            db.execute(select(PaymentOrder.amount).where(PaymentOrder.order_id == result["orderId"])).scalar_one()),
+        "utr": result["utr"],
+    }}
+    for admin_id in admin_ids:
+        await ws_manager.send_personal_json(admin_id, event)
     return success_response(data=result, message="UTR submitted successfully")
 
 

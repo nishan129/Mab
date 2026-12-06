@@ -95,11 +95,11 @@ export const DepositPage: React.FC = () => {
     setIsSubmittingUtr(true);
     try {
       await walletService.submitUtr(activeOrder.orderId, utrNumber.trim());
-      setUtrSuccessMsg(`UTR ${utrNumber} submitted successfully! Your funds will reflect upon verification.`);
+      setUtrSuccessMsg(`Submitted - waiting for admin verification. Order status: PENDING. UTR ${utrNumber} was submitted successfully.`);
       confetti({ particleCount: 70, spread: 60, origin: { y: 0.6 } });
       await refreshAccount();
       setTimeout(() => {
-        navigate('/history');
+        navigate('/history?tab=orders&filter=DEPOSIT');
       }, 3000);
     } catch (e: any) {
       setErrorMsg(e.message || 'Failed to submit UTR');

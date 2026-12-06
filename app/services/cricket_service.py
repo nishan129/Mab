@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 
 from alembic.command import history
 import httpx
-from sqlalchemy import desc, select, text
+from sqlalchemy import and_, desc, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -366,6 +366,12 @@ class CricketService(CricketLiveMixin):
             query = query.filter(CricketMatch.is_live.is_(True), CricketMatch.is_completed.is_(False), CricketMatch.category == "LIVE")
         elif category and category.upper() != "ALL":
             query = query.filter(CricketMatch.category == category.upper())
+        # Only today's and yesterday's matches (plus anything currently live).
+        window_start, window_end = cls._display_window_utc()
+        query = query.filter(or_(
+            CricketMatch.is_live.is_(True),
+            and_(CricketMatch.scheduled_at >= window_start, CricketMatch.scheduled_at < window_end),
+        ))
         matches = query.all()
         ratings_map = cached_ratings_map(session)
         for match in matches:
@@ -374,15 +380,9 @@ class CricketService(CricketLiveMixin):
         # results newest first. The timestamp is stored in UTC-naive form.
         today = datetime.now(timezone.utc).astimezone(CRICKET_LOCAL_TZ).date()
         def ordering(match: CricketMatch):
-            scheduled = match.scheduled_at
-            if scheduled is None:
-                return (1, 1, datetime.min)
-            match_day = scheduled.replace(tzinfo=timezone.utc).astimezone(CRICKET_LOCAL_TZ).date()
-            if not match.is_completed and (match.category == "LIVE" or match_day == today):
-                return (0, 0, -scheduled.replace(tzinfo=timezone.utc).timestamp())
-            if match_day > today:
-                return (0, 1, scheduled)
-            return (1, 0, -scheduled.replace(tzinfo=timezone.utc).timestamp())
+            ts = match.scheduled_at.replace(tzinfo=timezone.utc).timestamp() if match.scheduled_at else 0
+            is_in_play = bool(match.is_live and not match.is_completed)
+            return (0 if is_in_play else 1, -ts)
         matches.sort(key=ordering)
         response = [cls._to_match_dict(match) for match in matches]
         session.rollback()          
@@ -745,6 +745,25 @@ class CricketService(CricketLiveMixin):
             "nextRefreshAt": (snapshot.updated_at + timedelta(seconds=ttl)).isoformat() if snapshot.updated_at else None,
             "errors": decode(snapshot.last_errors) or {},
         }
+
+
+    @staticmethod
+    def _display_window_utc() -> tuple:
+        """[start, end) in UTC-naive form covering yesterday 00:00 -> tomorrow 00:00 (Asia/Kolkata)."""
+        local_today = datetime.now(timezone.utc).astimezone(CRICKET_LOCAL_TZ).date()
+        start_local = datetime.combine(local_today - timedelta(days=1), datetime.min.time(), tzinfo=CRICKET_LOCAL_TZ)
+        end_local = start_local + timedelta(days=2)
+        to_utc_naive = lambda value: value.astimezone(timezone.utc).replace(tzinfo=None)
+        return to_utc_naive(start_local), to_utc_naive(end_local)
+
+    @classmethod
+    def _in_display_window(cls, scheduled_at: Optional[datetime], is_live: bool = False) -> bool:
+        if is_live:
+            return True                      # a running match is always relevant
+        if scheduled_at is None:
+            return False
+        start, end = cls._display_window_utc()
+        return start <= scheduled_at < end
 
     # NOTE: sync_live_matches now comes from CricketLiveMixin (adaptive polling, quota guard,
     # capped match_info refresh). Call it exactly as before: CricketService.sync_live_matches(session).

@@ -323,6 +323,11 @@ class CricketLiveMixin:
             if not mapped:
                 continue
             seen_ids.add(mapped["id"])
+            # Don't store or spend match_info calls on old/future fixtures we would never show.
+            # Rows that already exist keep updating so pending bets can still settle.
+            if (not cls._in_display_window(mapped["scheduled_at"], mapped["is_live"])
+                    and session.get(CricketMatch, mapped["id"]) is None):
+                continue
             if mapped["is_completed"]:
                 budget = cls._fill_result(mapped, api_key, budget)   # HTTP, no locks held
             c, s = cls._apply_mapped(session, mapped, now, ratings_map)
