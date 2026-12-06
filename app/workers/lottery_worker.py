@@ -30,9 +30,12 @@ def _stats(session):
 
 def _run_tick():
     with SessionLocal() as db:
-        events = LotteryService.tick(db)
-        lag, pending = _stats(db)
-        return events, lag, pending
+        return LotteryService.tick(db)
+
+
+def _read_stats():
+    with SessionLocal() as db:
+        return _stats(db)
 
 
 async def _fanout(events):
@@ -40,6 +43,8 @@ async def _fanout(events):
         if event.get("code") == "UPD_BALANCE":
             data = event["data"]
             await ws_manager.push_balance_update(data["userId"], data["cash"], data["deposit"], data["bonus"], data["wagerReq"], data["balance"])
+        elif event.get("code") == "LOTTERY_BET_SETTLED":
+            await ws_manager.send_personal_json(event["userId"], {"code": event["code"], "data": event["data"]})
         else:
             await ws_manager.broadcast_json(event)
 
@@ -59,12 +64,13 @@ async def run():
                     try:
                         lock_connection.execute(select(1))
                         lock_connection.commit()
-                        events, lag, pending = await asyncio.to_thread(_run_tick)
+                        events = await asyncio.to_thread(_run_tick)
                         duration = time.perf_counter() - started
+                        await _fanout(events)
+                        lag, pending = await asyncio.to_thread(_read_stats)
                         publish("lottery", {"lottery_tick_duration_seconds": duration,
                             "lottery_settlement_lag_seconds": lag, "lottery_pending_bets": pending})
                         logger.info("lottery tick duration=%.3fs settlement_lag=%.3fs pending_bets=%.0f events=%d", duration, lag, pending, len(events))
-                        await _fanout(events)
                     except Exception:
                         logger.exception("lottery scheduler tick failed")
                         await asyncio.sleep(max(1.0, interval))

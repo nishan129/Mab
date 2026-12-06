@@ -10,6 +10,7 @@ import { FiveDResultSummary, GameTabs, RoundSection } from '../components/lotter
 import { HistoryPanel } from '../components/lottery/LotteryHistory';
 import { DataTab, Family, Pick, Selection, errMsg, gameSeconds, haptic, resultPayload } from '../components/lottery/lotteryTypes';
 import { useLotteryRound } from '../components/lottery/useLotteryRound';
+import { wsService } from '../services/websocketService';
 
 export const LotteryPage: React.FC = () => {
   const { isAuthenticated, refreshAccount, wallet } = useAuth();
@@ -80,6 +81,22 @@ export const LotteryPage: React.FC = () => {
     }
     return () => { active = false; };
   }, [tab, selectedGame, loadMyBets]);
+
+  useEffect(() => {
+    const unsubscribe = wsService.subscribe((message: { code?: string; type?: string; data?: { bet?: LotteryMyBet } }) => {
+      const code = String(message?.code || message?.type || '').toUpperCase();
+      const bet = message?.data?.bet;
+      if (code !== 'LOTTERY_BET_SETTLED' || !bet || bet.gameType !== selectedGame) return;
+      setMyBets((current) => [bet, ...current.filter((item) => item.betId !== bet.betId)]
+        .sort((a, b) => b.placedAt.localeCompare(a.placedAt)));
+      void loadMyBets();
+    });
+    const unsubscribeConnection = wsService.subscribeConnection((connected) => {
+      if (connected && isAuthenticated) void loadMyBets();
+    });
+    if (wsService.isConnected() && isAuthenticated) void loadMyBets();
+    return () => { unsubscribe(); unsubscribeConnection(); };
+  }, [isAuthenticated, loadMyBets, selectedGame]);
 
   /* actions (stable identities so memoised children don't re-render) */
   const openBet = useCallback<Pick>((type, value) => {
@@ -166,6 +183,7 @@ export const LotteryPage: React.FC = () => {
           isAuthenticated={isAuthenticated}
           gameType={selectedGame}
           latestIssue={history[0]?.issueNumber}
+          latestResult={history[0]}
           onRefresh={refresh}
         />
       </div>

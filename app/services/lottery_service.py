@@ -293,11 +293,29 @@ class LotteryService:
         ).with_for_update()).scalars().all()
 
         wallet_updates = {}
+        bet_updates = []
         for bet in bets:
             payout = cls._calculate_bet_payout(bet, locked)
             bet.status = "WON" if payout > 0 else "LOST"
             bet.win_amount = payout
             bet.settled_at = datetime.now(timezone.utc).replace(tzinfo=None)
+            bet_updates.append({
+                "userId": bet.user_id,
+                "bet": {
+                    "betId": bet.id,
+                    "issueNumber": bet.issue_number,
+                    "gameType": bet.game_type,
+                    "betType": bet.bet_type,
+                    "betSelect": bet.bet_select,
+                    "betAmount": float(bet.bet_amount),
+                    "feeAmount": float(bet.fee_amount or 0),
+                    "netAmount": float(bet.net_amount),
+                    "winAmount": float(payout),
+                    "status": bet.status,
+                    "placedAt": bet.placed_at.strftime("%Y-%m-%d %H:%M:%S"),
+                    "settledAt": bet.settled_at.strftime("%Y-%m-%d %H:%M:%S"),
+                },
+            })
             if payout > 0:
                 wallet = session.execute(select(Wallet).where(Wallet.user_id == bet.user_id).with_for_update()).scalars().first()
                 if wallet:
@@ -321,6 +339,7 @@ class LotteryService:
             "seedCommitment": locked.seed_commitment,
             "serverSeed": locked.server_seed,
             "time": locked.end_time.strftime("%H:%M:%S"),
+            "betUpdates": bet_updates,
             "walletUpdates": [
                 {
                     "userId": user_id,
@@ -680,7 +699,13 @@ class LotteryService:
         """Advance all local game periods and return events for WebSocket fanout."""
         events = []
         for result in cls.settle_expired_periods(session):
+            bet_updates = result.pop("betUpdates", [])
             wallet_updates = result.pop("walletUpdates", [])
+            events.extend(
+                {"code": "LOTTERY_BET_SETTLED", "userId": update["userId"],
+                 "data": {"result": result, "bet": update["bet"]}}
+                for update in bet_updates
+            )
             events.append({"code": "LOTTERY_RESULT", "data": result})
             events.extend({"code": "UPD_BALANCE", "data": update} for update in wallet_updates)
 

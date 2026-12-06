@@ -64,6 +64,8 @@ async def lifespan(app: FastAPI):
                     if event.get("code") == "UPD_BALANCE":
                         data = event["data"]
                         await ws_manager.push_balance_update(data["userId"], data["cash"], data["deposit"], data["bonus"], data["wagerReq"], data["balance"])
+                    elif event.get("code") == "LOTTERY_BET_SETTLED":
+                        await ws_manager.send_personal_json(event["userId"], {"code": event["code"], "data": event["data"]})
                     else:
                         await ws_manager.broadcast_json(event)
             except Exception:

@@ -25,6 +25,33 @@ from fastapi.responses import PlainTextResponse
 router = APIRouter(prefix="/api/v1/lottery", tags=["Lottery & Win Go"])
 
 
+async def _fanout_event(event: dict) -> None:
+    if event.get("code") == "UPD_BALANCE":
+        data = event["data"]
+        await ws_manager.push_balance_update(
+            data["userId"], data["cash"], data["deposit"], data["bonus"], data["wagerReq"], data["balance"],
+        )
+    elif event.get("code") == "LOTTERY_BET_SETTLED":
+        await ws_manager.send_personal_json(event["userId"], {"code": event["code"], "data": event["data"]})
+    else:
+        await ws_manager.broadcast_json(event)
+
+
+async def _fanout_settled_result(result: dict) -> None:
+    bet_updates = result.pop("betUpdates", [])
+    wallet_updates = result.pop("walletUpdates", [])
+    for update in bet_updates:
+        await ws_manager.send_personal_json(
+            update["userId"], {"code": "LOTTERY_BET_SETTLED", "data": {"result": result, "bet": update["bet"]}},
+        )
+    await ws_manager.broadcast_json({"code": "LOTTERY_RESULT", "data": result})
+    for update in wallet_updates:
+        await ws_manager.push_balance_update(
+            update["userId"], update["cash"], update["deposit"], update["bonus"],
+            update["wagerReq"], update["balance"],
+        )
+
+
 @router.get("/cron/tick")
 @router.post("/cron/tick")
 async def lottery_cron_tick(
@@ -50,14 +77,7 @@ async def lottery_cron_tick(
     if events is None:
         return success_response(data={"status": "leader_active", "eventCount": 0, "settlementCount": 0})
     for event in events:
-        if event.get("code") == "UPD_BALANCE":
-            data = event["data"]
-            await ws_manager.push_balance_update(
-                data["userId"], data["cash"], data["deposit"], data["bonus"],
-                data["wagerReq"], data["balance"],
-            )
-        else:
-            await ws_manager.broadcast_json(event)
+        await _fanout_event(event)
     return success_response(data={
         "status": "ok",
         "eventCount": len(events),
@@ -82,13 +102,7 @@ async def get_current_period(
 
     settled, response = await run_in_threadpool(load_current_period)
     for result in settled:
-        wallet_updates = result.pop("walletUpdates", [])
-        await ws_manager.broadcast_json({"code": "LOTTERY_RESULT", "data": result})
-        for update in wallet_updates:
-            await ws_manager.push_balance_update(
-                update["userId"], update["cash"], update["deposit"], update["bonus"],
-                update["wagerReq"], update["balance"],
-            )
+        await _fanout_settled_result(result)
     return success_response(data=response.model_dump())
 
 

@@ -28,6 +28,7 @@ export function useLotteryRound(gameId: string) {
   const [error, setError] = useState<string | null>(null);
   const requestId = useRef(0);
   const polling = useRef(new PollingBackoff());
+  const [connected, setConnected] = useState(wsService.isConnected());
   const periodOffsetRef = useRef(0);
   periodOffsetRef.current = period?.serverTimeOffset ?? 0;
 
@@ -56,7 +57,7 @@ export function useLotteryRound(gameId: string) {
     }
   }, [gameId]);
 
-  // Refresh at the boundary and every 1.5s until the server returns a new issue.
+  // Realtime settlement/period events advance connected clients. Poll only when disconnected.
   useEffect(() => {
     if (!period?.periodEnd || !gameId) return;
     let retryTimer: number | undefined;
@@ -66,13 +67,16 @@ export function useLotteryRound(gameId: string) {
       retryInterval = window.setInterval(() => { void load(); }, 1500);
     };
     const untilEnd = period.periodEnd - (Date.now() + periodOffsetRef.current);
-    if (untilEnd <= 0) refreshUntilNextPeriod();
-    else retryTimer = window.setTimeout(refreshUntilNextPeriod, untilEnd);
+    if (untilEnd <= 0) {
+      if (!connected) refreshUntilNextPeriod();
+    } else {
+      retryTimer = window.setTimeout(() => { if (!connected) refreshUntilNextPeriod(); }, untilEnd);
+    }
     return () => {
       if (retryTimer) window.clearTimeout(retryTimer);
       if (retryInterval) window.clearInterval(retryInterval);
     };
-  }, [gameId, load, period?.issueNumber, period?.periodEnd]);
+  }, [connected, gameId, load, period?.issueNumber, period?.periodEnd]);
 
   // Initial fetch and foreground refreshes. Disconnected polling is managed below.
   useEffect(() => {
@@ -91,7 +95,6 @@ export function useLotteryRound(gameId: string) {
     };
   }, [gameId, load]);
 
-  const [connected, setConnected] = useState(wsService.isConnected());
   useEffect(() => wsService.subscribeConnection((value) => {
     setConnected(value);
     polling.current.setConnected(value);
@@ -141,10 +144,29 @@ export function useLotteryRound(gameId: string) {
   // Realtime pushes
   useEffect(
     () =>
-      wsService.subscribe((message: { code?: string; type?: string; data?: { gameType?: string } }) => {
+      wsService.subscribe((message: { code?: string; type?: string; data?: { gameType?: string; issueNumber?: string; number?: number; color?: string; size?: string; extraData?: string | null; seedCommitment?: string | null; serverSeed?: string | null; time?: string; result?: { gameType?: string; issueNumber?: string; number?: number; color?: string; size?: string; extraData?: string | null; seedCommitment?: string | null; serverSeed?: string | null; time?: string } } }) => {
         const type = String(message?.code || message?.type || '').toUpperCase();
-        const gameType = message?.data?.gameType;
-        if ((type.includes('LOTTERY') || type.includes('ROUND')) && (!gameType || gameType === gameId)) {
+        const data = message?.data;
+        const result = type === 'LOTTERY_BET_SETTLED' ? data?.result : data;
+        const gameType = result?.gameType;
+        if ((type === 'LOTTERY_RESULT' || type === 'LOTTERY_BET_SETTLED') && result?.issueNumber && gameType === gameId) {
+          const settled: LotteryHistoryItem = {
+            issueNumber: result.issueNumber,
+            number: result.number ?? 0,
+            color: result.color ?? '',
+            size: result.size ?? '',
+            extraData: result.extraData,
+            seedCommitment: result.seedCommitment,
+            serverSeed: result.serverSeed,
+            time: result.time ?? '',
+          };
+          setHistory((prev) => {
+            const next = [settled, ...prev.filter((row) => row.issueNumber !== settled.issueNumber)]
+              .sort((a, b) => b.issueNumber.localeCompare(a.issueNumber, undefined, { numeric: true }));
+            return sameHistory(prev, next) ? prev : next;
+          });
+          void load();
+        } else if ((type === 'LOTTERY_PERIOD' || type === 'ROUND_UPDATED') && data?.gameType === gameId) {
           void load();
         }
       }),

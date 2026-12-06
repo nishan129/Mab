@@ -88,8 +88,8 @@ type Variant = 'wingo' | 'k3' | 'fived';
 interface PageResult { rows: LotteryHistoryItem[]; hasNext: boolean }
 
 const GameHistoryTable = memo(function GameHistoryTable({
-  gameType, variant, latestIssue, refreshTick,
-}: { gameType: string; variant: Variant; latestIssue?: string; refreshTick: number }) {
+  gameType, variant, latestIssue, latestResult, refreshTick,
+}: { gameType: string; variant: Variant; latestIssue?: string; latestResult?: LotteryHistoryItem; refreshTick: number }) {
   const [page, setPage] = useState(1);
   const [records, setRecords] = useState<LotteryHistoryItem[]>([]);
   const [hasNext, setHasNext] = useState(false);
@@ -164,11 +164,14 @@ const GameHistoryTable = memo(function GameHistoryTable({
     return () => { active = false; };
   }, [gameType, page, latestIssue, refreshTick]);
 
-  if (loading && !records.length) return <Skeleton />;
-  if (error && !records.length) return <Empty>{error}</Empty>;
+  if (loading && !records.length && !latestResult) return <Skeleton />;
+  if (error && !records.length && !latestResult) return <Empty>{error}</Empty>;
 
   const isK3 = variant === 'k3';
   const isFiveD = variant === 'fived';
+  const visibleRecords = page === 1 && latestResult
+    ? [latestResult, ...records.filter((row) => row.issueNumber !== latestResult.issueNumber)].slice(0, PAGE_SIZE)
+    : records;
 
   return <div className="lt-game-history-wrap" aria-busy={loading}>
     {error && <p role="alert" className="lt-history-error">{error}</p>}
@@ -182,12 +185,12 @@ const GameHistoryTable = memo(function GameHistoryTable({
             <span role="columnheader">Big Small</span>
             <span role="columnheader">Color</span>
           </div>
-          {records.map((row) => <HistoryRow key={row.issueNumber} row={row} />)}
+          {visibleRecords.map((row) => <HistoryRow key={row.issueNumber} row={row} />)}
         </div>
       ) : (
         <div className={`lt-game-history ${variant}`} role="table" aria-label={`${isK3 ? 'K3' : '5D'} game history`}>
           <div className="lt-game-history-head" role="row">{isK3 ? <><span>Period</span><span>Sum</span><span>Big/Small</span><span>Odd/Even</span><span>Results</span></> : <><span>Period</span><span>Result</span><span>Sum</span></>}</div>
-          {records.map((row) => {
+          {visibleRecords.map((row) => {
             const data = resultPayload(row);
             const digits = data.digits?.length === 5 ? data.digits : [];
             const dice = data.dice?.length === 3 ? data.dice : [];
@@ -230,11 +233,12 @@ interface HistoryPanelProps {
   isAuthenticated: boolean;
   gameType: string;
   latestIssue?: string;
+  latestResult?: LotteryHistoryItem;
   onRefresh: () => void;
 }
 
 export const HistoryPanel = memo(function HistoryPanel({
-  tab, onTabChange, history, myBets, trend, loading, isAuthenticated, gameType, latestIssue, onRefresh,
+  tab, onTabChange, history, myBets, trend, loading, isAuthenticated, gameType, latestIssue, latestResult, onRefresh,
 }: HistoryPanelProps) {
   const [refreshTick, setRefreshTick] = useState(0);
   const variant: Variant = gameType.startsWith('k3_') ? 'k3' : gameType.startsWith('5d_') ? 'fived' : 'wingo';
@@ -263,6 +267,7 @@ export const HistoryPanel = memo(function HistoryPanel({
             gameType={gameType}
             variant={variant}
             latestIssue={latestIssue}
+            latestResult={latestResult}
             refreshTick={refreshTick}
           />
         )}
