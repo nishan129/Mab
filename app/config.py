@@ -42,10 +42,7 @@ class Settings(BaseSettings):
     BACKEND_CORS_ORIGINS: List[str] = [
         "http://localhost:3000",
         "http://localhost:5173",
-        "http://localhost:8000",
-        "https://mab-sigma.vercel.app",
-        "https://mab-47ftpmloy-nishant-borkars-projects.vercel.app",
-        "https://mab-7lc3.vercel.app",
+        "https://mab-beige.vercel.app/"
     ]
     
     # Risk & Regulatory Compliance
