@@ -392,7 +392,6 @@ export const CricketPage: React.FC = () => {
             key={match.id}
             match={match}
             onOpenMatch={handleOpenMatchBetting}
-            onOpenFantasy={setFantasyMatch}
           />
         ))}
       </div>
