@@ -3,80 +3,106 @@ import { NavLink } from 'react-router-dom';
 import { Home, Gamepad2, Plus, User, Trophy } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 
-const GOLD = '#D9AC52';
-
-type TabProps = {
-  to: string;
-  label: string;
-  Icon: React.ElementType;
-  end?: boolean;
-  badge?: boolean;
-};
-
-const Tab: React.FC<TabProps> = ({ to, label, Icon, end, badge }) => (
-  <NavLink
-    to={to}
-    end={end}
-    className={({ isActive }) =>
-      `flex flex-1 flex-col items-center justify-center gap-1 pt-3 pb-2 transition-colors ${
-        isActive ? 'text-[#D9AC52]' : 'text-white hover:text-gray-200'
-      }`
-    }
-  >
-    <span className="relative">
-      <Icon className="h-7 w-7" strokeWidth={1.75} />
-      {badge && (
-        <span className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-rose-500 ring-2 ring-[var(--casino-surface)]" />
-      )}
-    </span>
-    <span className="text-[13px] font-semibold leading-none">{label}</span>
-  </NavLink>
-);
-
 export const BottomNav: React.FC = () => {
   const { isAuthenticated } = useAuth();
 
   return (
-    <nav
-      className="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-[var(--casino-border)] bg-[var(--casino-surface)] shadow-[0_-8px_24px_rgba(0,0,0,0.45)] pb-[env(safe-area-inset-bottom,0px)]"
-    >
-      <div className="mx-auto flex max-w-md items-end justify-between px-2">
+    <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[var(--casino-surface)]/98 backdrop-blur-2xl border-t border-[var(--casino-border)] px-2 py-1 shadow-[0_-10px_25px_-5px_rgba(0,0,0,0.5)] pb-[calc(0.25rem+env(safe-area-inset-bottom,0px))]">
+      <div className="flex items-center justify-around max-w-md mx-auto">
+        
         {/* 1. Home */}
-        <Tab to="/" end label="Home" Icon={Home} />
+        <NavLink
+          to="/"
+          end
+          className={({ isActive }) =>
+            `flex flex-col items-center justify-center py-1 px-2.5 rounded-xl transition-all ${
+              isActive ? 'text-[#D9AC52]' : 'text-gray-400 hover:text-gray-200'
+            }`
+          }
+        >
+          {({ isActive }) => (
+            <>
+              <Home className={`w-5 h-5 ${isActive ? 'stroke-[2.5] filter drop-shadow-[0_0_6px_rgba(233,185,73,0.6)]' : ''}`} />
+              <span className={`text-[10px] mt-0.5 ${isActive ? 'font-black text-[#D9AC52]' : 'font-semibold'}`}>
+                Home
+              </span>
+            </>
+          )}
+        </NavLink>
 
-        {/* 2. Cricket (with live dot) */}
-        <Tab to="/cricket" label="Cricket" Icon={Trophy} badge />
+        {/* 2. Cricket Arena */}
+        <NavLink
+          to="/cricket"
+          className={({ isActive }) =>
+            `flex flex-col items-center justify-center py-1 px-2.5 rounded-xl transition-all ${
+              isActive ? 'text-[#bf913a]' : 'text-gray-400 hover:text-gray-200'
+            }`
+          }
+        >
+          {({ isActive }) => (
+            <>
+              <div className="relative">
+                <Trophy className={`w-5 h-5 ${isActive ? 'stroke-[2.5] filter drop-shadow-[0_0_6px_rgba(233,185,73,0.6)]' : ''}`} />
+                <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
+              </div>
+              <span className={`text-[10px] mt-0.5 ${isActive ? 'font-black text-[#bf913a]' : 'font-semibold'}`}>
+                Cricket
+              </span>
+            </>
+          )}
+        </NavLink>
 
-        {/* 3. Center raised Deposit button */}
+        {/* 3. Center Deposit Quick Action */}
         <NavLink
           to={isAuthenticated ? '/deposit' : '/login'}
-          className="group relative flex flex-1 flex-col items-center justify-end pb-2 focus-visible:outline-none"
+          className="-mt-5 flex flex-col items-center justify-center overflow-hidden rounded-2xl group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#D9AC52]"
         >
-          <span
-            className="-mt-0 mb-1 -translate-y-5 flex h-[68px] w-[68px] items-center justify-center rounded-[20px] text-black transition-transform group-active:scale-95 group-focus-visible:ring-2 group-focus-visible:ring-[#D9AC52]"
-            style={{
-              background: `linear-gradient(145deg, #E6BC62 0%, ${GOLD} 55%, #C79A40 100%)`,
-              boxShadow:
-                '0 0 0 4px rgba(0,0,0,0.35), 0 8px 18px rgba(0,0,0,0.55), inset 0 2px 4px rgba(255,255,255,0.35)',
-            }}
-          >
-            <Plus className="h-9 w-9" strokeWidth={3} />
-          </span>
-          {/* label sits lower, under the raised button */}
-          <span className="-mt-4 text-[13px] font-bold leading-none text-[#D9AC52]">
+          <div className={`${isAuthenticated ? 'h-12 w-12 rounded-2xl' : 'h-16 w-16 rounded-[22px]'} overflow-hidden border-[3px] border-[var(--casino-border)] bg-gradient-to-tr from-[#D9AC52] via-[#D9AC52] to-[#bf913a] text-black flex items-center justify-center shadow-[inset_0_2px_5px_rgba(255,255,255,0.3),inset_0_-3px_6px_rgba(120,80,15,0.2)] transform active:scale-95 transition-all`}>
+            <Plus className={`${isAuthenticated ? 'h-6 w-6' : 'h-8 w-8'} stroke-[3]`} />
+          </div>
+          <span className={`text-[10px] font-black text-[#bf913a] mt-0.5 tracking-wider ${isAuthenticated ? '' : 'text-[11px]'}`}>
             Deposit
           </span>
         </NavLink>
 
-        {/* 4. Casino */}
-        <Tab to="/games" label="Casino" Icon={Gamepad2} />
+        {/* 4. Casino Games */}
+        <NavLink
+          to="/games"
+          className={({ isActive }) =>
+            `flex flex-col items-center justify-center py-1 px-2.5 rounded-xl transition-all ${
+              isActive ? 'text-[#D9AC52]' : 'text-gray-400 hover:text-gray-200'
+            }`
+          }
+        >
+          {({ isActive }) => (
+            <>
+              <Gamepad2 className={`w-5 h-5 ${isActive ? 'stroke-[2.5] filter drop-shadow-[0_0_6px_rgba(233,185,73,0.6)]' : ''}`} />
+              <span className={`text-[10px] mt-0.5 ${isActive ? 'font-black text-[#D9AC52]' : 'font-semibold'}`}>
+                Casino
+              </span>
+            </>
+          )}
+        </NavLink>
 
-        {/* 5. Account */}
-        <Tab
+        {/* 5. Account / Profile */}
+        <NavLink
           to={isAuthenticated ? '/dashboard' : '/login'}
-          label="Account"
-          Icon={User}
-        />
+          className={({ isActive }) =>
+            `flex flex-col items-center justify-center py-1 px-2.5 rounded-xl transition-all ${
+              isActive ? 'text-[#D9AC52]' : 'text-gray-400 hover:text-gray-200'
+            }`
+          }
+        >
+          {({ isActive }) => (
+            <>
+              <User className={`w-5 h-5 ${isActive ? 'stroke-[2.5] filter drop-shadow-[0_0_6px_rgba(233,185,73,0.6)]' : ''}`} />
+              <span className={`text-[10px] mt-0.5 ${isActive ? 'font-black text-[#D9AC52]' : 'font-semibold'}`}>
+                Account
+              </span>
+            </>
+          )}
+        </NavLink>
+
       </div>
     </nav>
   );
