@@ -15,7 +15,7 @@ class WebSocketManager:
     def __init__(self):
         # Maps user_id -> List of active WebSocket connections
         self.active_connections: Dict[int, List[WebSocket]] = {}
-        self._instance_id = uuid.uuid4().hex
+        self._instance_id = ""
         self._redis = None
         self._pubsub = None
         self._subscriber_task: Optional[asyncio.Task] = None
@@ -24,7 +24,8 @@ class WebSocketManager:
 
     async def start(self):
         """Connect to Redis pub/sub when configured; otherwise remain process-local."""
-        redis_url = settings.REDIS_URL.get_secret_value() if settings.REDIS_URL else ""
+        self._instance_id = uuid.uuid4().hex
+        redis_url = settings.REDIS_URL.get_secret_value() if settings.REDIS_URL else "rediss://default:gQAAAAAAA9VPAAIgcDIyMWExOTM3YzY5NmM0MTkzODRiZWNhMjJmMDVjYWU3Ng@choice-jennet-251215.upstash.io:6379"
         if not redis_url:
             if settings.ENVIRONMENT.lower() == "production":
                 raise RuntimeError("REDIS_URL is required for WebSocket fan-out in production")
@@ -109,17 +110,20 @@ class WebSocketManager:
                     except Exception:
                         logger.exception("Could not reconnect WebSocket Redis subscription")
 
-    async def _publish(self, user_id: Optional[int], message: Dict[str, Any]) -> bool:
+    async def _publish(self, user_id, message) -> bool:
         if not self._redis_ready or not self._redis:
             return False
-        envelope = {"origin": self._instance_id, "userId": user_id, "message": message}
         try:
-            await self._redis.publish(self.REDIS_CHANNEL, json.dumps(envelope))
+            data = json.dumps({"origin": self._instance_id, "userId": user_id, "message": message})
+        except (TypeError, ValueError):
+            logger.exception("Unserializable WebSocket event; not published")
+            return False
+        try:
+            await self._redis.publish(self.REDIS_CHANNEL, data)
             return True
         except Exception:
-            self._redis_ready = False
-            logger.exception("Could not publish WebSocket event; using local delivery")
-            return False
+            logger.warning("WebSocket publish failed", exc_info=True)
+            return False 
 
     async def connect(self, user_id: int, websocket: WebSocket):
         await websocket.accept()
@@ -145,20 +149,32 @@ class WebSocketManager:
             return
         await self._send_personal_local(user_id, message)
 
-    async def _send_personal_local(self, user_id: int, message: Dict[str, Any]):
-        if user_id in self.active_connections:
-            dead_sockets = []
-            for connection in self.active_connections[user_id]:
-                try:
-                    payload = dict(message)
-                    if "code" in payload and "type" not in payload:
-                        payload["type"] = payload["code"].lower()
-                    await connection.send_text(json.dumps(payload))
-                except Exception as e:
-                    logger.warning(f"Error sending message to user {user_id}: {e}")
-                    dead_sockets.append(connection)
-            for dead in dead_sockets:
+    async def _send_personal_local(self, user_id, message):
+        connections = list(self.active_connections.get(user_id, ()))
+        if not connections:
+            return
+        payload = dict(message)
+        code = payload.get("code")
+        if isinstance(code, str) and "type" not in payload:
+            payload["type"] = code.lower()
+        try:
+            text = json.dumps(payload)
+        except (TypeError, ValueError):
+            logger.exception("Unserializable WebSocket message dropped")
+            return
+
+        async def _send(conn):
+            try:
+                await asyncio.wait_for(conn.send_text(text), timeout=5)
+            except Exception as e:
+                logger.warning("Error sending to user %s: %s", user_id, e)
+                return conn
+            return None
+
+        for dead in await asyncio.gather(*(_send(c) for c in connections)):
+            if dead:
                 self.disconnect(user_id, dead)
+
 
     async def broadcast_json(self, message: Dict[str, Any]):
         if await self._publish(None, message):
