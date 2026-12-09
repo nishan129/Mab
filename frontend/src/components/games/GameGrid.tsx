@@ -73,6 +73,7 @@ export const GameGrid: React.FC<GameGridProps> = ({ games, title = 'All games', 
     if (game.category.toUpperCase() === 'LOTTERY' && game.provider.toUpperCase() === 'INTERNAL') {
       return navigate(`/lottery?game=${encodeURIComponent(game.gameId)}`);
     }
+    if (game.gameId.toLowerCase() === 'aviator') return navigate('/aviator');
     setActiveGame(game);
   };
 

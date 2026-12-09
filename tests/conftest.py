@@ -34,12 +34,17 @@ TestSessionLocal = sessionmaker(
 
 @pytest.fixture(scope="session", autouse=True)
 def setup_test_db():
-    Base.metadata.create_all(bind=test_engine)
+    # The shared unit-test fallback is SQLite. Aviator is PostgreSQL-backed,
+    # so never create its production tables in that fallback database.
+    tables = None
+    if test_engine.dialect.name == "sqlite":
+        tables = [table for table in Base.metadata.sorted_tables if not table.name.startswith("aviator_")]
+    Base.metadata.create_all(bind=test_engine, tables=tables)
     with TestSessionLocal() as session:
         seed_database(session)
     yield
     if not test_database_url:
-        Base.metadata.drop_all(bind=test_engine)
+        Base.metadata.drop_all(bind=test_engine, tables=tables)
     test_engine.dispose()
 
 

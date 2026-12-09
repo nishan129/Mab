@@ -16,6 +16,7 @@ from app.models.lottery import LotteryPeriod, LotteryBet
 from app.models.activity import DailyAttendance, GiftCode, UserGiftRedemption
 from app.models.promotion import AffiliateCommission
 from app.models.exchange import ExchangeOrder, ExchangeMatch, ExchangeMarketState, ExchangeAuditLog
+from app.models.aviator import AviatorRound, AviatorGameState
 
 __all__ = [
     "Base",
@@ -65,4 +66,6 @@ __all__ = [
     "ExchangeMatch",
     "ExchangeMarketState",
     "ExchangeAuditLog",
+    "AviatorRound",
+    "AviatorGameState",
 ]

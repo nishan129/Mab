@@ -35,6 +35,7 @@ from app.services.lottery_service import LotteryService
 from app.services.cricket_service import CricketService
 from app.services.cricket_live_stream import exchange_router as cricket_exchange_stream_router
 from app.services.game_service import GameService
+from app.services.aviator_games import router as aviator_router, start_game_loop, stop_game_loop
 from app.core.websocket_manager import ws_manager
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
@@ -108,6 +109,7 @@ async def lifespan(app: FastAPI):
             await asyncio.sleep(interval)
 
     cricket_task = None if settings.TESTING or not settings.ENABLE_BACKGROUND_CLOCK or not settings.CRICKET_API_KEY.strip() else asyncio.create_task(cricket_clock())
+    aviator_task = None if settings.TESTING else start_game_loop()
     try:
         yield
     finally:
@@ -123,6 +125,8 @@ async def lifespan(app: FastAPI):
                 await cricket_task
             except asyncio.CancelledError:
                 pass
+        if aviator_task:
+            await stop_game_loop(aviator_task)
         await ws_manager.stop()
         engine.dispose()
 
@@ -183,6 +187,7 @@ app.include_router(lottery_router)
 app.include_router(activity_router)
 app.include_router(promotion_router)
 app.include_router(live_wins_router)
+app.include_router(aviator_router)
 app.include_router(ws_router)
 
 

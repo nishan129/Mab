@@ -7,16 +7,21 @@ export default defineConfig({
   server: {
     port: 3000,
     proxy: {
+      '/api/v1/aviator': {
+        target: 'http://localhost:8000',
+        changeOrigin: true,
+        ws: true,
+      },
       '/api': {
-        target: 'https://mab-7lc3.onrender.com/api/',
+        target: 'http://localhost:8000',
         changeOrigin: true,
       },
       '/bpi': {
-        target: 'https://mab-7lc3.onrender.com/bpi/',
+        target: 'http://localhost:8000/bpi/',
         changeOrigin: true,
       },
       '/ws': {
-        target: 'wss://mab-7lc3.onrender.com/ws/',
+        target: 'http://localhost:8000',
         ws: true,
         changeOrigin: true,
       }

@@ -1,0 +1,79 @@
+.aviator-page { padding: 0 0 18px; font-family: Arial, Helvetica, sans-serif; -webkit-tap-highlight-color: transparent; }
+.aviator-shell { width: min(100%, 520px); margin: 0 auto; }
+.aviator-header { height: 44px; display:flex; align-items:center; justify-content:space-between; padding:0 9px; background:#18191a; }
+.aviator-brand {
+  display: flex; flex-direction: column; align-items: center;  justify-content: center; text-align: center; width: 100%; height: 100%; margin: 0 auto; border: 0; background: none; color: #ed1742; font: italic 900 22px Georgia, serif; letter-spacing: -1.3px;
+}
+.aviator-balance { display:flex; align-items:baseline; gap:4px; font-size:12px; }
+.aviator-balance strong { color:#28b51a; font-size:13px; }
+.aviator-balance small { color:#d6d8da; font-size:10px; }
+.aviator-menu { border:0; background:none; color:#828486; padding:3px; }
+.aviator-history-strip { height:32px; display:flex; align-items:center; gap:13px; overflow:hidden; white-space:nowrap; padding:0 10px; font-size:11px; }
+.aviator-history-strip span { flex:none; }
+.aviator-history-more { margin-left:auto; border-radius:16px; padding:2px 9px; background:#303134; color:#ddd; }
+.aviator-stage { height:300px; position:relative; isolation:isolate; overflow:hidden; border-radius:18px; border:1px solid #222; background:radial-gradient(ellipse at 50% 48%,#080b0d 0,#020303 48%,#000 75%); }
+.aviator-stage::before { content:""; position:absolute; z-index:-1; inset:-55% -30%; background:repeating-conic-gradient(from 0deg at 0 100%,#171717 0deg 7deg,#030303 7deg 15deg); opacity:.85; }
+.aviator-stage.aviator-flying { background:radial-gradient(ellipse at 54% 38%,#07516e 0,#042b3a 30%,#020708 62%,#000 80%); }
+.aviator-stage.aviator-flying::before { opacity:.65; }
+.aviator-stage.aviator-crashed { background:radial-gradient(ellipse at 52% 45%,#291015 0,#080405 48%,#000 78%); }
+.aviator-flight-path { position:absolute; inset:0; height:100%; width:100%; }
+.aviator-flight-fill { fill:rgba(229,5,57,.32); }
+.aviator-flight-line { fill:none; stroke:#ed1742; stroke-width:3; }
+.aviator-center { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; pointer-events:none; text-align:center; }
+.aviator-waiting { gap:10px; padding-bottom:18px; color:#f4f4f4; font-size:13px; font-weight:600; }
+.aviator-wordmark { color:#ed1742; font:italic 900 44px Georgia,serif; letter-spacing:-3px; }
+.aviator-countdown { height:4px; width:min(220px,65%); overflow:hidden; border-radius:8px; background:#343638; }
+.aviator-countdown i { display:block; height:100%; background:#ed1742; transition:width .2s linear; }
+.aviator-multiplier { color:white; font-size:clamp(58px,17vw,68px); font-weight:800; text-shadow:0 2px 18px #0008; font-variant-numeric:tabular-nums; }
+.aviator-crash-text { gap:3px; }
+.aviator-crash-text span { font-size:22px; font-weight:700; }
+.aviator-crash-text strong { color:#ed1742; font-size:60px; }
+.aviator-plane { position:absolute; z-index:2; height:auto; max-height:55px; object-fit:contain; transform:rotate(-12deg); filter:drop-shadow(0 2px 5px #0009); transition:left .08s linear,bottom .08s linear,transform .6s ease; }
+.aviator-plane-gone { left:110% !important; bottom:105% !important; opacity:0; }
+.aviator-online { position:absolute; z-index:3; right:7px; bottom:7px; display:flex; align-items:center; gap:6px; border-radius:18px; background:#111e; padding:4px 9px; color:#fff; font-size:12px; font-weight:700; }
+.aviator-online svg { color:#fa3152; }
+.aviator-connection-state { position:absolute; z-index:4; top:8px; left:8px; border:1px solid #6e343b; border-radius:14px; background:#160d0fe8; padding:5px 9px; color:#ffd7dc; font-size:10px; }
+.aviator-connection-state.failed { border-color:#b91c35; color:#fff; }
+.aviator-panels { display:flex; flex-direction:column; gap:5px; padding-top:4px; }
+.aviator-panel { min-height:137px; margin:0 1px; padding:8px; border:1px solid #222; border-radius:19px; background:#1b1c1d; }
+.aviator-mode-tabs { width:58%; height:29px; margin:0 auto 10px; display:flex; border-radius:18px; background:#090a0b; padding:3px; }
+.aviator-mode-tabs button { flex:1; border:0; border-radius:16px; background:none; color:#ccc; font-size:11px; font-weight:600; }
+.aviator-mode-tabs button.active { background:#343538; color:#fff; }
+.aviator-panel-controls { display:flex; gap:8px; align-items:stretch; }
+.aviator-stake-controls { width:40%; min-width:120px; }
+.aviator-amount-stepper { height:31px; display:flex; align-items:center; justify-content:space-between; gap:3px; border-radius:18px; background:#090a0b; padding:2px 4px; }
+.aviator-amount-stepper button { width:25px; height:25px; flex:none; border:2px solid #37393c; border-radius:50%; background:#222426; color:#ddd; font-size:16px; line-height:18px; }
+.aviator-amount-stepper strong { flex:1; overflow:hidden; color:#d5d7da; text-align:center; font-size:15px; font-variant-numeric:tabular-nums; }
+.aviator-quick-bets { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px; margin-top:5px; }
+.aviator-quick-bets button { min-height:24px; border:0; border-radius:14px; background:#121314; color:#999; font-size:11px; }
+.aviator-quick-bets button:active { background:#343538; color:#fff; }
+.aviator-limits { display:block; margin-top:4px; color:#777; font-size:9px; text-align:center; }
+.aviator-action { min-height:77px; flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; border:2px solid #ffffff25; border-radius:14px; background:#19a900; color:white; font-size:19px; font-weight:700; line-height:1.2; box-shadow:0 2px 3px #0008; }
+.aviator-action small { font-size:15px; font-weight:600; }
+.aviator-action.cancel { background:#cb2338; }
+.aviator-action.cashout { background:#d87900; }
+.aviator-action.unavailable { background:#424345; color:#c9cacc; opacity:.78; cursor:not-allowed; }
+.aviator-auto-row { margin-top:7px; color:#aaa; font-size:11px; }
+.aviator-auto-row input { width:56px; margin-left:5px; border:1px solid #333; border-radius:6px; background:#070707; color:white; padding:3px; text-align:center; }
+.aviator-bets-card { margin:5px 1px 0; padding:7px 8px 8px; border:1px solid #242526; border-radius:19px; background:#1b1c1d; }
+.aviator-tabs { display:flex; height:31px; align-items:center; border-radius:18px; background:#090a0b; padding:3px; }
+.aviator-tabs button { flex:1; height:25px; border:0; border-radius:15px; background:none; color:#eee; font-size:11px; }
+.aviator-tabs button.active { background:#303134; color:#fff; font-weight:700; }
+.aviator-bets-summary { min-height:48px; display:flex; justify-content:space-between; align-items:center; padding:5px 7px 2px; }
+.aviator-bets-summary div { display:flex; flex-direction:column; }
+.aviator-bets-summary div:last-child { align-items:flex-end; }
+.aviator-bets-summary b { font-size:15px; font-variant-numeric:tabular-nums; }
+.aviator-bets-summary span { color:#929497; font-size:10px; }
+.aviator-bet-row { min-height:31px; display:flex; justify-content:space-between; align-items:center; border-top:1px solid #292a2b; padding:4px 7px; color:#ddd; font-size:11px; }
+.aviator-results { min-height:45px; display:flex; align-items:center; flex-wrap:wrap; gap:13px; padding:7px; font-size:11px; font-weight:700; }
+.aviator-empty { min-height:45px; display:grid; place-items:center; color:#8e9092; font-size:12px; }
+.aviator-legal-note { margin:7px 5px 0; color:#7c7e80; font-size:9px; text-align:center; }
+.aviator-toast { position:fixed; z-index:70; top:58px; left:50%; transform:translateX(-50%); border-radius:20px; background:#b91c35; padding:9px 16px; color:#fff; font-size:12px; box-shadow:0 8px 20px #0008; }
+@media (min-width:760px) {
+  .aviator-shell { width:min(100%,1100px); padding:0 10px; display:grid; grid-template-columns:minmax(0,1fr) 360px; gap:8px; align-content:start; }
+  .aviator-header,.aviator-history-strip { grid-column:1 / -1; }
+  .aviator-stage { height:390px; }
+  .aviator-panels { padding-top:0; }
+  .aviator-panel { min-height:145px; }
+  .aviator-bets-card { margin-top:0; align-self:start; }
+}

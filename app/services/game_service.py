@@ -33,7 +33,28 @@ class GameService:
     def ensure_internal_game_catalog(cls, session: Session) -> int:
         """Upsert the complete internal lottery catalog without deleting existing rows."""
         created = 0
-        for game_id, duration in GAME_DURATIONS.items():
+        catalog = dict(GAME_DURATIONS)
+        catalog["aviator"] = 0
+        for game_id, duration in catalog.items():
+            if game_id == "aviator":
+                desired = {"name": "Aviator", "provider": "INTERNAL", "category": "CRASH",
+                           "is_hot": True, "is_new": True, "min_bet": 1, "max_bet": 1000,
+                           "rtp": 97.0, "status": "ACTIVE"}
+                game = session.get(Game, game_id)
+                if game is None:
+                    game = Game(id=game_id, icon_url="/images/games/Aviator.webp", **desired)
+                    try:
+                        with session.begin_nested():
+                            session.add(game)
+                            session.flush()
+                        created += 1
+                    except IntegrityError:
+                        game = session.get(Game, game_id)
+                        if game is None:
+                            raise
+                for field, value in desired.items(): setattr(game, field, value)
+                if not game.icon_url: game.icon_url = "/images/games/Aviator.webp"
+                continue
             minutes, seconds = divmod(duration, 60)
             cadence = f"{seconds} sec" if seconds else f"{minutes} min"
             family = game_id.split("_")[0]
