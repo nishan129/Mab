@@ -22,12 +22,8 @@ class WebSocketService {
     this.active = true;
 
     try {
-      const configuredUrl = import.meta.env.VITE_WS_URL;
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const url = configuredUrl ? new URL(configuredUrl, window.location.href) : new URL('/ws', `${protocol}//${window.location.host}`);
-      if (url.protocol === 'http:') url.protocol = 'ws:';
-      if (url.protocol === 'https:') url.protocol = 'wss:';
-      url.pathname = url.pathname.replace(/\/{2,}/g, '/');
+      const configuredUrl = import.meta.env.VITE_WS_URL || 'wss://mab-7lc3.onrender.com//ws';
+      const url = new URL(configuredUrl);
       const wsUrl = url.toString();
       this.isConnecting = true;
       this.ws = new WebSocket(wsUrl);
