@@ -416,6 +416,102 @@ def _record_cashout(db, bet: AviatorBet, wallet: Wallet, multiplier: Decimal) ->
     return payout
 
 
+def _act(user_id: int, data: dict) -> str | None:
+    """Apply one player bet action atomically against the current round and wallet."""
+    action = str(data.get("t", ""))
+    try:
+        slot = int(data.get("slot", data.get("panel")))
+        if slot not in (1, 2):
+            return "Choose a valid bet slot."
+        _check_rate_limit(user_id, action)
+    except (TypeError, ValueError) as exc:
+        return str(exc) or "Choose a valid bet slot."
+
+    # Bring persisted game state up to date before taking the action lock.
+    _advance_round()
+    now = _utcnow()
+    try:
+        with SessionLocal() as db:
+            _verify_user(db, user_id)
+            state = db.execute(select(AviatorGameState).where(AviatorGameState.id == 1)
+                .with_for_update()).scalars().first()
+            if state is None:
+                return "Aviator is starting a new round. Please try again."
+
+            if action == "bet":
+                if state.phase != "WAITING":
+                    return "Bets are closed for this round. Please wait for the next round."
+                amount = _money(data.get("amount"))
+                wallet = _wallet(db, user_id, lock=True)
+                if wallet is None:
+                    return "Wallet not found."
+                if Decimal(wallet.cash_balance) < amount:
+                    return "Insufficient cash balance."
+                existing = db.execute(select(AviatorBet).where(
+                    AviatorBet.user_id == user_id,
+                    AviatorBet.round_id == state.round_id,
+                    AviatorBet.panel == slot,
+                ).with_for_update()).scalars().first()
+                if existing:
+                    return "A bet already exists in this slot for the current round."
+                auto_value = data.get("auto_cashout")
+                auto_cashout = _money(auto_value) if auto_value is not None else None
+                if auto_cashout is not None and auto_cashout < Decimal("1.01"):
+                    return "Auto cash out must be at least 1.01x."
+                bet = AviatorBet(user_id=user_id, round_id=state.round_id, panel=slot,
+                    amount=amount, auto_cashout=auto_cashout, cashout_multiplier=None,
+                    payout=Decimal("0.00"), auto_bet=False, status="pending", created_at=now)
+                db.add(bet)
+                db.flush()
+                _post_wallet(db, wallet, -amount, WalletEntryType.BET_DEBIT.value, bet)
+                wallet.lifetime_bet = Decimal(wallet.lifetime_bet or 0) + amount
+                db.commit()
+                return None
+
+            if action == "cancel":
+                candidates = db.execute(select(AviatorBet).where(
+                    AviatorBet.user_id == user_id,
+                    AviatorBet.panel == slot,
+                    AviatorBet.round_id.in_([state.round_id, state.round_id + 1]),
+                    AviatorBet.status == "pending",
+                ).order_by(AviatorBet.round_id.desc()).with_for_update()).scalars().all()
+                if not candidates:
+                    return "No pending bet to cancel."
+                bet = candidates[0]
+                wallet = _wallet(db, user_id, lock=True)
+                if wallet is None:
+                    return "Wallet not found."
+                bet.status = "cancelled"
+                _post_wallet(db, wallet, Decimal(bet.amount), WalletEntryType.BET_REFUND.value, bet)
+                db.commit()
+                return None
+
+            if action == "cashout":
+                if state.phase != "FLYING" or state.flight_started_at is None:
+                    return "There is no active bet to cash out."
+                bet = db.execute(select(AviatorBet).where(
+                    AviatorBet.user_id == user_id,
+                    AviatorBet.round_id == state.round_id,
+                    AviatorBet.panel == slot,
+                    AviatorBet.status == "active",
+                ).with_for_update()).scalars().first()
+                if bet is None:
+                    return "No active bet in this slot."
+                multiplier = _multiplier((now - _naive(state.flight_started_at)).total_seconds())
+                if multiplier >= float(state.crash):
+                    return "The round has already crashed."
+                wallet = _wallet(db, user_id, lock=True)
+                if wallet is None:
+                    return "Wallet not found."
+                _record_cashout(db, bet, wallet, Decimal(str(multiplier)))
+                db.commit()
+                return None
+
+            return "Unsupported Aviator action."
+    except ValueError as exc:
+        return str(exc)
+
+
 def _update_bots(bots: list[dict], multiplier: float, crash: float) -> bool:
     changed = False
     for bot in bots:
