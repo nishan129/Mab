@@ -21,6 +21,8 @@
 .av-curve{position:absolute;inset:19px 0 0;width:100%;height:calc(100% - 19px)}
 .av-curve .fill{fill:rgba(210,0,60,.72)}
 .av-curve .line{fill:none;stroke:#e50539;stroke-width:4;vector-effect:non-scaling-stroke}
+.av-canvas{position:absolute;inset:19px 0 0;width:100%;height:calc(100% - 19px);z-index:1;pointer-events:none}
+.av-plane.canvas-plane{display:none}
 .av-center{position:absolute;inset:19px 0 0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;pointer-events:none}
 .av-wait{gap:12px;padding-bottom:30px}
 .av-wordmark{color:#e50539;font:italic 900 54px Georgia,serif;letter-spacing:-3px}
@@ -123,3 +125,4 @@
   .av-panels{padding-top:0}
   .av-bets{margin-top:0;align-self:start}
 }
+.aviator-page .av-ping{font-size:10px;color:#a9c8b5;background:#101c1880;border:1px solid #ffffff18;border-radius:999px;padding:3px 7px;line-height:1}
