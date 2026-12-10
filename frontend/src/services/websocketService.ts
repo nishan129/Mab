@@ -1,3 +1,5 @@
+import { api } from './api';
+
 type MessageHandler = (data: any) => void;
 type ConnectionHandler = (connected: boolean) => void;
 
@@ -20,12 +22,20 @@ class WebSocketService {
 
     this.close(false);
     this.active = true;
+    void this.connectWithTicket();
+  }
 
+  private async connectWithTicket() {
+    if (!this.active || this.isConnecting) return;
+    this.isConnecting = true;
     try {
-      const configuredUrl = import.meta.env.VITE_WS_URL || 'wss://mab-7lc3.onrender.com//ws';
+      const { ticket } = await api.get<{ ticket: string }>('/api/v1/aviator/ws-ticket');
+      if (!this.active) { this.isConnecting = false; return; }
+      const configuredUrl = import.meta.env.VITE_WS_URL || 'wss://mab-7lc3.onrender.com/ws';
       const url = new URL(configuredUrl);
+      url.pathname = '/ws';
+      url.search = new URLSearchParams({ token: ticket }).toString();
       const wsUrl = url.toString();
-      this.isConnecting = true;
       this.ws = new WebSocket(wsUrl);
 
       this.ws.onopen = () => {
@@ -75,6 +85,11 @@ class WebSocketService {
       };
     } catch (e) {
       this.isConnecting = false;
+      if (this.active) {
+        this.reconnectAttempt += 1;
+        const delay = Math.min(30000, 500 * (2 ** Math.min(this.reconnectAttempt, 6))) + Math.floor(Math.random() * 1000);
+        this.reconnectTimer = setTimeout(() => this.connect(), delay);
+      }
     }
   }
 

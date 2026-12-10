@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, ROUND_DOWN, localcontext
 
 from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect
+from jose import jwt
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
@@ -30,11 +31,27 @@ from app.models.aviator import AviatorAutoBetSetting, AviatorBet, AviatorGameSta
 from app.models.user import User
 from app.models.wallet import Wallet, WalletEntryType
 from app.schemas.aviator import AviatorAutoBetRequest, AviatorBetRequest, AviatorSlotRequest
+from app.schemas.common import success_response
 from app.services.wallet_ledger_service import WalletLedgerService
 
 router = APIRouter(prefix="/api/v1/aviator", tags=["Aviator"])
 ws_router = APIRouter(tags=["Aviator"])
 logger = logging.getLogger("sat_gaming.aviator")
+
+
+@router.get("/ws-ticket")
+def aviator_ws_ticket(user: User = Depends(get_current_user)):
+    """Issue a brief-lived credential for browser WebSockets to the Render host."""
+    now = datetime.now(timezone.utc)
+    ticket = jwt.encode({
+        "sub": str(user.id),
+        "purpose": "aviator_ws",
+        "family_id": user.auth_family_id,
+        "iat": now,
+        "exp": now + timedelta(seconds=60),
+        "jti": secrets.token_urlsafe(18),
+    }, settings.SECRET_KEY.get_secret_value(), algorithm=settings.ALGORITHM)
+    return success_response({"ticket": ticket})
 
 WAIT_MIN_SECONDS = float(os.getenv("AVIATOR_WAIT_MIN_SECONDS", "5"))
 WAIT_MAX_SECONDS = float(os.getenv("AVIATOR_WAIT_MAX_SECONDS", "8"))
@@ -369,8 +386,14 @@ async def _push_all():
     await asyncio.gather(*(send_state(ws, uid) for ws, uid in list(_connections.items())))
     bets = await asyncio.to_thread(_bets_msg)
     await ws_manager.broadcast_json({"code": "AVIATOR_BETS", "data": bets})
-    await asyncio.gather(*(_send(ws, await asyncio.to_thread(_me_msg, uid))
-        for ws, uid in list(_connections.items())))
+    async def send_me(ws, user_id):
+        try:
+            message = await asyncio.to_thread(_me_msg, user_id)
+            await _send(ws, message)
+        except Exception:
+            logger.exception("Could not build Aviator player state for user %s", user_id)
+
+    await asyncio.gather(*(send_me(ws, uid) for ws, uid in list(_connections.items())))
 
 
 def _mark_active_bets_lost(db, round_id: int) -> list[int]:
@@ -795,7 +818,7 @@ def _authorize_websocket(token: str) -> tuple[int | None, str | None]:
         return user_id, None
 
 
-async def aviator_ws(ws: WebSocket):
+async def aviator_ws(ws: WebSocket, ticket: str | None = None):
     await ws.accept()
     origin = ws.headers.get("origin")
     allowed = {str(value).rstrip("/") for value in settings.BACKEND_CORS_ORIGINS}
@@ -803,11 +826,16 @@ async def aviator_ws(ws: WebSocket):
         await ws.send_json({"t": "err", "event": "error", "msg": "This origin is not allowed."})
         await ws.close(code=4403)
         return
-    token = ws.cookies.get(settings.AUTH_COOKIE_NAME)
+    token = ticket or ws.cookies.get(settings.AUTH_COOKIE_NAME)
     if not token:
         await ws.send_json({"t": "err", "event": "error", "msg": "Sign in to connect to Aviator."})
         await ws.close(code=4401)
         return
+    if ticket:
+        ticket_payload = decode_token(ticket)
+        if not ticket_payload or ticket_payload.get("purpose") != "aviator_ws":
+            await ws.close(code=4401, reason="invalid_ticket")
+            return
     try:
         user_id, rejection = await asyncio.to_thread(_authorize_websocket, token)
     except Exception:
@@ -865,10 +893,10 @@ async def aviator_ws(ws: WebSocket):
 
 
 @router.websocket("/ws")
-async def aviator_ws_api(ws: WebSocket):
-    await aviator_ws(ws)
+async def aviator_ws_api(ws: WebSocket, ticket: str | None = None):
+    await aviator_ws(ws, ticket)
 
 
 @ws_router.websocket("/ws/aviator")
-async def aviator_ws_root(ws: WebSocket):
-    await aviator_ws(ws)
+async def aviator_ws_root(ws: WebSocket, ticket: str | None = None):
+    await aviator_ws(ws, ticket)

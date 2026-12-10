@@ -90,11 +90,25 @@ export const AviatorPage: React.FC = () => {
     if (!isAuthenticated) return;
     let stopped = false, retries = 0;
     let retryTimer: ReturnType<typeof setTimeout>, connectTimer: ReturnType<typeof setTimeout>, stableTimer: ReturnType<typeof setTimeout>;
-    const connect = () => {
+    const connect = async () => {
       if (stopped) return;
       setConnectionStatus(retries ? 'reconnecting' : 'connecting');
-      const endpoint = new URL('/api/v1/aviator/ws', window.location.href);
-      endpoint.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      let endpoint: URL;
+      try {
+        const { ticket } = await aviatorService.wsTicket();
+        if (stopped) return;
+        endpoint = new URL(import.meta.env.VITE_WS_URL || 'wss://mab-7lc3.onrender.com/ws');
+        endpoint.pathname = '/api/v1/aviator/ws';
+        endpoint.search = new URLSearchParams({ ticket }).toString();
+        endpoint.protocol = endpoint.protocol === 'https:' ? 'wss:' : endpoint.protocol === 'http:' ? 'ws:' : endpoint.protocol;
+      } catch (error: any) {
+        if (stopped) return;
+        setConnectionStatus('reconnecting');
+        setToast(error?.message || 'Could not authorize the Aviator connection.');
+        const delay = Math.min(30000, 500 * 2 ** Math.min(retries, 6)); retries++;
+        retryTimer = setTimeout(() => void connect(), delay);
+        return;
+      }
       const socket = new WebSocket(endpoint.toString()); ws.current = socket;
       connectTimer = setTimeout(() => { if (socket.readyState === WebSocket.CONNECTING) socket.close(); }, 10000);
       socket.onopen = () => { clearTimeout(connectTimer); retries = 0; setConnectionStatus('connected'); setS(v => ({ ...v, conn: true })); void resync(); stableTimer = setTimeout(() => { retries = 0; }, 10000); };
@@ -102,7 +116,7 @@ export const AviatorPage: React.FC = () => {
         clearTimeout(connectTimer); clearTimeout(stableTimer); setS(v => ({ ...v, conn: false })); setBusy({});
         if (stopped) return;
         if ([1008, 4401, 4403].includes(event.code)) { setConnectionStatus('failed'); setToast('Aviator connection rejected. Check sign-in and account eligibility.'); return; }
-        setConnectionStatus('reconnecting'); const delay = Math.min(30000, 500 * 2 ** Math.min(retries, 6)) + Math.floor(Math.random() * 500); retries++; retryTimer = setTimeout(connect, delay);
+        setConnectionStatus('reconnecting'); const delay = Math.min(30000, 500 * 2 ** Math.min(retries, 6)) + Math.floor(Math.random() * 500); retries++; retryTimer = setTimeout(() => void connect(), delay);
       };
       socket.onerror = () => { setConnectionStatus('reconnecting'); socket.close(); };
       socket.onmessage = event => {
@@ -124,7 +138,7 @@ export const AviatorPage: React.FC = () => {
         else if (d.t === 'ack' && d.slot) setBusy(v => ({ ...v, [d.slot]: false }));
       };
     };
-    void resync(); connect();
+    void resync(); void connect();
     return () => { stopped = true; clearTimeout(retryTimer); clearTimeout(connectTimer); clearTimeout(stableTimer); ws.current?.close(); ws.current = null; };
   }, [isAuthenticated, resync]);
 
@@ -146,7 +160,7 @@ export const AviatorPage: React.FC = () => {
     } catch (e: any) { setToast(e?.message || 'Aviator action failed.'); }
     finally { setBusy(v => ({ ...v, [panel]: false })); }
   };
-  const onAuto = async (panel: 1 | 2, payload: AnyRow) => { try { await aviatorService.setAuto({ slot: panel, ...payload }); await resync(); } catch (e: any) { setToast(e?.message || 'Auto bet settings could not be saved.'); } };
+  const onAuto = async (panel: 1 | 2, payload: AnyRow) => { try { await aviatorService.setAuto({ slot: panel, amount: Number(payload.amount ?? 100), enabled: !!payload.enabled, auto_cashout: payload.auto_cashout ?? null, stop_on_win: payload.stop_on_win ?? null, stop_on_loss: payload.stop_on_loss ?? null, rounds: payload.rounds ?? null }); await resync(); } catch (e: any) { setToast(e?.message || 'Auto bet settings could not be saved.'); } };
   if (isLoading || !isAuthenticated) return <div className="min-h-[60vh]" />;
   const names = s.list.map(b => b.u).filter(Boolean);
   return <main className={`aviator-page ${running ? (multiplier > 10 ? 'av-high' : 'av-low') : ''}`}>
@@ -160,7 +174,7 @@ export const AviatorPage: React.FC = () => {
         <div className={`av-plane ${s.phase === 'crashed' ? 'gone' : ''}`} aria-hidden="true" style={running ? { left: `${tip.x / 360 * 100}%`, bottom: `${(300 - tip.y) / 300 * 100}%` } : idle ? { left: '1%', bottom: '2%' } : undefined}><img className="f1" src="/images/games/plane.png" alt="" draggable={false} /><img className="f2" src="/images/games/plane1.png" alt="" draggable={false} /></div>
         <div className="av-online"><Avatars names={names} /><span>{s.online}</span></div>{connectionStatus !== 'connected' && <div className={`av-conn ${connectionStatus}`} role="status">{connectionStatus === 'connecting' ? 'Connecting…' : connectionStatus === 'reconnecting' ? 'Reconnecting…' : 'Connection rejected'}</div>}
       </section>
-      <div className="av-panels">{([1, 2] as const).map(panel => { const bets = s.mine.filter(b => b.panel === panel && b.round_id >= s.rid); const bet = bets.find(b => b.round_id === s.rid && b.status === 'active') || bets.find(b => b.round_id > s.rid && b.status === 'pending') || bets.find(b => b.round_id === s.rid) || bets[0]; return <BetPanel key={panel} panel={panel} state={s} multiplier={multiplier} bet={bet} busy={!!busy[panel]} onAction={onPanelAction} onAuto={onAuto} auto={s.auto_bets.find(b => b.slot === panel)} />; })}</div>
+      <div className="av-panels">{([1, 2] as const).map(panel => { const bets = s.mine.filter(b => b.panel === panel && b.round_id >= s.rid); const bet = bets.find(b => b.round_id === s.rid && b.status === 'active') || bets.find(b => b.round_id > s.rid && b.status === 'pending') || bets.find(b => b.round_id === s.rid) || bets[0]; return <BetPanel key={panel} panel={panel} state={s} multiplier={multiplier} bet={bet as PanelBet | undefined} busy={!!busy[panel]} onAction={onPanelAction} onAuto={onAuto} auto={s.auto_bets.find(b => b.slot === panel)} />; })}</div>
       <section className="av-bets"><div className="av-seg av-seg-tabs">{['All Bets', 'Previous', 'Top'].map(x => <button key={x} className={tab === x ? 'on' : ''} onClick={() => setTab(x)}>{x}</button>)}</div>
         {tab === 'All Bets' && <><div className="av-sum"><div><Avatars names={names} /><span className="av-count">{Math.min(s.count, s.target || s.count)}/{s.target || s.count} Bets</span></div><div className="av-total"><b>{inr(s.total)}</b><span>Total win INR</span></div></div><div className="av-progress"><i style={{ width: `${s.target ? Math.min(100, s.count / s.target * 100) : 0}%` }} /></div><div className="av-row av-row-head"><span>Player</span><span>Bet INR</span><span>X</span><span>Win INR</span></div>{s.list.map((b, i) => <div key={b.id || b.id === 0 ? b.id : i} className={`av-row ${b.m ? 'won' : ''} ${b.simulated ? 'simulated' : ''}`}><span className="u"><i style={{ background: avatarBg(b.u) }} />{b.u}{b.simulated ? ' · Simulated' : ''}</span><span>{inr(b.a)}</span><span>{b.m ? `${Number(b.m).toFixed(2)}x` : '—'}</span><span>{b.m ? inr(b.p) : '—'}</span></div>)}</>}
         {tab === 'Previous' && <div className="av-prev">{s.history.map((m, i) => <span key={i} className={multColor(m)}>{m.toFixed(2)}x</span>)}{s.mine.map((b, i) => <div className="av-row" key={b.id || i}><span className="u">You · Round {b.round_id}</span><span>{inr(b.amount)}</span><span>{b.cashout_multiplier ? `${Number(b.cashout_multiplier).toFixed(2)}x` : b.status}</span><span>{inr(b.payout)}</span></div>)}</div>}

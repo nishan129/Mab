@@ -10,6 +10,7 @@ export type AviatorAutoPayload = AviatorBetPayload & {
 };
 
 export const aviatorService = {
+  wsTicket: () => api.get<{ ticket: string }>('/api/v1/aviator/ws-ticket'),
   state: () => api.get<any>('/api/v1/aviator/state'),
   bet: (payload: AviatorBetPayload) => api.post<any>('/api/v1/aviator/bet', payload),
   cancel: (payload: AviatorSlotPayload) => api.post<any>('/api/v1/aviator/cancel', payload),
