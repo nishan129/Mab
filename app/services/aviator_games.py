@@ -29,10 +29,9 @@ from app.core.websocket_manager import ws_manager
 from app.database import SessionLocal
 from app.models.aviator import AviatorAutoBetSetting, AviatorBet, AviatorGameState, AviatorRound
 from app.models.user import User
-from app.models.wallet import Wallet, WalletEntryType
+from app.models.wallet import Wallet, WalletEntryType, WalletLedger
 from app.schemas.aviator import AviatorAutoBetRequest, AviatorBetRequest, AviatorSlotRequest
 from app.schemas.common import success_response
-from app.services.wallet_ledger_service import WalletLedgerService
 
 router = APIRouter(prefix="/api/v1/aviator", tags=["Aviator"])
 ws_router = APIRouter(tags=["Aviator"])
@@ -62,6 +61,9 @@ CLIENT_SEED = os.getenv("AVIATOR_CLIENT_SEED", "7e-aviator-public-v1")
 MIN_BET, MAX_BET = Decimal("1.00"), Decimal("5000.00")
 CENT = Decimal("0.01")
 TICK_SECONDS = 0.075
+ROUND_CACHE_KEY = "sat:aviator:round-state:v1"
+ROUND_CACHE_TTL_SECONDS = 3
+ROUND_CACHE_MAX_AGE_SECONDS = 0.25
 if not (0 <= HOUSE_EDGE < 1) or GROWTH <= 0 or not (0 < WAIT_MIN_SECONDS <= WAIT_MAX_SECONDS):
     raise RuntimeError("Invalid Aviator growth, house edge, or waiting interval configuration")
 
@@ -197,8 +199,18 @@ def _wallet(db, user_id: int, *, lock: bool = False) -> Wallet | None:
 
 def _post_wallet(db, wallet: Wallet, amount: Decimal, entry: str, bet: AviatorBet) -> None:
     transaction_id = f"aviator:{uuid.uuid4().hex}"
-    WalletLedgerService.post(db, wallet.id, "cash_balance", amount, entry, transaction_id,
-        "AVIATOR_BET", str(bet.id), transaction_id)
+    delta = Decimal(amount).quantize(CENT)
+    before = Decimal(wallet.cash_balance).quantize(CENT)
+    after = (before + delta).quantize(CENT)
+    if after < 0:
+        raise ValueError("Insufficient cash balance.")
+    wallet.cash_balance = after
+    db.add(WalletLedger(user_id=wallet.user_id, wallet_id=wallet.id,
+        transaction_id=transaction_id, field="cash_balance", entry_type=entry,
+        amount=delta, balance_before=before, balance_after=after,
+        reference_type="AVIATOR_BET", reference_id=str(bet.id),
+        idempotency_key=transaction_id))
+    db.flush()
 
 
 def _auto_setting(db, user_id: int, panel: int, *, lock: bool = True) -> AviatorAutoBetSetting | None:
@@ -303,6 +315,37 @@ def _state_msg(now: float | None = None) -> dict:
         message["multiplier"] = _state["crash"]
         message["server_seed"] = _state["server_seed"]
     return message
+
+
+async def _cache_round_state(snapshot: dict) -> None:
+    """Cache the shared round snapshot; PostgreSQL remains authoritative for bets."""
+    redis = ws_manager._redis
+    if not redis:
+        return
+    try:
+        await redis.set(ROUND_CACHE_KEY, json.dumps({
+            "saved_at": time.time(), "snapshot": snapshot,
+        }, separators=(",", ":")), ex=ROUND_CACHE_TTL_SECONDS)
+    except Exception:
+        logger.debug("Aviator round-state cache write failed", exc_info=True)
+
+
+async def _read_cached_round_state() -> dict | None:
+    redis = ws_manager._redis
+    if not redis:
+        return None
+    try:
+        raw = await redis.get(ROUND_CACHE_KEY)
+        if not raw:
+            return None
+        cached = json.loads(raw)
+        if time.time() - float(cached.get("saved_at", 0)) > ROUND_CACHE_MAX_AGE_SECONDS:
+            return None
+        snapshot = cached.get("snapshot")
+        return snapshot if isinstance(snapshot, dict) else None
+    except Exception:
+        logger.debug("Aviator round-state cache read failed", exc_info=True)
+        return None
 
 
 def _me_msg(user_id: int) -> dict:
@@ -416,7 +459,7 @@ def _record_cashout(db, bet: AviatorBet, wallet: Wallet, multiplier: Decimal) ->
     return payout
 
 
-def _act(user_id: int, data: dict) -> str | None:
+def _act_transaction(user_id: int, data: dict) -> str | None:
     """Apply one player bet action atomically against the current round and wallet."""
     action = str(data.get("t", ""))
     try:
@@ -427,8 +470,10 @@ def _act(user_id: int, data: dict) -> str | None:
     except (TypeError, ValueError) as exc:
         return str(exc) or "Choose a valid bet slot."
 
-    # Bring persisted game state up to date before taking the action lock.
-    _advance_round()
+    # The scheduler advances the shared row; only bootstrap it here if needed.
+    if not _state["rid"]:
+        snapshot, _, _ = _advance_round()
+        _state.update(snapshot)
     now = _utcnow()
     try:
         with SessionLocal() as db:
@@ -439,8 +484,13 @@ def _act(user_id: int, data: dict) -> str | None:
                 return "Aviator is starting a new round. Please try again."
 
             if action == "bet":
-                if state.phase != "WAITING":
-                    return "Bets are closed for this round. Please wait for the next round."
+                phase_end = _naive(state.phase_ends_at) or now
+                if state.phase == "WAITING" and now < phase_end:
+                    target_round_id = state.round_id
+                elif state.phase in {"FLYING", "CRASHED"} or (state.phase == "WAITING" and now >= phase_end):
+                    target_round_id = state.round_id + 1
+                else:
+                    return "Aviator is changing rounds. Please try again."
                 amount = _money(data.get("amount"))
                 wallet = _wallet(db, user_id, lock=True)
                 if wallet is None:
@@ -449,16 +499,16 @@ def _act(user_id: int, data: dict) -> str | None:
                     return "Insufficient cash balance."
                 existing = db.execute(select(AviatorBet).where(
                     AviatorBet.user_id == user_id,
-                    AviatorBet.round_id == state.round_id,
+                    AviatorBet.round_id == target_round_id,
                     AviatorBet.panel == slot,
                 ).with_for_update()).scalars().first()
                 if existing:
-                    return "A bet already exists in this slot for the current round."
+                    return "A bet already exists in this slot for that round."
                 auto_value = data.get("auto_cashout")
                 auto_cashout = _money(auto_value) if auto_value is not None else None
                 if auto_cashout is not None and auto_cashout < Decimal("1.01"):
                     return "Auto cash out must be at least 1.01x."
-                bet = AviatorBet(user_id=user_id, round_id=state.round_id, panel=slot,
+                bet = AviatorBet(user_id=user_id, round_id=target_round_id, panel=slot,
                     amount=amount, auto_cashout=auto_cashout, cashout_multiplier=None,
                     payout=Decimal("0.00"), auto_bet=False, status="pending", created_at=now)
                 db.add(bet)
@@ -510,6 +560,25 @@ def _act(user_id: int, data: dict) -> str | None:
             return "Unsupported Aviator action."
     except ValueError as exc:
         return str(exc)
+    except IntegrityError as exc:
+        constraint = getattr(getattr(getattr(exc, "orig", None), "diag", None), "constraint_name", None)
+        if constraint == "uq_aviator_bet_round_user_panel":
+            logger.info("Duplicate Aviator bet rejected by database constraint user=%s slot=%s", user_id, slot)
+            return "A bet already exists in this slot for that round."
+        logger.warning("Aviator action transaction conflicted user=%s slot=%s action=%s", user_id, slot, action,
+            exc_info=True)
+        return "Aviator action conflicted with a round update. Please try again."
+
+
+def _act(user_id: int, data: dict) -> str | None:
+    started = time.perf_counter()
+    try:
+        return _act_transaction(user_id, data)
+    finally:
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        if elapsed_ms > 35:
+            logger.warning("Aviator critical action exceeded 35ms user=%s action=%s duration_ms=%.1f",
+                user_id, data.get("t"), elapsed_ms)
 
 
 def _update_bots(bots: list[dict], multiplier: float, crash: float) -> bool:
@@ -716,6 +785,7 @@ async def game_loop():
         try:
             snapshot, changed, balance_updates = await asyncio.to_thread(_advance_round)
             _state.update(snapshot)
+            await _cache_round_state(snapshot)
             key = (snapshot["rid"], snapshot["phase"])
             if changed or key != last_key:
                 await _push_all()
@@ -823,10 +893,15 @@ def _auto_settings_msg(user_id: int) -> list[dict]:
 
 
 async def aviator_state(user: User = Depends(get_current_user)):
-    snapshot, _, balance_updates = await asyncio.to_thread(_advance_round)
-    _state.update(snapshot)
-    if balance_updates:
-        await _push_wallet_updates(balance_updates)
+    snapshot = await _read_cached_round_state()
+    if snapshot is None:
+        snapshot, _, balance_updates = await asyncio.to_thread(_advance_round)
+        _state.update(snapshot)
+        await _cache_round_state(snapshot)
+        if balance_updates:
+            await _push_wallet_updates(balance_updates)
+    else:
+        _state.update(snapshot)
     me = await asyncio.to_thread(_me_msg, user.id)
     return {**_state_msg(), "balance": me["balance"], "mine": me["mine"],
         "auto_bets": await asyncio.to_thread(_auto_settings_msg, user.id),
@@ -943,8 +1018,14 @@ async def aviator_ws(ws: WebSocket, ticket: str | None = None):
         await ws.close(code=4403 if rejection.startswith("compliance") else 4401, reason=rejection[:120])
         return
     try:
-        snapshot, _, balances = await asyncio.to_thread(_advance_round)
-        _state.update(snapshot)
+        snapshot = await _read_cached_round_state()
+        if snapshot is None:
+            snapshot, _, balances = await asyncio.to_thread(_advance_round)
+            _state.update(snapshot)
+            await _cache_round_state(snapshot)
+        else:
+            _state.update(snapshot)
+            balances = []
     except Exception:
         logger.exception("Aviator state unavailable on socket connect")
         await ws.close(code=1013, reason="state_unavailable")

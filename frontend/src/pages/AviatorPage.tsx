@@ -32,11 +32,10 @@ const BetPanel: React.FC<PanelProps> = ({ panel, state, multiplier, bet, busy, o
   const updateAmount = (v: number) => setAmount(Math.max(1, Math.min(5000, Math.round(v * 100) / 100)));
   const pending = bet?.status === 'pending';
   const active = bet?.status === 'active';
-  const onCurrentRound = bet?.round_id === state.rid;
-  const queued = pending && !onCurrentRound;
+  const queued = pending;
   const action = pending ? 'cancel' : active && state.phase === 'flying' ? 'cashout' : 'bet';
-  const canAct = state.wagering_enabled && (pending || (state.phase === 'waiting' && !bet) || (active && state.phase === 'flying'));
-  const label = pending ? (queued ? 'Cancel · Waiting for next round' : 'Cancel') : active ? 'Cash Out' : bet?.status === 'won' ? 'Cashed Out' : bet?.status === 'lost' ? 'Round Lost' : 'Bet';
+  const canAct = state.wagering_enabled && (pending || (!bet) || (active && state.phase === 'flying'));
+  const label = pending ? 'Cancel' : active ? 'Cash Out' : bet?.status === 'won' ? 'Cashed Out' : bet?.status === 'lost' ? 'Round Lost' : 'Bet';
   const doAction = () => { if (!canAct || busy) return; onAction(action, panel, amount, mode === 'Auto' && autoCashout ? Number(autoCashout) : null); };
   const toggleAuto = (enabled: boolean) => { setAutoEnabled(enabled); onAuto(panel, { enabled, amount, auto_cashout: autoCashout ? Number(autoCashout) : null, stop_on_win: stopOnWin ? Number(stopOnWin) : null, stop_on_loss: stopOnLoss ? Number(stopOnLoss) : null, rounds: rounds ? Number(rounds) : null }); };
   return <section className="av-panel">
@@ -44,9 +43,9 @@ const BetPanel: React.FC<PanelProps> = ({ panel, state, multiplier, bet, busy, o
     <div className="av-panel-row"><div className="av-stake">
       <div className="av-stepper"><button disabled={!!bet} aria-label="Decrease bet by 100" onClick={() => updateAmount(amount - 100)}>−</button><strong>{fmt(bet?.amount ?? amount)}</strong><button disabled={!!bet} aria-label="Increase bet by 100" onClick={() => updateAmount(amount + 100)}>+</button></div>
       <div className="av-quick">{[100, 500, 1000, 2000].map(v => <button key={v} disabled={!!bet} onClick={() => updateAmount(v)}>{v}</button>)}</div>
-    </div><button className={`av-bet ${action === 'bet' ? '' : `av-${action}`} ${!canAct || busy ? 'is-off' : ''}`} disabled={!canAct || busy} onClick={doAction}>
+    </div><div className="av-bet-wrap">{queued && <div className="av-queued-note">Waiting for Next Round</div>}<button className={`av-bet ${action === 'bet' ? '' : `av-${action}`} ${!canAct || busy ? 'is-off' : ''}`} disabled={!canAct || busy} onClick={doAction}>
       <span>{busy ? 'Please wait…' : label}</span><span>{active ? inr(bet!.amount * multiplier) : pending ? inr(bet!.amount) : inr(amount)}</span>
-    </button></div>
+    </button></div></div>
     {mode === 'Auto' && <div className="av-auto-controls">
       <label><input type="checkbox" checked={autoEnabled || !!auto?.enabled} onChange={e => toggleAuto(e.target.checked)} /> Auto Bet</label>
       <label>Auto Cash Out <input aria-label="Auto cashout multiplier" value={autoCashout} onChange={e => setAutoCashout(e.target.value)} onBlur={() => autoEnabled && toggleAuto(true)} inputMode="decimal" /> x</label>
