@@ -1,6 +1,8 @@
 from datetime import datetime
+from decimal import Decimal
 
-from sqlalchemy import CheckConstraint, DateTime, Integer, Numeric, SmallInteger, String
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, BigInteger, Numeric, SmallInteger, String, UniqueConstraint
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.clock import utcnow
@@ -10,8 +12,18 @@ from app.database import Base
 class AviatorRound(Base):
     __tablename__ = "aviator_rounds"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    crash: Mapped[float] = mapped_column(Numeric(10, 2), nullable=False)
+    server_seed_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    server_seed: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    client_seed: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    nonce: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    crash_multiplier: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    state: Mapped[str] = mapped_column(String(12), nullable=False, default="WAITING")
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    crashed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    __table_args__ = (
+        CheckConstraint("state IN ('WAITING', 'FLYING', 'CRASHED', 'VOID')", name="ck_aviator_round_state"),
+    )
 
 
 class AviatorGameState(Base):
@@ -20,14 +32,61 @@ class AviatorGameState(Base):
     id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, default=1)
     round_id: Mapped[int] = mapped_column(Integer, nullable=False)
     phase: Mapped[str] = mapped_column(String(12), nullable=False)
-    crash: Mapped[float] = mapped_column(Numeric(10, 2), nullable=False)
+    crash: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
     phase_started_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     phase_ends_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     flight_started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    bot_bets: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow)
     __table_args__ = (
         CheckConstraint("id = 1", name="ck_aviator_game_state_singleton"),
-        CheckConstraint("phase IN ('WAITING', 'BETTING', 'RUNNING', 'CRASHED')", name="ck_aviator_game_state_phase"),
+        CheckConstraint("phase IN ('WAITING', 'FLYING', 'CRASHED')", name="ck_aviator_game_state_phase"),
+    )
+
+
+class AviatorBet(Base):
+    __tablename__ = "aviator_bets"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
+    # AviatorRound rows are written on crash, so round_id intentionally has no FK.
+    round_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    panel: Mapped[int] = mapped_column(Integer, nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    auto_cashout: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
+    cashout_multiplier: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
+    payout: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=Decimal("0.00"))
+    auto_bet: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    status: Mapped[str] = mapped_column(String(12), nullable=False, default="pending")
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    __table_args__ = (
+        Index("ix_aviator_bets_user_created", "user_id", "created_at"),
+        UniqueConstraint("round_id", "user_id", "panel", name="uq_aviator_bet_round_user_panel"),
+        CheckConstraint("panel IN (1, 2)", name="ck_aviator_bet_panel"),
+        CheckConstraint("amount >= 1 AND amount <= 5000", name="ck_aviator_bet_amount"),
+        CheckConstraint("auto_cashout IS NULL OR (auto_cashout >= 1.01 AND auto_cashout <= 5000)", name="ck_aviator_bet_auto_cashout"),
+        CheckConstraint("status IN ('pending', 'active', 'won', 'lost', 'cancelled')", name="ck_aviator_bet_status"),
+    )
+
+
+class AviatorAutoBetSetting(Base):
+    __tablename__ = "aviator_auto_bet_settings"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
+    panel: Mapped[int] = mapped_column(Integer, nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    auto_cashout: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
+    stop_on_win: Mapped[Decimal | None] = mapped_column(Numeric(18, 2), nullable=True)
+    stop_on_loss: Mapped[Decimal | None] = mapped_column(Numeric(18, 2), nullable=True)
+    rounds_remaining: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    realized_net: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=Decimal("0.00"))
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow)
+    __table_args__ = (
+        UniqueConstraint("user_id", "panel", name="uq_aviator_auto_bet_user_panel"),
+        CheckConstraint("panel IN (1, 2)", name="ck_aviator_auto_bet_panel"),
+        CheckConstraint("amount >= 1 AND amount <= 5000", name="ck_aviator_auto_bet_amount"),
+        CheckConstraint("rounds_remaining IS NULL OR rounds_remaining >= 0", name="ck_aviator_auto_bet_rounds"),
     )
 
 

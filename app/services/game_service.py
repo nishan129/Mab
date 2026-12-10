@@ -38,7 +38,7 @@ class GameService:
         for game_id, duration in catalog.items():
             if game_id == "aviator":
                 desired = {"name": "Aviator", "provider": "INTERNAL", "category": "CRASH",
-                           "is_hot": True, "is_new": True, "min_bet": 1, "max_bet": 1000,
+                           "is_hot": True, "is_new": True, "min_bet": 1, "max_bet": 5000,
                            "rtp": 97.0, "status": "ACTIVE"}
                 game = session.get(Game, game_id)
                 if game is None:
