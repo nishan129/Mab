@@ -29,7 +29,8 @@ class WebSocketService {
     if (!this.active || this.isConnecting) return;
     this.isConnecting = true;
     try {
-      const { ticket } = await api.get<{ ticket: string }>('/api/v1/aviator/ws-ticket');
+      const apiOrigin = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+      const { ticket } = await api.get<{ ticket: string }>(`${apiOrigin}/api/aviator/ws-ticket`);
       if (!this.active) { this.isConnecting = false; return; }
       const configuredUrl = import.meta.env.VITE_WS_URL || 'wss://mab-7lc3.onrender.com/ws';
       const url = new URL(configuredUrl);
