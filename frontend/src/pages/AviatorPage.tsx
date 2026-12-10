@@ -31,11 +31,14 @@ const BetPanel: React.FC<PanelProps> = ({ panel, state, multiplier, bet, busy, o
   const [rounds, setRounds] = useState('');
   const updateAmount = (v: number) => setAmount(Math.max(1, Math.min(5000, Math.round(v * 100) / 100)));
   const pending = bet?.status === 'pending';
-  const active = bet?.status === 'active';
-  const queued = pending;
-  const action = pending ? 'cancel' : active && state.phase === 'flying' ? 'cashout' : 'bet';
-  const canAct = state.wagering_enabled && (pending || (!bet) || (active && state.phase === 'flying'));
-  const label = pending ? 'Cancel' : active ? 'Cash Out' : bet?.status === 'won' ? 'Cashed Out' : bet?.status === 'lost' ? 'Round Lost' : 'Bet';
+  const waitingQueued = bet?.status === 'queued';
+  const active = bet?.status === 'active' && state.phase === 'flying';
+  const activeRoundEnded = bet?.status === 'active' && state.phase !== 'flying';
+  const queued = waitingQueued;
+  const canCancel = pending || waitingQueued;
+  const action = canCancel ? 'cancel' : active && state.phase === 'flying' ? 'cashout' : 'bet';
+  const canAct = state.wagering_enabled && (canCancel || (!bet) || active);
+  const label = canCancel ? 'Cancel' : active ? 'Cash Out' : activeRoundEnded ? 'Round Ended' : bet?.status === 'won' ? 'Cashed Out' : bet?.status === 'lost' ? 'Round Lost' : 'Bet';
   const doAction = () => { if (!canAct || busy) return; onAction(action, panel, amount, mode === 'Auto' && autoCashout ? Number(autoCashout) : null); };
   const toggleAuto = (enabled: boolean) => { setAutoEnabled(enabled); onAuto(panel, { enabled, amount, auto_cashout: autoCashout ? Number(autoCashout) : null, stop_on_win: stopOnWin ? Number(stopOnWin) : null, stop_on_loss: stopOnLoss ? Number(stopOnLoss) : null, rounds: rounds ? Number(rounds) : null }); };
   return <section className="av-panel">
@@ -44,7 +47,7 @@ const BetPanel: React.FC<PanelProps> = ({ panel, state, multiplier, bet, busy, o
       <div className="av-stepper"><button disabled={!!bet} aria-label="Decrease bet by 100" onClick={() => updateAmount(amount - 100)}>−</button><strong>{fmt(bet?.amount ?? amount)}</strong><button disabled={!!bet} aria-label="Increase bet by 100" onClick={() => updateAmount(amount + 100)}>+</button></div>
       <div className="av-quick">{[100, 500, 1000, 2000].map(v => <button key={v} disabled={!!bet} onClick={() => updateAmount(v)}>{v}</button>)}</div>
     </div><div className="av-bet-wrap">{queued && <div className="av-queued-note">Waiting for Next Round</div>}<button className={`av-bet ${action === 'bet' ? '' : `av-${action}`} ${!canAct || busy ? 'is-off' : ''}`} disabled={!canAct || busy} onClick={doAction}>
-      <span>{busy ? 'Please wait…' : label}</span><span>{active ? inr(bet!.amount * multiplier) : pending ? inr(bet!.amount) : inr(amount)}</span>
+      <span>{busy && <i className="av-action-spinner" aria-hidden="true" />}{busy ? 'Processing…' : label}</span><span>{active ? inr(bet!.amount * multiplier) : canCancel ? inr(bet!.amount) : inr(amount)}</span>
     </button></div></div>
     {mode === 'Auto' && <div className="av-auto-controls">
       <label><input type="checkbox" checked={autoEnabled || !!auto?.enabled} onChange={e => toggleAuto(e.target.checked)} /> Auto Bet</label>
@@ -69,6 +72,8 @@ export const AviatorPage: React.FC = () => {
   const [now, setNow] = useState(0);
   const [busy, setBusy] = useState<Record<number, boolean>>({});
   const phaseRef = useRef<Phase>('waiting');
+  const actionLocks = useRef(new Set<number>());
+  const actionWaiters = useRef(new Map<string, { resolve: (value: AnyRow | null) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>());
   const running = s.phase === 'flying';
   const multiplier = running ? Math.exp(s.growth * (sync.current.elapsed + Math.max(0, now - sync.current.at) / 1000)) : s.phase === 'crashed' ? s.crash || 1 : 1;
 
@@ -124,6 +129,16 @@ export const AviatorPage: React.FC = () => {
         if (d.code === 'AVIATOR_BETS') d = { ...d.data, t: 'bets' };
         if (d.code === 'UPD_BALANCE') { setS(v => ({ ...v, balance: Number(d.data?.cash ?? v.balance) })); return; }
         if (d.code === 'AVIATOR_EVENT') { if (d.data?.event === 'cashout' && d.data.user_id) setToast('You have cashed out!'); return; }
+        if (d.request_id && (d.t === 'ack' || d.t === 'err')) {
+          const pending = actionWaiters.current.get(d.request_id);
+          if (pending) {
+            clearTimeout(pending.timer);
+            actionWaiters.current.delete(d.request_id);
+            if (d.t === 'ack') pending.resolve(d.data || null);
+            else pending.reject(new Error(d.msg || 'Aviator action failed.'));
+          }
+          return;
+        }
         if (d.t === 'state') {
           const phase = (d.phase || 'waiting') as Phase; phaseRef.current = phase;
           sync.current = { elapsed: Number(d.elapsed || 0), at: performance.now() };
@@ -134,7 +149,6 @@ export const AviatorPage: React.FC = () => {
         } else if (d.t === 'me') setS(v => ({ ...v, balance: Number(d.balance ?? v.balance), mine: d.mine || v.mine, auto_bets: d.auto_bets || v.auto_bets }));
         else if (d.t === 'bets') setS(v => ({ ...v, list: d.list || [], count: d.count || 0, target: d.target || v.target, total: Number(d.total || 0) }));
         else if (d.t === 'err') { if (d.slot) setBusy(v => ({ ...v, [d.slot]: false })); setToast(d.msg || 'Aviator request failed.'); }
-        else if (d.t === 'ack' && d.slot) setBusy(v => ({ ...v, [d.slot]: false }));
       };
     };
     void resync(); void connect();
@@ -149,15 +163,61 @@ export const AviatorPage: React.FC = () => {
   const tip = useMemo(() => curvePoint(progress), [progress]); const path = useMemo(() => curvePath(progress), [progress]);
   const balance = s.conn ? s.balance : Number(wallet?.cash ?? wallet?.balance ?? 0);
   const idle = s.phase === 'waiting';
+  const sendSocketAction = (requestId: string, data: AnyRow): Promise<AnyRow | null> => {
+    const socket = ws.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return Promise.resolve(null);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { actionWaiters.current.delete(requestId); resolve(null); }, 700);
+      actionWaiters.current.set(requestId, { resolve, reject, timer });
+      try { socket.send(JSON.stringify({ ...data, request_id: requestId })); }
+      catch { clearTimeout(timer); actionWaiters.current.delete(requestId); resolve(null); }
+    });
+  };
   const onPanelAction = async (action: 'bet' | 'cancel' | 'cashout', panel: 1 | 2, amount: number, autoCashout: number | null) => {
-    if (busy[panel]) return; setBusy(v => ({ ...v, [panel]: true }));
+    if (actionLocks.current.has(panel)) return;
+    actionLocks.current.add(panel); setBusy(v => ({ ...v, [panel]: true }));
+    const idempotency_key = crypto.randomUUID();
+    const queuedTarget = action === 'bet' && (s.phase === 'flying' || s.phase === 'crashed');
+    const targetRound = action === 'bet' ? s.rid + (queuedTarget ? 1 : 0) : s.mine.find(b => b.panel === panel && ['queued', 'pending'].includes(b.status))?.round_id ?? s.rid;
+    const priorBet = s.mine.find(b => b.panel === panel && b.round_id === targetRound && ['queued', 'pending', 'active'].includes(b.status));
+    if (action === 'bet') {
+      const optimistic = { id: `optimistic-${idempotency_key}`, panel, round_id: targetRound,
+        amount, auto_cashout: autoCashout, status: queuedTarget ? 'queued' : 'pending', payout: 0 };
+      setS(v => ({ ...v, balance: Number(v.balance) - amount,
+        mine: [...v.mine.filter(b => !(b.panel === panel && b.round_id === targetRound)), optimistic] }));
+    } else if (action === 'cancel' && priorBet) {
+      setS(v => ({ ...v, balance: Number(v.balance) + Number(priorBet.amount),
+        mine: v.mine.map(b => b.id === priorBet.id ? { ...b, status: 'cancelled' } : b) }));
+    }
+    const request = action === 'bet'
+      ? { t: action, slot: panel, amount, auto_cashout: autoCashout, idempotency_key }
+      : { t: action, slot: panel, idempotency_key };
     try {
-      if (action === 'bet') await aviatorService.bet({ slot: panel, amount, auto_cashout: autoCashout });
-      else if (action === 'cancel') await aviatorService.cancel({ slot: panel });
-      else await aviatorService.cashout({ slot: panel });
-      await resync(); if (action === 'cashout') setToast('You have cashed out!');
-    } catch (e: any) { setToast(e?.message || 'Aviator action failed.'); }
-    finally { setBusy(v => ({ ...v, [panel]: false })); }
+      let result = await sendSocketAction(idempotency_key, request);
+      if (!result) {
+        if (action === 'bet') result = await aviatorService.bet({ slot: panel, amount, auto_cashout: autoCashout, idempotency_key });
+        else if (action === 'cancel') result = await aviatorService.cancel({ slot: panel, idempotency_key });
+        else result = await aviatorService.cashout({ slot: panel, idempotency_key });
+      }
+      if (result?.bet) {
+        setS(v => ({ ...v, balance: Number(result.balance ?? v.balance),
+          mine: [...v.mine.filter(b => !(b.panel === panel && b.round_id === result.bet.round_id)), result.bet] }));
+      }
+      if (action === 'cashout') setToast('You have cashed out!');
+    } catch (e: any) {
+      setS(v => {
+        const newerServerBet = v.mine.some(b => b.panel === panel && b.round_id === targetRound && !String(b.id).startsWith('optimistic-'));
+        const mine = newerServerBet ? v.mine : [...v.mine.filter(b => !(b.panel === panel && b.round_id === targetRound)), ...(priorBet ? [priorBet] : [])];
+        const balance = action === 'bet' ? Number(v.balance) + amount
+          : action === 'cancel' && priorBet ? Number(v.balance) - Number(priorBet.amount) : v.balance;
+        return { ...v, mine, balance,
+          ...(action === 'cashout' && /too late|crashed/i.test(e?.message || '') ? { phase: 'crashed' as Phase } : {}) };
+      });
+      setToast(e?.message || 'Aviator action failed.');
+    } finally {
+      actionLocks.current.delete(panel);
+      setBusy(v => ({ ...v, [panel]: false }));
+    }
   };
   const onAuto = async (panel: 1 | 2, payload: AnyRow) => { try { await aviatorService.setAuto({ slot: panel, amount: Number(payload.amount ?? 100), enabled: !!payload.enabled, auto_cashout: payload.auto_cashout ?? null, stop_on_win: payload.stop_on_win ?? null, stop_on_loss: payload.stop_on_loss ?? null, rounds: payload.rounds ?? null }); await resync(); } catch (e: any) { setToast(e?.message || 'Auto bet settings could not be saved.'); } };
   if (isLoading || !isAuthenticated) return <div className="min-h-[60vh]" />;
@@ -173,7 +233,7 @@ export const AviatorPage: React.FC = () => {
         <div className={`av-plane ${s.phase === 'crashed' ? 'gone' : ''}`} aria-hidden="true" style={running ? { left: `${tip.x / 360 * 100}%`, bottom: `${(300 - tip.y) / 300 * 100}%` } : idle ? { left: '1%', bottom: '2%' } : undefined}><img className="f1" src="/images/games/plane.png" alt="" draggable={false} /><img className="f2" src="/images/games/plane1.png" alt="" draggable={false} /></div>
         <div className="av-online"><Avatars names={names} /><span>{s.online}</span></div>{connectionStatus !== 'connected' && <div className={`av-conn ${connectionStatus}`} role="status">{connectionStatus === 'connecting' ? 'Connecting…' : connectionStatus === 'reconnecting' ? 'Reconnecting…' : 'Connection rejected'}</div>}
       </section>
-      <div className="av-panels">{([1, 2] as const).map(panel => { const bets = s.mine.filter(b => b.panel === panel && b.round_id >= s.rid); const bet = bets.find(b => b.round_id === s.rid && b.status === 'active') || bets.find(b => b.round_id > s.rid && b.status === 'pending') || bets.find(b => b.round_id === s.rid) || bets[0]; return <BetPanel key={panel} panel={panel} state={s} multiplier={multiplier} bet={bet as PanelBet | undefined} busy={!!busy[panel]} onAction={onPanelAction} onAuto={onAuto} auto={s.auto_bets.find(b => b.slot === panel)} />; })}</div>
+      <div className="av-panels">{([1, 2] as const).map(panel => { const bets = s.mine.filter(b => b.panel === panel && b.round_id >= s.rid && b.status !== 'cancelled'); const bet = bets.find(b => b.round_id === s.rid && b.status === 'active') || bets.find(b => b.status === 'queued') || bets.find(b => b.round_id === s.rid && ['pending', 'active'].includes(b.status)) || bets[0]; return <BetPanel key={panel} panel={panel} state={s} multiplier={multiplier} bet={bet as PanelBet | undefined} busy={!!busy[panel]} onAction={onPanelAction} onAuto={onAuto} auto={s.auto_bets.find(b => b.slot === panel)} />; })}</div>
       <section className="av-bets"><div className="av-seg av-seg-tabs">{['All Bets', 'Previous', 'Top'].map(x => <button key={x} className={tab === x ? 'on' : ''} onClick={() => setTab(x)}>{x}</button>)}</div>
         {tab === 'All Bets' && <><div className="av-sum"><div><Avatars names={names} /><span className="av-count">{Math.min(s.count, s.target || s.count)}/{s.target || s.count} Bets</span></div><div className="av-total"><b>{inr(s.total)}</b><span>Total win INR</span></div></div><div className="av-progress"><i style={{ width: `${s.target ? Math.min(100, s.count / s.target * 100) : 0}%` }} /></div><div className="av-row av-row-head"><span>Player</span><span>Bet INR</span><span>X</span><span>Win INR</span></div>{s.list.map((b, i) => <div key={b.id || b.id === 0 ? b.id : i} className={`av-row ${b.m ? 'won' : ''} ${b.simulated ? 'simulated' : ''}`}><span className="u"><i style={{ background: avatarBg(b.u) }} />{b.u}{b.simulated ? ' · Simulated' : ''}</span><span>{inr(b.a)}</span><span>{b.m ? `${Number(b.m).toFixed(2)}x` : '—'}</span><span>{b.m ? inr(b.p) : '—'}</span></div>)}</>}
         {tab === 'Previous' && <div className="av-prev">{s.history.map((m, i) => <span key={i} className={multColor(m)}>{m.toFixed(2)}x</span>)}{s.mine.map((b, i) => <div className="av-row" key={b.id || i}><span className="u">You · Round {b.round_id}</span><span>{inr(b.amount)}</span><span>{b.cashout_multiplier ? `${Number(b.cashout_multiplier).toFixed(2)}x` : b.status}</span><span>{inr(b.payout)}</span></div>)}</div>}

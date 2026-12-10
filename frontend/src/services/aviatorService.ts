@@ -1,8 +1,8 @@
 import { api } from './api';
 
-export type AviatorBetPayload = { slot: 1 | 2; amount: number; auto_cashout?: number | null };
-export type AviatorSlotPayload = { slot: 1 | 2 };
-export type AviatorAutoPayload = AviatorBetPayload & {
+export type AviatorBetPayload = { slot: 1 | 2; amount: number; auto_cashout?: number | null; idempotency_key: string };
+export type AviatorSlotPayload = { slot: 1 | 2; idempotency_key: string };
+export type AviatorAutoPayload = { slot: 1 | 2; amount: number; auto_cashout?: number | null } & {
   enabled: boolean;
   stop_on_win?: number | null;
   stop_on_loss?: number | null;

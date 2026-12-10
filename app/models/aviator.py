@@ -1,7 +1,7 @@
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, BigInteger, Numeric, SmallInteger, String, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, BigInteger, JSON, Numeric, SmallInteger, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -59,12 +59,33 @@ class AviatorBet(Base):
     status: Mapped[str] = mapped_column(String(12), nullable=False, default="pending")
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
     __table_args__ = (
+        Index("ix_aviator_bets_user_round", "user_id", "round_id"),
+        Index("ix_aviator_bets_status", "status"),
+        Index("ix_aviator_bets_round_status", "round_id", "status"),
         Index("ix_aviator_bets_user_created", "user_id", "created_at"),
         UniqueConstraint("round_id", "user_id", "panel", name="uq_aviator_bet_round_user_panel"),
         CheckConstraint("panel IN (1, 2)", name="ck_aviator_bet_panel"),
         CheckConstraint("amount >= 1 AND amount <= 5000", name="ck_aviator_bet_amount"),
         CheckConstraint("auto_cashout IS NULL OR (auto_cashout >= 1.01 AND auto_cashout <= 5000)", name="ck_aviator_bet_auto_cashout"),
-        CheckConstraint("status IN ('pending', 'active', 'won', 'lost', 'cancelled')", name="ck_aviator_bet_status"),
+        CheckConstraint("status IN ('pending', 'queued', 'active', 'won', 'lost', 'cancelled')", name="ck_aviator_bet_status"),
+    )
+
+
+class AviatorAction(Base):
+    """Durable idempotency result for player initiated Aviator actions."""
+    __tablename__ = "aviator_actions"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(80), nullable=False)
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    action: Mapped[str] = mapped_column(String(12), nullable=False)
+    round_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    panel: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    result: Mapped[dict] = mapped_column(JSON().with_variant(JSONB, "postgresql"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    __table_args__ = (
+        UniqueConstraint("user_id", "idempotency_key", name="uq_aviator_action_user_key"),
+        Index("ix_aviator_actions_created_at", "created_at"),
     )
 
 

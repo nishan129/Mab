@@ -6,12 +6,14 @@ from pydantic import BaseModel, Field, field_validator
 
 class AviatorBetRequest(BaseModel):
     slot: Literal[1, 2]
+    idempotency_key: str = Field(min_length=16, max_length=80)
     amount: Decimal = Field(ge=Decimal("1.00"), le=Decimal("5000.00"), max_digits=18, decimal_places=2)
     auto_cashout: Decimal | None = Field(default=None, ge=Decimal("1.01"), le=Decimal("5000.00"), max_digits=10, decimal_places=2)
 
 
 class AviatorSlotRequest(BaseModel):
     slot: Literal[1, 2]
+    idempotency_key: str = Field(min_length=16, max_length=80)
 
 
 class AviatorAutoBetRequest(BaseModel):
