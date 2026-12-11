@@ -1,6 +1,6 @@
 {
   "crons": [
-    { "path": "/api/v1/lottery/cron/tick", "schedule": "* * * * *" }
+    { "path": "/api/v1/lottery/cron/tick", "schedule": "0 * * * *" }
   ],
   "rewrites": [
     { "source": "/api/:path*", "destination": "https://mab-7lc3.onrender.com/api/:path*" },
