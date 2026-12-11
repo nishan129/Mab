@@ -1,4 +1,5 @@
 import { api } from './api';
+import { resolveApiUrl } from './endpointConfig';
 
 export type AviatorBetPayload = { slot: 1 | 2; amount: number; auto_cashout?: number | null; idempotency_key: string };
 export type AviatorSlotPayload = { slot: 1 | 2; rid?: number; idempotency_key: string };
@@ -9,8 +10,7 @@ export type AviatorAutoPayload = { slot: 1 | 2; amount: number; auto_cashout?: n
   rounds?: number | null;
 };
 
-const AVIATOR_API_ORIGIN = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
-const AVIATOR_API = `${AVIATOR_API_ORIGIN}/api/aviator`;
+const AVIATOR_API = resolveApiUrl('/api/aviator');
 
 export const aviatorService = {
   wsTicket: () => api.get<{ ticket: string }>(`${AVIATOR_API}/ws-ticket`),

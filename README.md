@@ -7,12 +7,17 @@ called. The database row lock and settled status keep retries from paying a peri
 The frontend continues to poll these REST endpoints every four seconds, so result updates do
 not depend on WebSockets.
 
-The Vercel production schedule in `frontend/vercel.json` calls
-`GET /api/v1/lottery/cron/tick` once per minute. That path is forwarded to the backend by the
-existing `/api/*` rewrite. Set Vercel's `CRON_SECRET` and the backend's `LOTTERY_CRON_SECRET`
-to the same long random value. The endpoint accepts Vercel's `Authorization: Bearer ...`
-header and an `X-Cron-Secret` header for external schedulers. It returns only event counts,
-not seeds or wallet details.
+The Vercel production schedule remains in `frontend/vercel.json` until Render Cron has
+completed a clean staging run and its removal is separately approved. Render Cron is configured
+for the same every-minute schedule, but starts disabled. `LOTTERY_TICK_OWNER` in the shared
+Render scheduler owner group selects exactly one caller (`vercel`, `render`, `worker`, or `off`);
+the worker stands by unless owner is `worker`, and the protected endpoint ignores callers whose
+`X-Scheduler-Owner` does not match. Vercel requests without that header are treated as `vercel`.
+Set Vercel's `CRON_SECRET` and backend `LOTTERY_CRON_SECRET` to the same random value. Render's
+caller uses `LOTTERY_CRON_SECRET` and `LOTTERY_TICK_API_URL`. See
+[`docs/phase5b-scheduler-ownership.md`](docs/phase5b-scheduler-ownership.md) for the staging
+switch and rollback steps. Render accepts `* * * * *` and serializes overlapping runs; a missed
+tick is recovered by the next tick's scan of every expired period.
 
 `ENABLE_BACKGROUND_CLOCK` defaults to `false`. Set it to `true` only when running the backend
 on a long-lived host that should run the lifespan lottery and cricket clocks. Serverless

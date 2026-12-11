@@ -111,7 +111,7 @@ class WalletService:
         )
 
     @classmethod
-    def create_deposit_order(cls, session: Session, user_id: int, req: CreateScrRequest, idempotency_key: Optional[str] = None) -> CreateScrResponse:
+    def create_deposit_order(cls, session: Session, user_id: int, req: CreateScrRequest, idempotency_key: Optional[str] = None, commit: bool = True) -> CreateScrResponse:
         compliance_guard.check_self_exclusion(session, user_id)
         compliance_guard.check_deposit_limit(session, user_id, req.amount)
         method = session.execute(select(PaymentMethod).where(
@@ -120,7 +120,7 @@ class WalletService:
         # Preserve the existing test gateway contract for installations that enabled
         # the stub before adding database-managed methods; it is never advertised.
         if not method and req.payChannel.upper() == "STUB_GATEWAY" and settings.PAYMENT_STUB_ENABLED:
-            return cls._create_stub_gateway_order(session, user_id, req, idempotency_key)
+            return cls._create_stub_gateway_order(session, user_id, req, idempotency_key, commit=commit)
         if not method:
             raise BadRequestException("Select an active payment method")
         if req.currency and req.currency.upper() != "INR":
@@ -135,13 +135,13 @@ class WalletService:
             if not settings.PAYMENT_STUB_ENABLED:
                 raise AppException(status=503, message="Payment gateway is not enabled", message_code="ERR_PAYMENT_PROVIDER_UNAVAILABLE")
             gateway_request = req.model_copy(update={"payChannel": "STUB_GATEWAY"})
-            return cls._create_stub_gateway_order(session, user_id, gateway_request, idempotency_key, method)
-        return cls._create_manual_deposit_order(session, user_id, req, idempotency_key, method)
+            return cls._create_stub_gateway_order(session, user_id, gateway_request, idempotency_key, method, commit=commit)
+        return cls._create_manual_deposit_order(session, user_id, req, idempotency_key, method, commit=commit)
 
     @classmethod
     def _create_manual_deposit_order(cls, session: Session, user_id: int, req: CreateScrRequest,
                                      idempotency_key: Optional[str] = None,
-                                     method: Optional[PaymentMethod] = None) -> CreateScrResponse:
+                                     method: Optional[PaymentMethod] = None, commit: bool = True) -> CreateScrResponse:
         if not method or method.type not in {"UPI", "BANK"}:
             raise BadRequestException("Select a valid active UPI or bank transfer method")
 
@@ -176,7 +176,8 @@ class WalletService:
             expire_time=expire_time
         )
         session.add(order)
-        session.commit()
+        if commit: session.commit()
+        else: session.flush()
         return CreateScrResponse(
             orderId=order_id,
             payUrl="",
@@ -195,7 +196,7 @@ class WalletService:
     @classmethod
     def _create_stub_gateway_order(cls, session: Session, user_id: int, req: CreateScrRequest,
                                    idempotency_key: Optional[str] = None,
-                                   method: Optional[PaymentMethod] = None) -> CreateScrResponse:
+                                   method: Optional[PaymentMethod] = None, commit: bool = True) -> CreateScrResponse:
         if not settings.PAYMENT_STUB_ENABLED:
             raise AppException(status=503, message="Test payment gateway is not enabled", message_code="ERR_PAYMENT_PROVIDER_UNAVAILABLE")
         if not math.isfinite(req.amount) or req.payChannel.upper() != "STUB_GATEWAY":
@@ -227,12 +228,13 @@ class WalletService:
             gateway_reference=gateway_reference, pay_url=f"stub://gateway/{gateway_reference}",
             qr_code=None, expire_time=expire_time)
         session.add(order)
-        session.commit()
+        if commit: session.commit()
+        else: session.flush()
         return CreateScrResponse(orderId=order_id, payUrl=order.pay_url, qrCodeData="",
             expireTime=int(expire_time.timestamp() * 1000))
 
     @classmethod
-    def add_utr(cls, session: Session, user_id: int, req: AddUtrRequest) -> Dict[str, Any]:
+    def add_utr(cls, session: Session, user_id: int, req: AddUtrRequest, commit: bool = True) -> Dict[str, Any]:
         cls.expire_stale_deposits(session)
         order = session.execute(select(PaymentOrder).where(PaymentOrder.order_id == req.orderId)).scalars().first()
         if not order:
@@ -254,7 +256,8 @@ class WalletService:
         order.utr_number = utr
         order.utr_submitted_at = datetime.utcnow()
         try:
-            session.commit()
+            if commit: session.commit()
+            else: session.flush()
         except IntegrityError:
             session.rollback()
             raise BadRequestException("This UTR has already been used")
@@ -277,6 +280,8 @@ class WalletService:
         deposit_amt = Decimal(order.amount)
         order.status = "APPROVED"
         order.confirmed_at = datetime.utcnow()
+        from app.repositories.outbox import queue_wallet_status_event
+        queue_wallet_status_event(session, user_id=order.user_id, aggregate_id=order.order_id, status=order.status)
         WalletLedgerService.post(session, wallet.id, "deposit_balance", deposit_amt, WalletEntryType.DEPOSIT.value,
             transaction_id=f"deposit-{order.order_id}", reference_type="PAYMENT_ORDER", reference_id=order.order_id,
             idempotency_key=f"deposit-{order.order_id}")
@@ -312,6 +317,8 @@ class WalletService:
             idempotency_key=f"deposit-{order.order_id}")
         order.status = "APPROVED"
         order.confirmed_at = datetime.utcnow()
+        from app.repositories.outbox import queue_wallet_status_event
+        queue_wallet_status_event(session, user_id=order.user_id, aggregate_id=order.order_id, status=order.status)
         wallet.total_deposited = Decimal(wallet.total_deposited) + deposit_amt
         wallet.deposit_count += 1
         wallet.wager_requirement = Decimal(wallet.wager_requirement) + deposit_amt
@@ -396,7 +403,7 @@ class WalletService:
         return True
 
     @classmethod
-    def apply_withdrawal(cls, session: Session, user_id: int, req: WithdrawalApplyRequest, idempotency_key: Optional[str] = None) -> Dict[str, Any]:
+    def apply_withdrawal(cls, session: Session, user_id: int, req: WithdrawalApplyRequest, idempotency_key: Optional[str] = None, commit: bool = True) -> Dict[str, Any]:
         amount = Decimal(req.amount).quantize(Decimal("0.01"))
         if amount < Decimal("200.00") or amount > Decimal("50000.00"):
             raise BadRequestException("Withdrawal amount must be between ₹200.00 and ₹50,000.00")
@@ -483,7 +490,8 @@ class WalletService:
             idempotency_key=f"{ledger_id}-reserve")
         session.add(WithdrawalLedger(user_id=user_id, withdrawal_id=order_id, transaction_type="WITHDRAWAL",
             amount=-amount, balance_after=Decimal(wallet.cash_balance) + Decimal(wallet.bonus_balance), description="Withdrawal funds reserved for admin review"))
-        session.commit()
+        if commit: session.commit()
+        else: session.flush()
 
         return {
             "orderId": order_id,
@@ -505,7 +513,7 @@ class WalletService:
         return {"orderId": order_id, "status": order.status, "speedup": True, "message": "Withdrawal priority expedited"}
 
     @classmethod
-    def cancel_withdrawal(cls, session: Session, user_id: int, order_id: str) -> Dict[str, Any]:
+    def cancel_withdrawal(cls, session: Session, user_id: int, order_id: str, commit: bool = True) -> Dict[str, Any]:
         order_stmt = select(WithdrawalOrder).where(
             WithdrawalOrder.order_id == order_id,
             WithdrawalOrder.user_id == user_id
@@ -537,7 +545,8 @@ class WalletService:
         order.status = "CANCELLED"
         session.add(WithdrawalLedger(user_id=user_id, withdrawal_id=order_id, transaction_type="REFUND",
             amount=amount, balance_after=Decimal(wallet.cash_balance) + Decimal(wallet.bonus_balance), description="User cancelled pending withdrawal; reserved funds returned"))
-        session.commit()
+        if commit: session.commit()
+        else: session.flush()
 
         return {"orderId": order_id, "status": "CANCELLED", "message": "Withdrawal cancelled and funds restored to active balance"}
 

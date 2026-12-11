@@ -6,8 +6,11 @@ Tickets are read from a JSON string array. The script never creates or alters be
 import argparse
 import asyncio
 import json
+import os
+import re
 import time
 import uuid
+from urllib.parse import urlsplit
 
 import websockets
 
@@ -54,6 +57,13 @@ async def main() -> None:
     parser.add_argument("--clients", default=500, type=int)
     parser.add_argument("--timeout", default=15, type=float)
     args = parser.parse_args()
+    if os.environ.get("PHASE7_TARGET_ENV") != "staging" or os.environ.get("PHASE7_STAGING_CONFIRM") != "ONLY-STAGING":
+        parser.error("Phase 7 Aviator load requires PHASE7_TARGET_ENV=staging and PHASE7_STAGING_CONFIRM=ONLY-STAGING")
+    allowed_hosts = {host.strip().lower() for host in os.environ.get("STAGING_ALLOWED_HOSTS", "").split(",") if host.strip()}
+    parsed_url = urlsplit(args.ws_url)
+    if (parsed_url.scheme != "wss" or not parsed_url.hostname or parsed_url.hostname.lower() not in allowed_hosts
+            or re.search(r"(^|[.-])(prod|production|live)([.-]|$)", parsed_url.hostname, re.IGNORECASE)):
+        parser.error("--ws-url must be a WSS URL on the exact staging hostname allowlist")
     with open(args.tickets_json, encoding="utf-8") as source:
         tickets = json.load(source)
     if not isinstance(tickets, list) or len(tickets) < args.clients:

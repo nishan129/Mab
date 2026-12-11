@@ -99,13 +99,15 @@ class CricketLiveMixin:
             pass
 
     @classmethod
-    def _claim_sync_slot(cls, session) -> tuple[bool, int]:
+    def _claim_sync_slot(cls, session, leadership=None) -> tuple[bool, int]:
         """Atomically reserve the next provider call. One UPDATE decides the winner across all workers,
         so no advisory lock and no row lock is held while we talk to the provider."""
         cooldown = cls._sync_cooldown(session)
         if session.get(CricketProviderSyncState, 1) is None:
             try:
                 session.add(CricketProviderSyncState(id=1))
+                from app.workers.leadership import verify_leadership_epoch
+                verify_leadership_epoch(session, leadership)
                 session.commit()
             except IntegrityError:
                 session.rollback()
@@ -116,6 +118,8 @@ class CricketLiveMixin:
                    or_(CricketProviderSyncState.last_sync_at.is_(None),
                        CricketProviderSyncState.last_sync_at <= now - timedelta(seconds=cooldown)))
             .values(last_sync_at=now)).rowcount == 1
+        from app.workers.leadership import verify_leadership_epoch
+        verify_leadership_epoch(session, leadership)
         session.commit()
         if claimed:
             return True, 0
@@ -245,12 +249,15 @@ class CricketLiveMixin:
 
     # ------------------------------------------------------------------ apply (one short txn per match)
     @classmethod
-    def _apply_mapped(cls, session, mapped: Dict[str, Any], now: datetime, ratings_map) -> tuple[list, list]:
+    def _apply_mapped(cls, session, mapped: Dict[str, Any], now: datetime, ratings_map,
+                      leadership=None) -> tuple[list, list]:
         changed: List[Dict[str, Any]] = []
         settlements: List[Dict[str, Any]] = []
         try:
             match = session.execute(select(CricketMatch).where(CricketMatch.id == mapped["id"])
                                     .with_for_update()).scalars().first()
+            from app.workers.leadership import verify_leadership_epoch
+            verify_leadership_epoch(session, leadership)
             if match is None:
                 match = CricketMatch(**mapped, toss_home_odds=None, toss_away_odds=None,
                                      match_home_odds=None, match_away_odds=None,
@@ -277,20 +284,23 @@ class CricketLiveMixin:
             cls._settle_from_state(session, match, settlements)
             session.commit()
             return changed, settlements
-        except Exception:
+        except Exception as exc:
             session.rollback()
             logger.exception("Cricket sync: failed to apply %s", mapped.get("id"))
+            from app.workers.leadership import StaleLeadershipEpochError
+            if isinstance(exc, StaleLeadershipEpochError):
+                raise
             return [], []
 
     # ------------------------------------------------------------------ main sync
     @classmethod
-    def sync_live_matches(cls, session) -> Dict[str, Any]:
+    def sync_live_matches(cls, session, leadership=None) -> Dict[str, Any]:
         api_key = settings.CRICKET_API_KEY.strip()
         if not api_key:
             raise AppException(status=503, message="Live cricket data is not configured. Set CRICKET_API_KEY to enable provider sync.",
                                message_code="ERR_CRICKET_PROVIDER_UNCONFIGURED")
 
-        claimed, retry_in = cls._claim_sync_slot(session)
+        claimed, retry_in = cls._claim_sync_slot(session, leadership=leadership)
         if not claimed:
             count = session.query(CricketMatch).filter(CricketMatch.id.like(f"{PROVIDER_MATCH_PREFIX}%")).count()
             return {"success": True, "syncedCount": count, "updatedCount": 0, "matches": [], "settlements": [],
@@ -330,7 +340,7 @@ class CricketLiveMixin:
                 continue
             if mapped["is_completed"]:
                 budget = cls._fill_result(mapped, api_key, budget)   # HTTP, no locks held
-            c, s = cls._apply_mapped(session, mapped, now, ratings_map)
+            c, s = cls._apply_mapped(session, mapped, now, ratings_map, leadership=leadership)
             changed.extend(c)
             settlements.extend(s)
 
@@ -351,6 +361,8 @@ class CricketLiveMixin:
                 if match is None:
                     session.rollback()
                     continue
+                from app.workers.leadership import verify_leadership_epoch
+                verify_leadership_epoch(session, leadership)
                 if detail:
                     cls._apply_detail(match, detail)
                     match.updated_at = now
@@ -361,9 +373,12 @@ class CricketLiveMixin:
                 changed.append(cls._to_match_dict(match))
                 session.commit()
                 settlements.extend(local)
-            except Exception:
+            except Exception as exc:
                 session.rollback()
                 logger.exception("Cricket sync: failed to refresh vanished match %s", match_id)
+                from app.workers.leadership import StaleLeadershipEpochError
+                if isinstance(exc, StaleLeadershipEpochError):
+                    raise
 
         if any(item.get("category") == "COMPLETED" for item in changed):
             cached_ratings_map(session, refresh=True)

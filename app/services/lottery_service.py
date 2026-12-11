@@ -11,6 +11,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.core.exceptions import AppException, BadRequestException
 from app.models.lottery import LotteryBet, LotteryPeriod
 from app.models.game import Game
@@ -29,6 +30,7 @@ from app.schemas.lottery import (
 from app.services.lottery_rng import SeededStream, uniform_int, new_seed, commitment
 from app.services.runtime_cache import cache_json, delete_prefix
 from app.services.wallet_ledger_service import WalletLedgerService
+from app.repositories.outbox import add_outbox_event
 
 logger = logging.getLogger(__name__)
 
@@ -210,7 +212,7 @@ class LotteryService:
         period = session.execute(select(LotteryPeriod).where(
             LotteryPeriod.game_type == game_type,
             LotteryPeriod.issue_number == issue_number,
-        )).scalars().first()
+        ).with_for_update()).scalars().first()
         if period is None:
             period = cls._new_period(session, game_type)
         if cls._ensure_period_seed(session, period):
@@ -226,7 +228,8 @@ class LotteryService:
         return period
 
     @classmethod
-    def settle_expired_periods(cls, session: Session, game_type: Optional[str] = None) -> List[Dict[str, Any]]:
+    def settle_expired_periods(cls, session: Session, game_type: Optional[str] = None,
+                              leadership=None) -> List[Dict[str, Any]]:
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         query = select(LotteryPeriod.id).where(
             LotteryPeriod.status.in_(("OPEN", "SEALED")),
@@ -239,16 +242,20 @@ class LotteryService:
         for period_id in period_ids:
             try:
                 period = session.get(LotteryPeriod, period_id)
-                result = cls._settle_period(session, period) if period else None
+                result = cls._settle_period(session, period, leadership=leadership) if period else None
                 if result:
                     results.append(result)
             except Exception as exc:
+                from app.workers.leadership import StaleLeadershipEpochError
+                if isinstance(exc, StaleLeadershipEpochError):
+                    session.rollback()
+                    raise
                 session.rollback()
                 logger.exception("Lottery settlement failed for period_id=%s (%s)", period_id, type(exc).__name__)
         return results
 
     @classmethod
-    def _settle_period(cls, session: Session, period: LotteryPeriod) -> Optional[Dict[str, Any]]:
+    def _settle_period(cls, session: Session, period: LotteryPeriod, leadership=None) -> Optional[Dict[str, Any]]:
         locked = session.execute(select(LotteryPeriod).where(LotteryPeriod.id == period.id).with_for_update()).scalars().first()
         if not locked or locked.status == "SETTLED":
             return None
@@ -257,6 +264,8 @@ class LotteryService:
         if locked.game_type == "trx_1min":
             return None
 
+        from app.workers.leadership import verify_leadership_epoch
+        verify_leadership_epoch(session, leadership)
         cls._ensure_period_seed(session, locked)
         draw = cls._draw_result(locked)
         locked.result_number = draw["number"]
@@ -329,7 +338,22 @@ class LotteryService:
                 for user_id, wallet in wallet_updates.items()
             ],
         }
+        from app.repositories.outbox import producer_enabled
+        lottery_outbox_enabled = producer_enabled("LOTTERY_RESULT")
+        if lottery_outbox_enabled:
+            public_result = {key: value for key, value in result.items()
+                             if key not in {"betUpdates", "walletUpdates"}}
+            add_outbox_event(
+                session,
+                aggregate_type="lottery_period",
+                aggregate_id=locked.id,
+                event_type="LOTTERY_RESULT",
+                payload={"code": "LOTTERY_RESULT", "data": public_result},
+                dedup_key=f"lottery-result:{locked.game_type}:{locked.issue_number}",
+            )
         session.commit()
+        if lottery_outbox_enabled:
+            result["_result_via_outbox"] = True
         delete_prefix(f"lottery:current:{locked.game_type}")
         delete_prefix(f"lottery:history:{locked.game_type}:")
         return result
@@ -457,7 +481,7 @@ class LotteryService:
             raise BadRequestException("Selection is not valid for this game and market")
 
     @classmethod
-    def place_bet(cls, session: Session, user_id: int, req: LotteryBetRequest, idempotency_key: Optional[str] = None) -> LotteryBetResponse:
+    def place_bet(cls, session: Session, user_id: int, req: LotteryBetRequest, idempotency_key: Optional[str] = None, commit: bool = True) -> LotteryBetResponse:
         game_type = req.gameType.strip().lower()
         cls.get_duration(game_type)
         bet_type = req.betType.upper()
@@ -564,7 +588,10 @@ class LotteryService:
             vip.current_experience += int(gross * 100)
 
         try:
-            session.commit()
+            if commit:
+                session.commit()
+            else:
+                session.flush()
             session.refresh(bet)
         except IntegrityError:
             session.rollback()
@@ -672,10 +699,11 @@ class LotteryService:
         return [LotteryHistoryItem.model_validate(row) for row in rows]
 
     @classmethod
-    def tick(cls, session: Session) -> List[Dict[str, Any]]:
+    def tick(cls, session: Session, leadership=None) -> List[Dict[str, Any]]:
         """Advance all local game periods and return events for WebSocket fanout."""
         events = []
-        for result in cls.settle_expired_periods(session):
+        for result in cls.settle_expired_periods(session, leadership=leadership):
+            result_via_outbox = result.pop("_result_via_outbox", False)
             bet_updates = result.pop("betUpdates", [])
             wallet_updates = result.pop("walletUpdates", [])
             events.extend(
@@ -683,7 +711,8 @@ class LotteryService:
                  "data": {"result": result, "bet": update["bet"]}}
                 for update in bet_updates
             )
-            events.append({"code": "LOTTERY_RESULT", "data": result})
+            if not result_via_outbox:
+                events.append({"code": "LOTTERY_RESULT", "data": result})
             events.extend({"code": "UPD_BALANCE", "data": update} for update in wallet_updates)
 
         for game_type in LIVE_GAME_TYPES:
@@ -691,8 +720,10 @@ class LotteryService:
             period = session.execute(select(LotteryPeriod).where(
                 LotteryPeriod.game_type == game_type,
                 LotteryPeriod.issue_number == issue_number,
-            )).scalars().first()
+            ).with_for_update()).scalars().first()
             if period is None:
+                from app.workers.leadership import verify_leadership_epoch
+                verify_leadership_epoch(session, leadership)
                 period = cls._new_period(session, game_type)
                 events.append({"code": "LOTTERY_PERIOD", "data": {
                     "gameType": game_type,
@@ -705,6 +736,8 @@ class LotteryService:
                 }})
             remaining = int((_as_utc(period.end_time) - datetime.now(timezone.utc)).total_seconds())
             if period.status == "OPEN" and remaining <= PERIOD_SEAL_WINDOW_SECONDS:
+                from app.workers.leadership import verify_leadership_epoch
+                verify_leadership_epoch(session, leadership)
                 period.status = "SEALED"
                 session.commit()
                 events.append({"code": "LOTTERY_PERIOD", "data": {

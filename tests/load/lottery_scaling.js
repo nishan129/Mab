@@ -1,9 +1,10 @@
 import http from 'k6/http';
 import { check, sleep } from 'k6';
 import { Rate } from 'k6/metrics';
+import { requireStagingUrl } from './phase7_safety.js';
 
 const failures = new Rate('sat_load_failures');
-const baseUrl = __ENV.BASE_URL;
+const baseUrl = requireStagingUrl(__ENV.BASE_URL, 'BASE_URL', 'https:');
 const cookie = __ENV.LOTTERY_COOKIE;
 const gameType = __ENV.GAME_TYPE || 'wingo_30s';
 const betAmount = __ENV.BET_AMOUNT || '1';

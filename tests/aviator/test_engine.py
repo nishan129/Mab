@@ -30,7 +30,6 @@ class RedisRoundFake:
     async def xadd(self, _stream, data):
         self.stream_events.append(data["event"])
 
-
 def run_immediate(coroutine):
     try:
         coroutine.send(None)
@@ -39,12 +38,22 @@ def run_immediate(coroutine):
     raise AssertionError("Fake Redis unexpectedly performed pending async I/O")
 
 
-def test_first_round_is_betting_and_public_event_hides_crash_point():
+def test_first_round_is_betting_and_public_event_hides_crash_point(monkeypatch):
     redis = RedisRoundFake()
-    delay = run_immediate(aviator_engine._process_phase(redis))
+    async def open_round(_redis, fields, *, stream_event, event, expected_round_id,
+                         expected_state, lease_token, epoch):
+        assert expected_round_id == 0 and expected_state == ""
+        assert lease_token == "worker:1" and epoch == 1
+        redis.hashes[aviator_redis.ROUND_KEY] = dict(fields)
+        redis.stream_events.append(stream_event)
+        redis.events.append(event)
+        return {"ok": True}
+    monkeypatch.setattr(aviator_redis, "open_round", open_round)
+    delay = run_immediate(aviator_engine._process_phase(redis, lease_token="worker:1", epoch=1))
     snapshot = redis.hashes[aviator_redis.ROUND_KEY]
     assert delay == aviator_engine.BETTING_SECONDS
     assert snapshot["state"] == "BETTING"
+    assert snapshot["epoch"] == 1
     assert 1.0 <= float(snapshot["crash_point"]) <= 50.0
     assert "crash_point" not in redis.events[0]
-    assert '"t":"betting"' in redis.events[0]
+    assert redis.events[0]["t"] == "betting"

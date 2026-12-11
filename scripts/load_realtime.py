@@ -9,18 +9,26 @@ import json
 import os
 import time
 import uuid
+import re
+from urllib.parse import urlsplit, urlencode, urlunsplit
 
 import httpx
 import websockets
 
-API = os.getenv("SAT_API_URL", "https://mab-7lc3.onrender.com").rstrip("/")
-WS = os.getenv("SAT_WS_URL", "wss://mab-7lc3.onrender.com/ws")
+API = os.getenv("SAT_API_URL", "").rstrip("/")
+WS = os.getenv("SAT_WS_URL", "")
 TOKENS = [item.strip() for item in os.getenv("SAT_TOKENS", "").split(",") if item.strip()]
 BET_PATH = os.getenv("SAT_BET_PATH", "/api/cricket/bet")
 BET_JSON = os.getenv("SAT_BET_JSON")
 
 async def hold_socket(token: str, duration: int = 60):
-    url = f"{WS}?token={token}"
+    async with httpx.AsyncClient(base_url=API, timeout=15) as client:
+        response = await client.get("/api/ws-ticket", headers={"Token": token})
+        ticket = response.json().get("data", {}).get("ticket")
+        if response.status_code != 200 or not ticket:
+            raise RuntimeError(f"WebSocket ticket issue failed ({response.status_code})")
+    parts = urlsplit(WS)
+    url = urlunsplit((parts.scheme, parts.netloc, "/ws", urlencode({"ticket": ticket}), ""))
     async with websockets.connect(url, ping_interval=20, ping_timeout=10) as socket:
         started = time.monotonic()
         messages = 0
@@ -40,6 +48,14 @@ async def place_bet(client: httpx.AsyncClient, token: str):
     return response.status_code, round((time.monotonic() - started) * 1000, 1)
 
 async def main():
+    if os.getenv("PHASE7_TARGET_ENV") != "staging" or os.getenv("PHASE7_STAGING_CONFIRM") != "ONLY-STAGING":
+        raise SystemExit("Phase 7 load requires PHASE7_TARGET_ENV=staging and PHASE7_STAGING_CONFIRM=ONLY-STAGING")
+    allowed_hosts = {host.strip().lower() for host in os.getenv("STAGING_ALLOWED_HOSTS", "").split(",") if host.strip()}
+    for label, raw, scheme in (("SAT_API_URL", API, "https"), ("SAT_WS_URL", WS, "wss")):
+        parsed = urlsplit(raw)
+        if (parsed.scheme != scheme or not parsed.hostname or parsed.hostname.lower() not in allowed_hosts
+                or re.search(r"(^|[.-])(prod|production|live)([.-]|$)", parsed.hostname, re.IGNORECASE)):
+            raise SystemExit(f"{label} must use an exact staging-allowlisted {scheme} hostname")
     if len(TOKENS) < 2:
         raise SystemExit("Provide at least 2 existing user JWTs in SAT_TOKENS.")
     tokens = TOKENS[:50]

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { aviatorPingMs, recordAviatorPong } from '../services/aviator_clockSync.mjs';
 import { aviatorService } from '../services/aviatorService';
+import { resolveWebSocketUrl } from '../services/endpointConfig';
 
 type Row = Record<string, any>;
 type ConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'failed';
@@ -46,10 +47,7 @@ export function useAviatorGameSocket(options: Options) {
       try {
         const { ticket } = await aviatorService.wsTicket();
         if (stopped) return;
-        endpoint = new URL(import.meta.env.VITE_WS_URL || 'wss://mab-7lc3.onrender.com/ws');
-        endpoint.pathname = '/ws/aviator';
-        endpoint.search = new URLSearchParams({ ticket }).toString();
-        endpoint.protocol = endpoint.protocol === 'https:' ? 'wss:' : endpoint.protocol === 'http:' ? 'ws:' : endpoint.protocol;
+        endpoint = new URL(resolveWebSocketUrl('/ws/aviator', ticket));
       } catch (error: any) {
         if (stopped) return;
         callbacks.current.setStatus('reconnecting');

@@ -73,3 +73,27 @@ def test_sms_otp_flow(client: TestClient):
     data = login_res.json()
     assert data["status"] == 200
     assert data["data"]["mobile"] == "919888877777"
+
+
+def test_login_refresh_and_logout_use_consistent_host_only_cookie_attributes(client: TestClient):
+    payload = {"phone": "919800000123", "pwd": "password123", "age": 22, "isLogin": True}
+    client.post("/api/account/register", json={"phone": payload["phone"], "pwd": payload["pwd"], "age": payload["age"]})
+    login = client.post("/api/account/phone/login", json=payload)
+    assert login.status_code == 200
+    login_cookies = login.headers.get_list("set-cookie")
+    assert len(login_cookies) == 2
+    assert all("httponly" in cookie.lower() and "samesite=lax" in cookie.lower() for cookie in login_cookies)
+    assert all("domain=" not in cookie.lower() for cookie in login_cookies)
+
+    refresh = client.post("/api/auth/refresh")
+    assert refresh.status_code == 200
+    rotated_cookies = refresh.headers.get_list("set-cookie")
+    assert len(rotated_cookies) == 2
+    assert all("samesite=lax" in cookie.lower() and "httponly" in cookie.lower() for cookie in rotated_cookies)
+    assert any("path=/api/auth/refresh" in cookie.lower() for cookie in rotated_cookies)
+
+    logout = client.post("/api/account/logout")
+    assert logout.status_code == 200
+    cleared_cookies = logout.headers.get_list("set-cookie")
+    assert any("sat_access_token" in cookie and "max-age=0" in cookie.lower() for cookie in cleared_cookies)
+    assert any("sat_refresh_token" in cookie and "max-age=0" in cookie.lower() for cookie in cleared_cookies)

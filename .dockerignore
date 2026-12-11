@@ -1,0 +1,16 @@
+.git
+.venv
+.pytest_cache
+.mypy_cache
+.ruff_cache
+__pycache__
+*.py[cod]
+.env
+.env.*
+frontend/node_modules
+frontend/dist
+frontend/build
+tests
+scripts
+docs
+sat_gaming_backend.egg-info

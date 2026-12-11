@@ -1,11 +1,13 @@
 import { api } from './api';
 import { CricketMatch, CricketBetResult, CricketBetItem } from '../types';
+import { commandKey, completeCommand } from './commandIdempotency';
+import { resolveApiUrl } from './endpointConfig';
 
 export type ExchangeBook = { matchId: string; marketType: string; version: number; status: string; back: Array<{ price: string; availableSize: string }>; lay: Array<{ price: string; availableSize: string }> };
 export type ExchangeOrder = { id: number; orderUuid: string; status: string; matchedStake: string; unmatchedStake: string; averageMatchedPrice: string | null; liability: string; potentialProfit: string; balances?: { cash: string; bonus: string } | null };
 
 async function exchangeGet<T>(url: string): Promise<T> {
-  const response = await fetch(url, { credentials: 'include', headers: { 'Content-Type': 'application/json' } });
+  const response = await fetch(resolveApiUrl(url), { credentials: 'include', headers: { 'Content-Type': 'application/json' } });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(body.message || body.detail || `Request failed (${response.status})`);
   if (body.status !== undefined && body.status !== 200) throw new Error(body.message || 'Exchange request failed');
@@ -70,7 +72,11 @@ export const cricketService = {
     betAmount: number;
     idempotencyKey?: string;
   }): Promise<CricketBetResult> {
-    return api.post('/api/cricket/bet', params);
+    const logicalPayload = { ...params, idempotencyKey: undefined };
+    const key = commandKey('cricket.bet', logicalPayload);
+    const result = await api.post('/api/cricket/bet', { ...params, idempotencyKey: key }, { 'Idempotency-Key': key });
+    completeCommand('cricket.bet', logicalPayload);
+    return result;
   },
 
   async getMyBets(marketType?: string, status?: string): Promise<{ bets: CricketBetItem[]; total: number }> {

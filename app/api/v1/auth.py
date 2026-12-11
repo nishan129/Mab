@@ -14,6 +14,17 @@ from app.config import settings
 from app.core.security import create_access_token
 from app.core.exceptions import UnauthorizedException, AppException
 
+
+def _cookie_options(path: str) -> dict:
+    # Host-only cookies stay scoped to api.example.com; app.example.com does not need
+    # access to the token value because fetch/WebSocket ticket requests include credentials.
+    return {
+        "httponly": True,
+        "secure": settings.AUTH_COOKIE_SECURE and not settings.TESTING,
+        "samesite": "lax" if settings.TESTING else settings.AUTH_COOKIE_SAMESITE,
+        "path": path,
+    }
+
 router = APIRouter(prefix="/account", tags=["Authentication & Identity"])
 session_router = APIRouter(prefix="/auth", tags=["Authentication & Identity"])
 
@@ -30,20 +41,14 @@ def _set_auth_cookie(response: Response, auth_data, request: Request, db: Sessio
     response.set_cookie(
         key=settings.AUTH_COOKIE_NAME,
         value=token,
-        httponly=True,
-        secure=settings.AUTH_COOKIE_SECURE and not settings.TESTING,
-        samesite="lax" if settings.TESTING else "none",
         max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-        path="/",
+        **_cookie_options("/"),
     )
     response.set_cookie(
         key=settings.REFRESH_COOKIE_NAME,
         value=refresh_token,
-        httponly=True,
-        secure=True,
-        samesite="none",
         max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
-        path=f"{settings.API_V1_STR}/auth/refresh",
+        **_cookie_options(f"{settings.API_V1_STR}/auth/refresh"),
     )
     data = auth_data.model_dump()
     data["acv"] = ""
@@ -104,11 +109,9 @@ def logout(
     token = token_header or (auth_header[7:] if auth_header else "") or request.cookies.get(settings.AUTH_COOKIE_NAME, "")
     if token:
         AuthService.logout(token, db)
-    response.delete_cookie(settings.AUTH_COOKIE_NAME, path="/", httponly=True,
-        secure=settings.AUTH_COOKIE_SECURE and not settings.TESTING,
-        samesite="lax" if settings.TESTING else "none")
-    response.delete_cookie(settings.REFRESH_COOKIE_NAME, path=f"{settings.API_V1_STR}/auth/refresh",
-        httponly=True, secure=True, samesite="none")
+    response.delete_cookie(settings.AUTH_COOKIE_NAME, **_cookie_options("/"))
+    response.delete_cookie(settings.REFRESH_COOKIE_NAME,
+        **_cookie_options(f"{settings.API_V1_STR}/auth/refresh"))
     return success_response(message="Logged out successfully")
 
 
@@ -126,21 +129,16 @@ def refresh_session(request: Request, response: Response, db: Session = Depends(
         failed = JSONResponse(status_code=401, content={
             "status": 2, "message": exc.message, "messageCode": exc.message_code, "data": None,
         })
-        failed.delete_cookie(settings.AUTH_COOKIE_NAME, path="/", httponly=True,
-            secure=settings.AUTH_COOKIE_SECURE and not settings.TESTING,
-            samesite="lax" if settings.TESTING else "none")
+        failed.delete_cookie(settings.AUTH_COOKIE_NAME, **_cookie_options("/"))
         failed.delete_cookie(settings.REFRESH_COOKIE_NAME,
-            path=f"{settings.API_V1_STR}/auth/refresh", httponly=True, secure=True, samesite="none")
+            **_cookie_options(f"{settings.API_V1_STR}/auth/refresh"))
         return failed
 
-    response.set_cookie(settings.AUTH_COOKIE_NAME, rotated["access_token"], httponly=True,
-        secure=settings.AUTH_COOKIE_SECURE and not settings.TESTING,
-        samesite="lax" if settings.TESTING else "none",
-        max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60, path="/")
-    response.set_cookie(settings.REFRESH_COOKIE_NAME, rotated["refresh_token"], httponly=True,
-        secure=True, samesite="none",
+    response.set_cookie(settings.AUTH_COOKIE_NAME, rotated["access_token"],
+        max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60, **_cookie_options("/"))
+    response.set_cookie(settings.REFRESH_COOKIE_NAME, rotated["refresh_token"],
         max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
-        path=f"{settings.API_V1_STR}/auth/refresh")
+        **_cookie_options(f"{settings.API_V1_STR}/auth/refresh"))
     return success_response(data={"expiresIn": settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60})
 
 

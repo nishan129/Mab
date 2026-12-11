@@ -11,12 +11,17 @@ from app.database import SessionLocal, engine
 from app.models.lottery import LotteryBet, LotteryPeriod
 from app.services.lottery_service import LotteryService
 from app.config import settings
+from app.core.observability import initialize_sentry
 from app.core.websocket_manager import ws_manager
-from app.workers.leadership import LOTTERY_LOCK_ID, advisory_leadership
+from app.workers.leadership import LOTTERY_LOCK_ID, LeadershipLease, advisory_leadership
 from app.workers.metrics import publish
+from app.workers.runtime import (bounded_backoff_seconds, heartbeat,
+    install_shutdown_handlers, sleep_or_stop)
+from app.workers.scheduler_ownership import lottery_owner_matches
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("lottery_worker")
+initialize_sentry()
 
 
 def _stats(session):
@@ -28,9 +33,9 @@ def _stats(session):
     return lag, float(pending)
 
 
-def _run_tick():
+def _run_tick(leadership: LeadershipLease | None = None):
     with SessionLocal() as db:
-        return LotteryService.tick(db)
+        return LotteryService.tick(db, leadership=leadership)
 
 
 def _read_stats():
@@ -50,33 +55,50 @@ async def _fanout(events):
 
 
 async def run():
+    stopping = install_shutdown_handlers()
+    health_task = asyncio.create_task(heartbeat("lottery", stopping))
+    if not lottery_owner_matches(settings.LOTTERY_TICK_OWNER, "worker"):
+        logger.info("lottery scheduler is standby; LOTTERY_TICK_OWNER=%s", settings.LOTTERY_TICK_OWNER)
+        try:
+            await stopping.wait()
+        finally:
+            await asyncio.gather(health_task, return_exceptions=True)
+        return
     await ws_manager.start()
     interval = max(0.1, settings_interval())
+    failure_count = 0
     try:
-        while True:
-            with advisory_leadership(engine, LOTTERY_LOCK_ID) as lock_connection:
-                if lock_connection is None:
-                    await asyncio.sleep(1)
+        while not stopping.is_set():
+            with advisory_leadership(engine, LOTTERY_LOCK_ID, role="lottery") as leadership:
+                if leadership is None:
+                    await sleep_or_stop(stopping, 1)
                     continue
-                logger.info("lottery scheduler leadership acquired")
-                while True:
+                lock_connection = leadership.connection
+                logger.info("lottery scheduler leadership acquired epoch=%d holder=%s",
+                            leadership.epoch, leadership.holder_id)
+                while not stopping.is_set():
                     started = time.perf_counter()
                     try:
                         lock_connection.execute(select(1))
                         lock_connection.commit()
-                        events = await asyncio.to_thread(_run_tick)
+                        events = await asyncio.to_thread(_run_tick, leadership)
                         duration = time.perf_counter() - started
                         await _fanout(events)
                         lag, pending = await asyncio.to_thread(_read_stats)
                         publish("lottery", {"lottery_tick_duration_seconds": duration,
-                            "lottery_settlement_lag_seconds": lag, "lottery_pending_bets": pending})
+                            "lottery_settlement_lag_seconds": lag, "lottery_pending_bets": pending,
+                            "lottery_leadership_epoch": float(leadership.epoch)})
                         logger.info("lottery tick duration=%.3fs settlement_lag=%.3fs pending_bets=%.0f events=%d", duration, lag, pending, len(events))
+                        failure_count = 0
                     except Exception:
                         logger.exception("lottery scheduler tick failed")
-                        await asyncio.sleep(max(1.0, interval))
+                        failure_count += 1
+                        await sleep_or_stop(stopping, bounded_backoff_seconds(failure_count))
                         continue
-                    await asyncio.sleep(max(0.0, interval - (time.perf_counter() - started)))
+                    await sleep_or_stop(stopping, max(0.0, interval - (time.perf_counter() - started)))
     finally:
+        stopping.set()
+        await asyncio.gather(health_task, return_exceptions=True)
         await ws_manager.stop()
 
 

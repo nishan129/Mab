@@ -452,12 +452,22 @@ class CricketService(CricketLiveMixin):
                             "cash": float(wallet.cash_balance), "deposit": float(wallet.deposit_balance),
                             "bonus": float(wallet.bonus_balance), "wagerReq": float(wallet.wager_requirement),
                             "balance": float(wallet.cash_balance + wallet.bonus_balance)})
+            from app.repositories.outbox import producer_enabled, add_outbox_event
+            if producer_enabled("CRICKET_SETTLEMENT"):
+                add_outbox_event(session, aggregate_type="cricket_bet", aggregate_id=bet.id,
+                    event_type="CRICKET_SETTLEMENT", dedup_key=f"cricket-settlement:{bet.id}",
+                    payload={"userId": bet.user_id, "message": {"code": "UPD_BALANCE",
+                        "data": {"cash": round(float(wallet.cash_balance), 2),
+                                 "deposit": round(float(wallet.deposit_balance), 2),
+                                 "bonus": round(float(wallet.bonus_balance), 2),
+                                 "wagerReq": round(float(wallet.wager_requirement), 2),
+                                 "balance": round(float(wallet.cash_balance + wallet.bonus_balance), 2)}}})
         return events
 
     @classmethod
     def place_bet(cls, session: Session, user_id: int, match_id: str, market_type: str, selected_team: str,
                   odds: float, bet_amount: float, idempotency_key: Optional[str] = None,
-                  ip_address: Optional[str] = None, bet_type: str = "BACK") -> Dict[str, Any]:
+                  ip_address: Optional[str] = None, bet_type: str = "BACK", commit: bool = True) -> Dict[str, Any]:
         if not math.isfinite(bet_amount) or not math.isfinite(odds):
             raise BadRequestException("Invalid bet amount or odds")
         if bet_amount < 50 or bet_amount > 50000 or odds <= 1:
@@ -587,7 +597,10 @@ class CricketService(CricketLiveMixin):
         session.flush()
         bet.master_bet_id = master.id
         try:
-            session.commit()
+            if commit:
+                session.commit()
+            else:
+                session.flush()
         except IntegrityError:
             session.rollback()
             if idempotency_key:

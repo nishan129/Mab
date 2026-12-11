@@ -75,6 +75,7 @@ export const AviatorPage: React.FC = () => {
   const rootRef = useRef<HTMLElement>(null);
   const potentialRefs = useRef<Record<1 | 2, HTMLSpanElement | null>>({ 1: null, 2: null });
   const actionLocks = useRef(new Set<number>());
+  const pendingActionKeys = useRef(new Map<string, string>());
   const running = s.phase === 'flying';
 
   const resync = useCallback(async () => {
@@ -186,9 +187,17 @@ export const AviatorPage: React.FC = () => {
   const onPanelAction = async (action: 'bet' | 'cancel' | 'cashout', panel: 1 | 2, amount: number, autoCashout: number | null) => {
     if (actionLocks.current.has(panel)) return;
     actionLocks.current.add(panel); setBusy(v => ({ ...v, [panel]: true }));
-    const idempotency_key = crypto.randomUUID();
     const queuedTarget = action === 'bet' && (s.phase === 'flying' || s.phase === 'crashed');
     const targetRound = action === 'bet' ? s.rid + (queuedTarget ? 1 : 0) : s.mine.find(b => b.panel === panel && ['queued', 'pending'].includes(b.status))?.round_id ?? s.rid;
+    const actionIdentity = JSON.stringify([action, panel,
+      action === 'bet' ? amount : null,
+      action === 'bet' ? autoCashout : null,
+      action === 'cashout' ? targetRound : null]);
+    let idempotency_key = pendingActionKeys.current.get(actionIdentity);
+    if (!idempotency_key) {
+      idempotency_key = crypto.randomUUID();
+      pendingActionKeys.current.set(actionIdentity, idempotency_key);
+    }
     const priorBet = s.mine.find(b => b.panel === panel && b.round_id === targetRound && ['queued', 'pending', 'active'].includes(b.status));
     if (action === 'bet') {
       const optimistic = { id: `optimistic-${idempotency_key}`, panel, round_id: targetRound,
@@ -214,6 +223,7 @@ export const AviatorPage: React.FC = () => {
           mine: [...v.mine.filter(b => !(b.panel === panel && b.round_id === result.bet.round_id)), result.bet] }));
       }
       if (action === 'cashout') setToast('You have cashed out!');
+      pendingActionKeys.current.delete(actionIdentity);
     } catch (e: any) {
       setS(v => {
         const newerServerBet = v.mine.some(b => b.panel === panel && b.round_id === targetRound && !String(b.id).startsWith('optimistic-'));

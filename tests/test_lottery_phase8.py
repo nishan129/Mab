@@ -91,6 +91,12 @@ def test_cron_tick_requires_secret_and_returns_sanitized_summary(client, monkeyp
     assert client.post("/api/v1/lottery/cron/tick").status_code == 401
     assert client.post("/api/v1/lottery/cron/tick", headers={"X-Cron-Secret": "wrong"}).status_code == 401
 
+    monkeypatch.setattr(settings, "LOTTERY_TICK_OWNER", "vercel")
+    ignored = client.post("/api/v1/lottery/cron/tick", headers={
+        "X-Cron-Secret": "phase8-cron-test-secret", "X-Scheduler-Owner": "render"})
+    assert ignored.status_code == 200
+    assert ignored.json()["data"]["status"] == "owner_mismatch"
+
     response = client.get("/api/v1/lottery/cron/tick",
         headers={"Authorization": "Bearer phase8-cron-test-secret"})
     assert response.status_code == 200

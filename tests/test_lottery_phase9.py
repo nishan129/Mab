@@ -1,9 +1,7 @@
 import asyncio
 import logging
-from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from types import SimpleNamespace
 import uuid
 
 import pytest
@@ -17,7 +15,6 @@ from app.models.user import User
 from app.models.wallet import Wallet
 from app.schemas.lottery import LotteryHistoryItem, LotteryBetRequest
 from app.services.lottery_service import LotteryService, _utc_epoch_ms
-from app.workers import lottery_worker
 
 
 def test_database_failure_logs_driver_exception_but_returns_generic_error(monkeypatch, caplog):
@@ -34,40 +31,16 @@ def test_database_failure_logs_driver_exception_but_returns_generic_error(monkey
     assert "connection refused" in caplog.text
 
 
-def test_worker_tick_failure_waits_at_least_one_second_and_continues(monkeypatch):
-    sleeps = []
+def test_sleep_or_stop_returns_true_on_shutdown():
+    from app.workers.runtime import sleep_or_stop
 
-    class LockConnection:
-        def execute(self, *_args):
-            return None
+    async def check():
+        stopping = asyncio.Event()
+        task = asyncio.create_task(sleep_or_stop(stopping, 30))
+        stopping.set()
+        return await task
 
-        def commit(self):
-            return None
-
-    @contextmanager
-    def leader(*_args):
-        yield LockConnection()
-
-    async def fail_to_thread(*_args):
-        raise RuntimeError("tick failed")
-
-    async def cancel_after_sleep(delay):
-        sleeps.append(delay)
-        raise asyncio.CancelledError
-
-    async def noop():
-        return None
-
-    monkeypatch.setattr(lottery_worker, "settings_interval", lambda: 0.1)
-    monkeypatch.setattr(lottery_worker, "advisory_leadership", leader)
-    monkeypatch.setattr(lottery_worker.asyncio, "to_thread", fail_to_thread)
-    monkeypatch.setattr(lottery_worker.asyncio, "sleep", cancel_after_sleep)
-    monkeypatch.setattr(lottery_worker.ws_manager, "start", noop)
-    monkeypatch.setattr(lottery_worker.ws_manager, "stop", noop)
-
-    with pytest.raises(asyncio.CancelledError):
-        asyncio.run(lottery_worker.run())
-    assert sleeps == [1.0]
+    assert asyncio.run(check()) is True
 
 
 def test_settlement_failure_isolated_by_period_id(db_session, monkeypatch, caplog):

@@ -1,0 +1,448 @@
+services:
+  - type: web
+    name: sat-api
+    runtime: docker
+    region: singapore
+    plan: 1c-2g
+    numInstances: 2
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    preDeployCommand: alembic upgrade head
+    envVars:
+      - fromGroup: sat-api-config
+      - fromGroup: sat-lottery-scheduler-owner
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: SECRET_KEY
+        sync: false
+      - key: TURNSTILE_SECRET_KEY
+        sync: false
+      - key: BACKEND_CORS_ORIGINS
+        sync: false
+      - key: WS_ALLOWED_ORIGINS
+        sync: false
+      - key: AUTH_COOKIE_SAMESITE
+        value: lax
+      - key: API_WEBSOCKET_ROUTES_ENABLED
+        value: "true"
+      - key: LOTTERY_CRON_SECRET
+        sync: false
+      - key: PAYMENT_WEBHOOK_SECRET
+        sync: false
+      - key: SENTRY_DSN
+        sync: false
+
+  - type: web
+    name: sat-ws-gateway
+    runtime: docker
+    region: singapore
+    plan: 1c-2g
+    numInstances: 2
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: uvicorn app.ws_main:app --host 0.0.0.0 --port $PORT --workers 1
+    healthCheckPath: /health
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: SECRET_KEY
+        sync: false
+      - key: TURNSTILE_SECRET_KEY
+        sync: false
+      - key: BACKEND_CORS_ORIGINS
+        sync: false
+      - key: WS_ALLOWED_ORIGINS
+        sync: false
+      - key: SENTRY_DSN
+        sync: false
+      - key: WS_MAX_CONNECTIONS_PER_PROCESS
+        value: "2000"
+      - key: WS_MAX_CONNECTIONS_PER_USER
+        value: "5"
+      - key: WS_OUTBOUND_QUEUE_SIZE
+        value: "100"
+      - key: WS_MAX_MESSAGE_BYTES
+        value: "65536"
+      - key: WS_IDLE_TIMEOUT_SECONDS
+        value: "90"
+      - key: WS_HEARTBEAT_INTERVAL_SECONDS
+        value: "22"
+      - key: DB_POOL_SIZE
+        value: "2"
+      - key: DB_MAX_OVERFLOW
+        value: "1"
+      - key: DB_POOL_TIMEOUT
+        value: "10"
+      - key: DB_POOL_PRE_PING
+        value: "true"
+      - key: DB_POOL_RECYCLE
+        value: "1800"
+
+  - type: worker
+    name: sat-lottery-worker
+    runtime: docker
+    region: singapore
+    plan: 0.5c-512mb
+    numInstances: 1
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: python -m app.workers.lottery_worker
+    envVars:
+      - fromGroup: sat-lottery-worker-config
+      - fromGroup: sat-lottery-scheduler-owner
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: SECRET_KEY
+        sync: false
+      - key: TURNSTILE_SECRET_KEY
+        sync: false
+      - key: BACKEND_CORS_ORIGINS
+        sync: false
+      - key: SENTRY_DSN
+        sync: false
+
+  - type: worker
+    name: sat-cricket-worker
+    runtime: docker
+    region: singapore
+    plan: 0.5c-512mb
+    numInstances: 1
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: python -m app.workers.cricket_worker
+    envVars:
+      - fromGroup: sat-cricket-worker-config
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: SECRET_KEY
+        sync: false
+      - key: TURNSTILE_SECRET_KEY
+        sync: false
+      - key: BACKEND_CORS_ORIGINS
+        sync: false
+      - key: CRICKET_API_KEY
+        sync: false
+      - key: SENTRY_DSN
+        sync: false
+
+  - type: worker
+    name: sat-outbox-relay
+    runtime: docker
+    region: singapore
+    plan: 0.5c-512mb
+    numInstances: 1
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: python -m app.workers.outbox_relay
+    envVars:
+      - fromGroup: sat-outbox-worker-config
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: SECRET_KEY
+        sync: false
+      - key: TURNSTILE_SECRET_KEY
+        sync: false
+      - key: BACKEND_CORS_ORIGINS
+        sync: false
+      - key: SENTRY_DSN
+        sync: false
+
+  - type: worker
+    name: sat-aviator-engine
+    runtime: docker
+    region: singapore
+    plan: 0.5c-512mb
+    numInstances: 1
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: python -m app.workers.aviator_worker
+    envVars:
+      - fromGroup: sat-aviator-worker-config
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: SECRET_KEY
+        sync: false
+      - key: TURNSTILE_SECRET_KEY
+        sync: false
+      - key: BACKEND_CORS_ORIGINS
+        sync: false
+      - key: SENTRY_DSN
+        sync: false
+
+  - type: cron
+    name: sat-lottery-tick-cron
+    runtime: docker
+    region: singapore
+    plan: 0.5c-512mb
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: python -m app.workers.lottery_tick_cron
+    schedule: "* * * * *"
+    envVars:
+      - fromGroup: sat-lottery-cron-config
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: SECRET_KEY
+        sync: false
+      - key: TURNSTILE_SECRET_KEY
+        sync: false
+      - key: BACKEND_CORS_ORIGINS
+        sync: false
+      - key: LOTTERY_CRON_SECRET
+        sync: false
+      - key: LOTTERY_TICK_API_URL
+        sync: false
+      - key: SENTRY_DSN
+        sync: false
+
+  - type: cron
+    name: sat-wallet-reconciliation
+    runtime: docker
+    region: singapore
+    plan: 0.5c-512mb
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: python -m app.workers.maintenance wallet-reconciliation --limit 1000 --timeout-seconds 300
+    schedule: "0 2 * * *"
+    envVars:
+      - fromGroup: sat-maintenance-config
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: SECRET_KEY
+        sync: false
+      - key: TURNSTILE_SECRET_KEY
+        sync: false
+      - key: BACKEND_CORS_ORIGINS
+        sync: false
+      - key: SENTRY_DSN
+        sync: false
+
+  - type: cron
+    name: sat-market-report
+    runtime: docker
+    region: singapore
+    plan: 0.5c-512mb
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: python -m app.workers.maintenance market-report --window-hours 24 --timeout-seconds 300
+    schedule: "30 2 * * *"
+    envVars:
+      - fromGroup: sat-maintenance-config
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: SECRET_KEY
+        sync: false
+      - key: TURNSTILE_SECRET_KEY
+        sync: false
+      - key: BACKEND_CORS_ORIGINS
+        sync: false
+      - key: SENTRY_DSN
+        sync: false
+
+envVarGroups:
+  - name: sat-lottery-scheduler-owner
+    envVars:
+      - key: LOTTERY_TICK_OWNER
+        value: vercel
+
+  - name: sat-api-config
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: DB_POOL_SIZE
+        value: "2"
+      - key: DB_MAX_OVERFLOW
+        value: "1"
+      - key: DB_POOL_TIMEOUT
+        value: "10"
+      - key: DB_POOL_PRE_PING
+        value: "true"
+      - key: DB_POOL_RECYCLE
+        value: "1800"
+      - key: AUTH_COOKIE_SECURE
+        value: "true"
+      - key: PAYMENT_STUB_ENABLED
+        value: "false"
+      - key: ENABLE_BACKGROUND_CLOCK
+        value: "false"
+      - key: TESTING
+        value: "false"
+      - key: DB_ECHO
+        value: "false"
+      - key: OUTBOX_ENABLED
+        value: "false"
+      - key: EPOCH_ENFORCEMENT_ENABLED
+        value: "false"
+      - key: IDEMPOTENCY_ENABLED
+        value: "false"
+      - key: IDEMPOTENCY_RETENTION_HOURS
+        value: "168"
+      - key: AVIATOR_ENGINE_MODE
+        value: worker
+      - key: AVIATOR_IDEMPOTENCY_ENABLED
+        value: "false"
+
+  - name: sat-lottery-worker-config
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: DB_POOL_SIZE
+        value: "2"
+      - key: DB_MAX_OVERFLOW
+        value: "1"
+      - key: DB_POOL_TIMEOUT
+        value: "10"
+      - key: DB_POOL_PRE_PING
+        value: "true"
+      - key: DB_POOL_RECYCLE
+        value: "1800"
+      - key: LOTTERY_WORKER_INTERVAL_SECONDS
+        value: "1"
+      - key: AUTH_COOKIE_SECURE
+        value: "true"
+      - key: PAYMENT_STUB_ENABLED
+        value: "false"
+      - key: ENABLE_BACKGROUND_CLOCK
+        value: "false"
+      - key: TESTING
+        value: "false"
+      - key: DB_ECHO
+        value: "false"
+      - key: OUTBOX_ENABLED
+        value: "false"
+      - key: EPOCH_ENFORCEMENT_ENABLED
+        value: "false"
+
+  - name: sat-cricket-worker-config
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: DB_POOL_SIZE
+        value: "2"
+      - key: DB_MAX_OVERFLOW
+        value: "1"
+      - key: DB_POOL_TIMEOUT
+        value: "10"
+      - key: DB_POOL_PRE_PING
+        value: "true"
+      - key: DB_POOL_RECYCLE
+        value: "1800"
+      - key: CRICKET_WORKER_INTERVAL_SECONDS
+        value: "1800"
+      - key: AUTH_COOKIE_SECURE
+        value: "true"
+      - key: PAYMENT_STUB_ENABLED
+        value: "false"
+      - key: ENABLE_BACKGROUND_CLOCK
+        value: "false"
+      - key: TESTING
+        value: "false"
+      - key: DB_ECHO
+        value: "false"
+      - key: EPOCH_ENFORCEMENT_ENABLED
+        value: "false"
+
+  - name: sat-outbox-worker-config
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: DB_POOL_SIZE
+        value: "2"
+      - key: DB_MAX_OVERFLOW
+        value: "1"
+      - key: DB_POOL_TIMEOUT
+        value: "10"
+      - key: DB_POOL_PRE_PING
+        value: "true"
+      - key: DB_POOL_RECYCLE
+        value: "1800"
+      - key: AUTH_COOKIE_SECURE
+        value: "true"
+      - key: PAYMENT_STUB_ENABLED
+        value: "false"
+      - key: ENABLE_BACKGROUND_CLOCK
+        value: "false"
+      - key: TESTING
+        value: "false"
+      - key: DB_ECHO
+        value: "false"
+
+  - name: sat-aviator-worker-config
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: AVIATOR_ENGINE_MODE
+        value: worker
+      - key: DB_POOL_SIZE
+        value: "1"
+      - key: DB_MAX_OVERFLOW
+        value: "1"
+      - key: DB_POOL_TIMEOUT
+        value: "10"
+      - key: DB_POOL_PRE_PING
+        value: "true"
+      - key: DB_POOL_RECYCLE
+        value: "1800"
+      - key: AUTH_COOKIE_SECURE
+        value: "true"
+      - key: PAYMENT_STUB_ENABLED
+        value: "false"
+      - key: TESTING
+        value: "false"
+      - key: DB_ECHO
+        value: "false"
+      - key: EPOCH_ENFORCEMENT_ENABLED
+        value: "false"
+
+  - name: sat-lottery-cron-config
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: DB_POOL_SIZE
+        value: "1"
+      - key: DB_MAX_OVERFLOW
+        value: "0"
+      - key: DB_POOL_TIMEOUT
+        value: "10"
+      - key: DB_POOL_PRE_PING
+        value: "true"
+      - key: LOTTERY_RENDER_CRON_ENABLED
+        value: "false"
+
+  - name: sat-maintenance-config
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: DB_POOL_SIZE
+        value: "1"
+      - key: DB_MAX_OVERFLOW
+        value: "0"
+      - key: DB_POOL_TIMEOUT
+        value: "10"
+      - key: DB_POOL_PRE_PING
+        value: "true"
+      - key: WALLET_RECONCILIATION_OWNER
+        value: render
+      - key: MARKET_REPORT_OWNER
+        value: render

@@ -16,7 +16,7 @@ from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, ROUND_DOWN, localcontext
 
-from fastapi import APIRouter, Body, Depends, Query, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Body, Depends, Query, WebSocket, WebSocketDisconnect, HTTPException
 from jose import jwt
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
@@ -73,6 +73,7 @@ if not (0 <= HOUSE_EDGE < 1) or GROWTH <= 0 or not (0 < WAIT_MIN_SECONDS <= WAIT
     raise RuntimeError("Invalid Aviator growth, house edge, or waiting interval configuration")
 
 _scheduler_task: asyncio.Task | None = None
+_fanout_task: asyncio.Task | None = None
 _connections: dict[WebSocket, int] = {}
 _rate_lock = threading.Lock()
 _rate_windows: dict[tuple[int, str], deque[float]] = defaultdict(deque)
@@ -949,52 +950,87 @@ async def _push_bets_event():
     await ws_manager.broadcast_json({"code": "AVIATOR_BETS", "data": await asyncio.to_thread(_bets_msg)})
 
 
+async def _aviator_fanout_event(event: dict):
+    event_type = event.get("t")
+    if event_type == "betting":
+        now = time.time()
+        ends = int(event.get("ends", 0)) / 1000
+        _state.update(phase="WAITING", rid=int(event.get("rid", 0)), crash=1.0,
+            phase_started_at=now, phase_ends_at=ends, flight_started_at=None,
+            server_seed_hash=event.get("hash"), server_seed=None)
+        await _broadcast(_state_msg())
+    elif event_type == "start":
+        started = int(event.get("ts", 0)) / 1000
+        _state.update(phase="FLYING", rid=int(event.get("rid", 0)),
+            phase_started_at=started, flight_started_at=started,
+            phase_ends_at=started, crash=1.0)
+        await _broadcast(_state_msg())
+    elif event_type == "crash":
+        now = time.time()
+        _state.update(phase="CRASHED", rid=int(event.get("rid", 0)),
+            crash=float(event.get("m", 1.0)), phase_started_at=now,
+            phase_ends_at=now + CRASH_DISPLAY_SECONDS, flight_started_at=None,
+            server_seed=event.get("seed"), server_seed_hash=event.get("hash"),
+            client_seed=event.get("client_seed"), nonce=event.get("nonce"))
+        await _broadcast(_state_msg())
+    if event_type in {"bet", "cash", "cancel", "promote", "settle"} and event.get("u") is not None:
+        actor_id = int(event["u"])
+        redis = ws_manager._redis
+        if redis is not None:
+            try:
+                personal = await _redis_personal_state(redis, actor_id)
+                await asyncio.gather(*(_send(ws, personal) for ws, uid in list(_connections.items())
+                    if uid == actor_id))
+            except Exception:
+                logger.exception("Could not synchronize Aviator bet state user=%s", actor_id)
+    await _broadcast(event)
+
+
+async def event_fanout_loop():
+    """API-side WebSocket subscriber used when the scheduler lives in a worker."""
+    while True:
+        try:
+            redis = ws_manager._redis
+            if redis is None:
+                raise RuntimeError("Aviator requires the configured Redis connection")
+            await aviator_engine.run_aviator_with_mode(redis, _aviator_fanout_event,
+                scheduler_enabled=False)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Aviator event subscriber failed; reconnecting")
+            await asyncio.sleep(1)
+
+
+def start_event_fanout() -> asyncio.Task:
+    global _fanout_task
+    if _fanout_task is None or _fanout_task.done():
+        _fanout_task = asyncio.create_task(event_fanout_loop(), name="aviator-event-fanout")
+    return _fanout_task
+
+
+async def stop_event_fanout(task: asyncio.Task | None = None) -> None:
+    global _fanout_task
+    target = task or _fanout_task
+    if target and not target.done():
+        target.cancel()
+        try:
+            await target
+        except asyncio.CancelledError:
+            pass
+    if _fanout_task is target:
+        _fanout_task = None
+
+
 async def game_loop():
     logger.info("Aviator Redis-authoritative round scheduler started")
-
-    async def fanout(event: dict):
-        event_type = event.get("t")
-        if event_type == "betting":
-            now = time.time()
-            ends = int(event.get("ends", 0)) / 1000
-            _state.update(phase="WAITING", rid=int(event.get("rid", 0)), crash=1.0,
-                phase_started_at=now, phase_ends_at=ends, flight_started_at=None,
-                server_seed_hash=event.get("hash"), server_seed=None)
-            await _broadcast(_state_msg())
-        elif event_type == "start":
-            started = int(event.get("ts", 0)) / 1000
-            _state.update(phase="FLYING", rid=int(event.get("rid", 0)),
-                phase_started_at=started, flight_started_at=started,
-                phase_ends_at=started, crash=1.0)
-            await _broadcast(_state_msg())
-        elif event_type == "crash":
-            now = time.time()
-            _state.update(phase="CRASHED", rid=int(event.get("rid", 0)),
-                crash=float(event.get("m", 1.0)), phase_started_at=now,
-                phase_ends_at=now + CRASH_DISPLAY_SECONDS, flight_started_at=None,
-                server_seed=event.get("seed"), server_seed_hash=event.get("hash"),
-                client_seed=event.get("client_seed"), nonce=event.get("nonce"))
-            await _broadcast(_state_msg())
-        if event_type in {"bet", "cash", "cancel", "promote", "settle"} and event.get("u") is not None:
-            actor_id = int(event["u"])
-            redis = ws_manager._redis
-            if redis is not None:
-                try:
-                    personal = await _redis_personal_state(redis, actor_id)
-                    await asyncio.gather(*(_send(ws, personal) for ws, uid in list(_connections.items())
-                        if uid == actor_id))
-                except Exception:
-                    logger.exception("Could not synchronize Aviator bet state user=%s", actor_id)
-        # Keep the compact event available for newer clients and other local
-        # Aviator listeners; no multiplier ticks are generated by the server.
-        await _broadcast(event)
 
     while True:
         try:
             redis = ws_manager._redis
             if redis is None:
                 raise RuntimeError("Aviator requires the configured Redis connection")
-            await run_aviator(redis, fanout)
+            await run_aviator(redis, _aviator_fanout_event)
         except asyncio.CancelledError:
             logger.info("Aviator round scheduler stopped")
             raise
@@ -1084,7 +1120,10 @@ async def _redis_player_action(user_id: int, data: dict) -> dict:
     request_key = str(data.get("idempotency_key") or data.get("request_id") or "")
     if action not in {"bet", "cancel", "cashout"} or slot not in (1, 2):
         return {"ok": False, "error": "Invalid Aviator action."}
-    if not 16 <= len(request_key) <= 80:
+    idempotency_enabled = aviator_redis.idempotency_enabled()
+    # Keys are optional for older clients. When supplied, validate their size;
+    # enabled idempotency still runs atomically in Lua for keyed requests.
+    if request_key and not 16 <= len(request_key) <= 80:
         return {"ok": False, "error": "A valid action idempotency key is required."}
     redis = ws_manager._redis
     if redis is None:
@@ -1104,10 +1143,10 @@ async def _redis_player_action(user_id: int, data: dict) -> dict:
                 auto_minor = int(auto_amount * 100)
             result = await aviator_redis.place_bet(redis, user_id=user_id, panel=slot,
                 amount_minor=int(amount * 100), request_key=request_key,
-                auto_cashout_minor=auto_minor)
+                auto_cashout_minor=auto_minor, idempotency_enabled=idempotency_enabled)
         elif action == "cancel":
             result = await aviator_redis.cancel_bet(redis, user_id=user_id, panel=slot,
-                request_key=request_key)
+                request_key=request_key, idempotency_enabled=idempotency_enabled)
         else:
             try:
                 round_id = int(data.get("rid"))
@@ -1115,7 +1154,8 @@ async def _redis_player_action(user_id: int, data: dict) -> dict:
                 return {"ok": False, "error": "The current round id is required for cash out."}
             result = await aviator_redis.cashout(redis, user_id=user_id, panel=slot,
                 round_id=round_id, request_key=request_key,
-                growth_rate=aviator_fair.AVIATOR_GROWTH_RATE)
+                growth_rate=aviator_fair.AVIATOR_GROWTH_RATE,
+                idempotency_enabled=idempotency_enabled)
         return _normalize_redis_action(result, action, slot)
     except (ValueError, ArithmeticError) as exc:
         return {"ok": False, "error": str(exc)}
@@ -1196,6 +1236,19 @@ def aviator_history(_user: User = Depends(get_current_user)):
         return {"rounds": [{"round_id": r.round_id, "crash": float(r.crash_point),
             "created_at": (datetime.fromtimestamp(r.crashed_at_ms / 1000, timezone.utc).isoformat()
                 if r.crashed_at_ms else None)} for r in rounds]}
+
+
+@router.get("/projection/metrics")
+async def aviator_projection_metrics(user: User = Depends(get_current_user)):
+    if str(user.role).upper() != "ADMIN":
+        raise HTTPException(status_code=403, detail="Administrator access is required")
+    redis = ws_manager._redis
+    if redis is None:
+        raise HTTPException(status_code=503, detail="Aviator metrics are temporarily unavailable")
+    raw = await redis.hgetall(aviator_redis.PROJECTION_METRICS_KEY)
+    metrics = {(key.decode() if isinstance(key, bytes) else str(key)):
+        int(value.decode() if isinstance(value, bytes) else value) for key, value in raw.items()}
+    return success_response(data=metrics)
 
 
 @router.get("/rounds/recent")

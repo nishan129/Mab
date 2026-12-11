@@ -1,5 +1,6 @@
 from typing import List
-from pydantic import SecretStr, field_validator
+from urllib.parse import urlsplit
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -20,13 +21,28 @@ class Settings(BaseSettings):
     # Database
     DATABASE_URL: SecretStr
     REDIS_URL: SecretStr | None = None
+    SENTRY_DSN: SecretStr | None = None
+    SENTRY_RELEASE: str | None = None
     AUTH_COOKIE_NAME: str = "sat_access_token"
     REFRESH_COOKIE_NAME: str = "sat_refresh_token"
     AUTH_COOKIE_SECURE: bool = True
+    AUTH_COOKIE_SAMESITE: str = "lax"
     PAYMENT_WEBHOOK_SECRET: SecretStr | None = None
     PAYMENT_STUB_ENABLED: bool = False
     LOTTERY_CRON_SECRET: SecretStr | None = None
+    LOTTERY_TICK_OWNER: str = "vercel"
+    LOTTERY_RENDER_CRON_ENABLED: bool = False
+    LOTTERY_TICK_API_URL: str | None = None
+    WALLET_RECONCILIATION_OWNER: str = "off"
+    MARKET_REPORT_OWNER: str = "off"
     ENABLE_BACKGROUND_CLOCK: bool = False
+    OUTBOX_ENABLED: bool = False
+    OUTBOX_LOTTERY_SETTLEMENT_ENABLED: bool | None = None
+    OUTBOX_CRICKET_SETTLEMENT_ENABLED: bool = False
+    OUTBOX_WALLET_STATUS_ENABLED: bool = False
+    EPOCH_ENFORCEMENT_ENABLED: bool = False
+    IDEMPOTENCY_ENABLED: bool = False
+    IDEMPOTENCY_RETENTION_HOURS: int = 24 * 7
     DB_ECHO: bool = False
     TESTING: bool = False
     ENVIRONMENT: str = "development"
@@ -63,6 +79,18 @@ class Settings(BaseSettings):
     # subscriptions with a larger quota.
     CRICKET_SYNC_INTERVAL_SECONDS: int = 1800
     CRICKET_FANTASY_CACHE_SECONDS: int = 7200
+    CRICKET_SSE_REDIS_ENABLED: bool = False
+    CRICKET_SSE_MAX_CONNECTIONS_PER_PROCESS: int = 1000
+    CRICKET_SSE_CLIENT_QUEUE_SIZE: int = 200
+    CRICKET_SSE_PUBLISH_QUEUE_SIZE: int = 1000
+    API_WEBSOCKET_ROUTES_ENABLED: bool = True
+    WS_ALLOWED_ORIGINS: List[str] = []
+    WS_MAX_CONNECTIONS_PER_PROCESS: int = 2000
+    WS_MAX_CONNECTIONS_PER_USER: int = 5
+    WS_OUTBOUND_QUEUE_SIZE: int = 100
+    WS_MAX_MESSAGE_BYTES: int = 65536
+    WS_IDLE_TIMEOUT_SECONDS: int = 90
+    WS_HEARTBEAT_INTERVAL_SECONDS: int = 22
 
     # Hybrid cricket exchange limits. Monetary values are parsed as Decimal by consumers.
     EXCHANGE_MIN_STAKE: str = "50.00"
@@ -82,10 +110,106 @@ class Settings(BaseSettings):
     @field_validator("DATABASE_URL")
     @classmethod
     def require_postgresql(cls, value: SecretStr) -> SecretStr:
-        url = value.get_secret_value().strip().lower()
-        if not url.startswith(("postgres://", "postgresql://", "postgresql+psycopg://", "postgresql+psycopg2://","postgresql","postgresql+asyncpg://")):
+        from sqlalchemy.engine import make_url
+        try:
+            url = make_url(value.get_secret_value().strip())
+        except Exception:
+            raise ValueError("DATABASE_URL must be a valid PostgreSQL URL") from None
+        if not url.drivername.startswith("postgresql"):
             raise ValueError("DATABASE_URL must point to PostgreSQL")
         return value
+
+    @field_validator("ENVIRONMENT", mode="before")
+    @classmethod
+    def normalize_environment(cls, value: str) -> str:
+        environment = str(value).strip().lower()
+        aliases = {"dev": "development", "prod": "production", "test": "testing"}
+        environment = aliases.get(environment, environment)
+        if environment not in {"development", "testing", "staging", "production"}:
+            raise ValueError("ENVIRONMENT must be development, testing, staging, or production")
+        return environment
+
+    @field_validator("LOTTERY_TICK_OWNER")
+    @classmethod
+    def validate_lottery_tick_owner(cls, value: str) -> str:
+        owner = str(value).strip().lower()
+        if owner not in {"off", "vercel", "render", "worker"}:
+            raise ValueError("LOTTERY_TICK_OWNER must be off, vercel, render, or worker")
+        return owner
+
+    @field_validator("BACKEND_CORS_ORIGINS")
+    @classmethod
+    def normalize_origins(cls, values: List[str]) -> List[str]:
+        return cls._normalize_exact_origins(values, "BACKEND_CORS_ORIGINS")
+
+    @field_validator("WS_ALLOWED_ORIGINS")
+    @classmethod
+    def normalize_ws_origins(cls, values: List[str]) -> List[str]:
+        return cls._normalize_exact_origins(values, "WS_ALLOWED_ORIGINS")
+
+    @staticmethod
+    def _normalize_exact_origins(values: List[str], name: str) -> List[str]:
+        origins = [value.strip().rstrip("/") for value in values if value and value.strip()]
+        for origin in origins:
+            parsed = urlsplit(origin)
+            if (parsed.scheme not in {"http", "https"} or not parsed.hostname
+                    or parsed.username or parsed.password or parsed.path or parsed.query
+                    or parsed.fragment or "*" in origin):
+                raise ValueError(f"{name} must contain only exact HTTP(S) origins")
+        return origins
+
+    @field_validator("AUTH_COOKIE_SAMESITE", mode="before")
+    @classmethod
+    def normalize_cookie_samesite(cls, value: str) -> str:
+        normalized = str(value).strip().lower()
+        if normalized not in {"lax", "strict", "none"}:
+            raise ValueError("AUTH_COOKIE_SAMESITE must be lax, strict, or none")
+        return normalized
+
+    @model_validator(mode="after")
+    def validate_production_settings(self):
+        if self.WS_ALLOWED_ORIGINS:
+            if set(self.WS_ALLOWED_ORIGINS) != set(self.BACKEND_CORS_ORIGINS):
+                raise ValueError("WS_ALLOWED_ORIGINS must match BACKEND_CORS_ORIGINS")
+        else:
+            self.WS_ALLOWED_ORIGINS = list(self.BACKEND_CORS_ORIGINS)
+        if self.ENVIRONMENT != "production":
+            return self
+
+        secret_key = self.SECRET_KEY.get_secret_value().strip()
+        insecure_secrets = {"secret", "changeme", "change-me", "password", "replace_with_a_random_secret_key"}
+        if len(secret_key) < 32 or secret_key.lower() in insecure_secrets:
+            raise ValueError("SECRET_KEY must be a strong, non-default secret in production")
+        if self.TURNSTILE_SECRET_KEY == "0x4AAAAAAAbcDeF123456789":
+            raise ValueError("TURNSTILE_SECRET_KEY must be explicitly configured in production")
+
+        from sqlalchemy.engine import make_url
+        database = make_url(self.DATABASE_URL.get_secret_value())
+        if not database.host or database.host.lower() in {"localhost", "127.0.0.1", "::1"}:
+            raise ValueError("DATABASE_URL must use a non-local PostgreSQL host in production")
+
+        if not self.REDIS_URL:
+            raise ValueError("REDIS_URL is required in production")
+        redis_url = urlsplit(self.REDIS_URL.get_secret_value())
+        if redis_url.scheme not in {"redis", "rediss"} or not redis_url.hostname:
+            raise ValueError("REDIS_URL must be a valid Redis URL in production")
+        if redis_url.hostname.lower() in {"localhost", "127.0.0.1", "::1"}:
+            raise ValueError("REDIS_URL must use a non-local Redis host in production")
+
+        if not self.BACKEND_CORS_ORIGINS:
+            raise ValueError("BACKEND_CORS_ORIGINS must contain at least one HTTPS origin in production")
+        for origin in self.BACKEND_CORS_ORIGINS:
+            parsed = urlsplit(origin)
+            if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
+                    or parsed.path or parsed.query or parsed.fragment or "*" in origin
+                    or parsed.hostname.lower() in {"localhost", "127.0.0.1", "::1"}):
+                raise ValueError("BACKEND_CORS_ORIGINS must contain only valid HTTPS origins in production")
+
+        if not self.AUTH_COOKIE_SECURE:
+            raise ValueError("AUTH_COOKIE_SECURE must be true in production")
+        if self.PAYMENT_STUB_ENABLED:
+            raise ValueError("PAYMENT_STUB_ENABLED must be false in production")
+        return self
     
     model_config = SettingsConfigDict(
         env_file=".env",

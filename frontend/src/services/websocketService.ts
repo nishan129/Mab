@@ -1,4 +1,5 @@
 import { api } from './api';
+import { resolveApiUrl, resolveWebSocketUrl } from './endpointConfig';
 
 type MessageHandler = (data: any) => void;
 type ConnectionHandler = (connected: boolean) => void;
@@ -14,6 +15,7 @@ class WebSocketService {
   private reconnectAttempt = 0;
   private connected = false;
   private hasOpened = false;
+  private readonly seenEventIds = new Set<string>();
 
   public connect() {
     if (this.ws && this.active && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
@@ -29,14 +31,9 @@ class WebSocketService {
     if (!this.active || this.isConnecting) return;
     this.isConnecting = true;
     try {
-      const apiOrigin = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
-      const { ticket } = await api.get<{ ticket: string }>(`${apiOrigin}/api/aviator/ws-ticket`);
+      const { ticket } = await api.get<{ ticket: string }>(resolveApiUrl('/api/ws-ticket'));
       if (!this.active) { this.isConnecting = false; return; }
-      const configuredUrl = import.meta.env.VITE_WS_URL || 'wss://mab-7lc3.onrender.com/ws';
-      const url = new URL(configuredUrl);
-      url.pathname = '/ws';
-      url.search = new URLSearchParams({ token: ticket }).toString();
-      const wsUrl = url.toString();
+      const wsUrl = resolveWebSocketUrl('/ws', ticket);
       this.ws = new WebSocket(wsUrl);
 
       this.ws.onopen = () => {
@@ -139,6 +136,15 @@ class WebSocketService {
   }
 
   private notifyListeners(data: any) {
+    const eventId = typeof data?.eventId === 'string' ? data.eventId : null;
+    if (eventId) {
+      if (this.seenEventIds.has(eventId)) return;
+      this.seenEventIds.add(eventId);
+      if (this.seenEventIds.size > 2000) {
+        const oldest = this.seenEventIds.values().next().value;
+        if (oldest) this.seenEventIds.delete(oldest);
+      }
+    }
     this.listeners.forEach((listener) => {
       try {
         listener(data);

@@ -1,4 +1,5 @@
 import { ApiResponse } from '../types';
+import { resolveApiUrl } from './endpointConfig';
 
 class ApiClient {
   private refreshInFlight: Promise<boolean> | null = null;
@@ -16,7 +17,7 @@ class ApiClient {
   }
 
   private async execute<T>(endpoint: string, options: RequestInit, canRefresh: boolean): Promise<T> {
-    const url = endpoint.startsWith('http') ? endpoint : endpoint;
+    const url = resolveApiUrl(endpoint);
     const generationAtStart = this.authGeneration;
     const startedAt = performance.now();
     let response: Response;
@@ -95,7 +96,7 @@ class ApiClient {
     if (!this.refreshInFlight) {
       this.refreshInFlight = (async () => {
         try {
-          const response = await fetch('/api/auth/refresh', {
+          const response = await fetch(resolveApiUrl('/api/auth/refresh'), {
             method: 'POST',
             credentials: 'include',
             headers: { 'Content-Type': 'application/json' },

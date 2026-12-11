@@ -1,5 +1,5 @@
 from datetime import datetime
-from sqlalchemy import Column, BigInteger, String, Numeric, Boolean, Integer, DateTime, ForeignKey, Text
+from sqlalchemy import Column, BigInteger, String, Numeric, Boolean, Integer, DateTime, ForeignKey, Text, Index
 from sqlalchemy.orm import relationship
 from app.database import Base
 
@@ -46,9 +46,21 @@ class AuditLog(Base):
 class IdempotencyRecord(Base):
     __tablename__ = "idempotency_records"
 
+    # `key` is the legacy primary key. New records use a generated opaque value;
+    # the public key is scoped by these fields and expires independently.
     key = Column(String(128), primary_key=True)
+    user_id = Column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=True)
+    command_type = Column(String(64), nullable=True)
+    idempotency_key = Column(String(128), nullable=True)
     request_path = Column(String(255), nullable=False)
     request_hash = Column(String(64), nullable=False)
     response_status = Column(Integer, nullable=False)
     response_body = Column(Text, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    status = Column(String(20), nullable=True)
+    expires_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        Index("uq_idempotency_scope_key", "user_id", "command_type", "idempotency_key", unique=True),
+        Index("ix_idempotency_expires_at", "expires_at"),
+    )

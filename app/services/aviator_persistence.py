@@ -10,11 +10,13 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import select, text, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 
 from app.database import SessionLocal
 from app.models.aviator_redis import (AviatorRedisBet, AviatorRedisRound,
-    AviatorRedisWallet, AviatorRedisWalletLedger)
+    AviatorRedisWallet, AviatorRedisWalletLedger, AviatorEngineEpoch,
+    AviatorProjectionEvent)
 from app.services import aviator_redis
 
 logger = logging.getLogger("sat_gaming.aviator.persistence")
@@ -23,6 +25,21 @@ STREAM_KEY = f"{aviator_redis.PREFIX}stream:events"
 STREAM_GROUP = f"{aviator_redis.PREFIX}postgres-projection"
 STREAM_BATCH_SIZE = 100
 STREAM_BLOCK_MS = 200
+PROJECTION_CLAIM_IDLE_MS = 5_000
+PROJECTION_HEARTBEAT_TTL_SECONDS = 10
+PROJECTION_METRICS_INTERVAL_SECONDS = 1.0
+
+
+def persist_engine_epoch(redis_epoch: int) -> int:
+    """Persist each acquired Redis epoch before that leader starts transitions."""
+    now = datetime.utcnow()
+    with SessionLocal() as db:
+        row = db.execute(select(AviatorEngineEpoch).where(AviatorEngineEpoch.id == 1)
+            .with_for_update()).scalar_one()
+        row.epoch = max(int(row.epoch) + 1, int(redis_epoch))
+        row.updated_at = now
+        db.commit()
+        return int(row.epoch)
 
 
 def _get_or_create_wallet_minor(user_id: int) -> int:
@@ -63,16 +80,55 @@ def _round_from_event(db, event: dict[str, Any]) -> AviatorRedisRound:
     return row
 
 
-def _persist_batch(serialized_events: list[str]) -> None:
+def _capture_stale_event(event_id: str, event_epoch: int, current_epoch: int) -> None:
+    logger.error("aviator_projection.stale_epoch event_id=%s event_epoch=%s current_epoch=%s",
+        event_id, event_epoch, current_epoch)
+    try:
+        import sentry_sdk
+        with sentry_sdk.push_scope() as scope:
+            scope.set_tag("component", "aviator_projection")
+            scope.set_tag("reason", "stale_epoch")
+            sentry_sdk.capture_message("Aviator Redis event rejected for stale fencing epoch", level="error")
+    except Exception:
+        logger.exception("Could not report stale Aviator projection event to Sentry")
+
+
+def _persist_batch(stream_events: list[tuple[str, str]]) -> dict[str, int]:
+    """Apply a Redis batch atomically with event-ID dedupe and durable epoch checks."""
     now = datetime.utcnow()
+    stale_events: list[tuple[str, int, int]] = []
+    counts = {"projected": 0, "duplicate": 0, "stale_epoch": 0, "ignored": 0}
     with SessionLocal() as db:
-        for raw in serialized_events:
+        current_epoch = int(db.execute(select(AviatorEngineEpoch.epoch)
+            .where(AviatorEngineEpoch.id == 1)).scalar_one())
+        for stream_id, raw in stream_events:
             try:
                 event = json.loads(raw)
             except (TypeError, ValueError):
-                logger.error("Discarding invalid Aviator persistence stream record")
+                logger.error("Rejecting malformed Aviator stream event stream_id=%s", stream_id)
+                event = {"op": "malformed"}
+            event_id = str(event.get("event_id") or stream_id)
+            event_epoch = int(event.get("epoch") or 0)
+            op = str(event.get("op") or "unknown")
+            insert_factory = pg_insert
+            if db.get_bind().dialect.name == "sqlite":
+                from sqlalchemy.dialects.sqlite import insert as insert_factory
+            marker = insert_factory(AviatorProjectionEvent).values(
+                event_id=event_id, stream_id=str(stream_id), event_type=op,
+                epoch=event_epoch, status="projected", projected_at=now,
+            ).on_conflict_do_nothing(index_elements=["event_id"])
+            inserted = db.execute(marker)
+            if inserted.rowcount != 1:
+                counts["duplicate"] += 1
                 continue
-            op = event.get("op")
+
+            if event_epoch != current_epoch:
+                db.execute(update(AviatorProjectionEvent).where(
+                    AviatorProjectionEvent.event_id == event_id).values(status="stale_epoch"))
+                stale_events.append((event_id, event_epoch, current_epoch))
+                counts["stale_epoch"] += 1
+                continue
+
             if op == "round_open":
                 row = _round_from_event(db, event)
                 row.server_seed = event["server_seed"]
@@ -80,12 +136,10 @@ def _persist_batch(serialized_events: list[str]) -> None:
                 row.client_seed, row.nonce = event["client_seed"], int(event["nonce"])
                 row.crash_point = event["crash_point"]
                 row.state, row.betting_ends_at_ms = "BETTING", int(event["betting_ends_at_ms"])
-                continue
-            if op == "round_start":
+            elif op == "round_start":
                 row = _round_from_event(db, event)
                 row.state, row.started_at_ms = "RUNNING", int(event["started_at_ms"])
-                continue
-            if op == "crash":
+            elif op == "crash":
                 row = _round_from_event(db, event)
                 row.server_seed = event.get("server_seed")
                 row.server_seed_hash = event.get("server_seed_hash", row.server_seed_hash)
@@ -94,68 +148,70 @@ def _persist_batch(serialized_events: list[str]) -> None:
                 row.state, row.crashed_at_ms = "CRASHED", int(event["crashed_at_ms"])
                 db.execute(update(AviatorRedisBet).where(AviatorRedisBet.round_id == int(event["rid"]),
                     AviatorRedisBet.status == "active").values(status="lost"))
-                continue
-            if op == "promote_round":
+            elif op == "promote_round":
                 db.execute(update(AviatorRedisBet).where(AviatorRedisBet.round_id == int(event["rid"]),
                     AviatorRedisBet.status.in_(["pending", "queued"])).values(status="active"))
-                continue
-            if op not in {"bet", "cancel", "cashout"}:
-                continue
+            elif op in {"bet", "cancel", "cashout"}:
+                user_id, rid = int(event["uid"]), int(event["rid"])
+                if user_id <= 0:  # guest virtual wallets are ephemeral and not FK-backed
+                    db.execute(update(AviatorProjectionEvent).where(
+                        AviatorProjectionEvent.event_id == event_id).values(status="ignored"))
+                    counts["ignored"] += 1
+                    continue
+                if op == "bet":
+                    if db.get(AviatorRedisBet, int(event["bet_id"])) is None:
+                        _round_from_event(db, {"rid": rid})
+                        db.add(AviatorRedisBet(bet_id=int(event["bet_id"]), user_id=user_id,
+                            round_id=rid, panel=int(event["p"]), amount_minor=int(event["amount_minor"]),
+                            auto_cashout_minor=event.get("auto_cashout_minor"), cashed_out=False,
+                            payout_minor=0, status=event["status"], created_at_ms=int(event["created_at_ms"])))
+                elif op == "cancel":
+                    db.execute(update(AviatorRedisBet).where(AviatorRedisBet.bet_id == int(event["bet_id"]),
+                        AviatorRedisBet.status.in_(["pending", "queued"])).values(status="cancelled"))
+                else:
+                    db.execute(update(AviatorRedisBet).where(AviatorRedisBet.bet_id == int(event["bet_id"]),
+                        AviatorRedisBet.status == "active").values(status="won", cashed_out=True,
+                            cashout_multiplier=event["multiplier"], payout_minor=int(event["amount_minor"])))
 
-            user_id, rid = int(event["uid"]), int(event["rid"])
-            if user_id <= 0:  # guest virtual wallets are ephemeral and not FK-backed
-                continue
-            key = str(event["idempotency_key"])
-            ledger_exists = db.execute(select(AviatorRedisWalletLedger.id).where(
-                AviatorRedisWalletLedger.user_id == user_id,
-                AviatorRedisWalletLedger.idempotency_key == key)).scalar_one_or_none()
-            if ledger_exists:
-                continue
-
-            if op == "bet":
-                if db.get(AviatorRedisBet, int(event["bet_id"])) is None:
-                    _round_from_event(db, {"rid": rid})
-                    db.add(AviatorRedisBet(bet_id=int(event["bet_id"]), user_id=user_id,
-                        round_id=rid, panel=int(event["p"]), amount_minor=int(event["amount_minor"]),
-                        auto_cashout_minor=event.get("auto_cashout_minor"), cashed_out=False,
-                        payout_minor=0, status=event["status"], created_at_ms=int(event["created_at_ms"])))
-            elif op == "cancel":
-                db.execute(update(AviatorRedisBet).where(AviatorRedisBet.bet_id == int(event["bet_id"]),
-                    AviatorRedisBet.status.in_(["pending", "queued"])).values(status="cancelled"))
-            elif op == "cashout":
-                db.execute(update(AviatorRedisBet).where(AviatorRedisBet.bet_id == int(event["bet_id"]),
-                    AviatorRedisBet.status == "active").values(status="won", cashed_out=True,
-                        cashout_multiplier=event["multiplier"], payout_minor=int(event["amount_minor"])))
-
-            db.add(AviatorRedisWalletLedger(user_id=user_id, round_id=rid,
-                bet_id=str(event["bet_id"]), panel=int(event["p"]), action=op,
-                amount_minor=int(event["delta_minor"]),
-                balance_before_minor=int(event["balance_before_minor"]),
-                balance_after_minor=int(event["balance_after_minor"]), idempotency_key=key,
-                created_at=datetime.utcfromtimestamp(int(event["created_at_ms"]) / 1000)))
-            wallet = db.get(AviatorRedisWallet, user_id)
-            if wallet is None:
-                wallet = AviatorRedisWallet(user_id=user_id,
-                    balance_minor=int(event["balance_after_minor"]), created_at=now, updated_at=now)
-                db.add(wallet)
+                db.add(AviatorRedisWalletLedger(user_id=user_id, round_id=rid,
+                    bet_id=str(event["bet_id"]), panel=int(event["p"]), action=op,
+                    amount_minor=int(event["delta_minor"]),
+                    balance_before_minor=int(event["balance_before_minor"]),
+                    balance_after_minor=int(event["balance_after_minor"]), idempotency_key=event_id,
+                    created_at=datetime.utcfromtimestamp(int(event["created_at_ms"]) / 1000)))
+                wallet = db.get(AviatorRedisWallet, user_id)
+                if wallet is None:
+                    db.add(AviatorRedisWallet(user_id=user_id,
+                        balance_minor=int(event["balance_after_minor"]), created_at=now, updated_at=now))
+                else:
+                    wallet.balance_minor = int(event["balance_after_minor"])
+                    wallet.updated_at = now
             else:
-                wallet.balance_minor = int(event["balance_after_minor"])
-                wallet.updated_at = now
+                db.execute(update(AviatorProjectionEvent).where(
+                    AviatorProjectionEvent.event_id == event_id).values(status="ignored"))
+                counts["ignored"] += 1
+                continue
+            counts["projected"] += 1
         db.commit()
+    for event_id, event_epoch, expected in stale_events:
+        _capture_stale_event(event_id, event_epoch, expected)
+    return counts
 
 
 async def consume_stream(redis, consumer_name: str) -> None:
-    """Project Redis actions to isolated PostgreSQL history in short batches."""
+    """Project idempotently, reclaim dead consumers, and publish lag/backpressure state."""
     try:
         await redis.xgroup_create(STREAM_KEY, STREAM_GROUP, id="0-0", mkstream=True)
     except Exception as exc:
         if "BUSYGROUP" not in str(exc):
             raise
     claim_cursor = "0-0"
+    last_metrics_at = 0.0
+    await update_projection_metrics(redis)
     while True:
         try:
             claimed = await redis.xautoclaim(STREAM_KEY, STREAM_GROUP, consumer_name,
-                min_idle_time=1000, start_id=claim_cursor, count=STREAM_BATCH_SIZE)
+                min_idle_time=PROJECTION_CLAIM_IDLE_MS, start_id=claim_cursor, count=STREAM_BATCH_SIZE)
             claim_cursor = claimed[0] or "0-0"
             messages = list(claimed[1] or [])
             if claim_cursor == "0-0":
@@ -163,17 +219,98 @@ async def consume_stream(redis, consumer_name: str) -> None:
                     {STREAM_KEY: ">"}, count=STREAM_BATCH_SIZE, block=STREAM_BLOCK_MS)
                 messages.extend(batches[0][1] if batches else [])
             if not messages:
+                now = asyncio.get_running_loop().time()
+                if now - last_metrics_at >= PROJECTION_METRICS_INTERVAL_SECONDS:
+                    await update_projection_metrics(redis)
+                    last_metrics_at = now
                 continue
             ids, values = [], []
             for message_id, fields in messages:
                 ids.append(message_id)
                 raw = fields.get("event") or fields.get(b"event")
-                if raw is not None:
-                    values.append(raw.decode() if isinstance(raw, bytes) else raw)
+                stream_id = message_id.decode() if isinstance(message_id, bytes) else str(message_id)
+                values.append((stream_id,
+                    raw.decode() if isinstance(raw, bytes) else raw if raw is not None else "{}"))
             await asyncio.to_thread(_persist_batch, values)
-            await redis.xack(STREAM_KEY, STREAM_GROUP, *ids)
+            if ids:
+                await redis.xack(STREAM_KEY, STREAM_GROUP, *ids)
+            now = asyncio.get_running_loop().time()
+            if now - last_metrics_at >= PROJECTION_METRICS_INTERVAL_SECONDS:
+                await update_projection_metrics(redis)
+                last_metrics_at = now
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.exception("Aviator history batch persistence failed; stream entries remain pending")
+            try:
+                await redis.set(aviator_redis.PROJECTION_LAG_KEY,
+                    aviator_redis.PROJECTION_MAX_LAG_MS + 1,
+                    ex=PROJECTION_HEARTBEAT_TTL_SECONDS)
+            except Exception:
+                logger.exception("Could not assert Aviator projection backpressure")
             await asyncio.sleep(1)
+
+
+def _stream_id_ms(stream_id: Any) -> int:
+    value = stream_id.decode() if isinstance(stream_id, bytes) else str(stream_id)
+    return int(value.split("-", 1)[0])
+
+
+async def update_projection_metrics(redis) -> dict[str, int]:
+    """Compute pending/unread lag off the action path and refresh fail-closed gate."""
+    try:
+        groups = await redis.xinfo_groups(STREAM_KEY)
+        group = next((item for item in groups
+            if (item.get("name") or item.get(b"name")) == STREAM_GROUP
+            or (item.get("name") or item.get(b"name")) == STREAM_GROUP.encode()), None)
+        if group is None:
+            raise RuntimeError("Aviator projection consumer group is missing")
+        lag_count = group.get("lag", group.get(b"lag"))
+        last_delivered = group.get("last-delivered-id", group.get(b"last-delivered-id"))
+        if isinstance(last_delivered, bytes):
+            last_delivered = last_delivered.decode()
+        pending_summary = await redis.xpending(STREAM_KEY, STREAM_GROUP)
+        pending_count = int(pending_summary.get("pending", pending_summary.get(b"pending", 0)))
+        now_seconds, now_microseconds = await redis.time()
+        now_ms = int(now_seconds) * 1000 + int(now_microseconds) // 1000
+
+        oldest_ids: list[int] = []
+        pending_first = await redis.xpending_range(STREAM_KEY, STREAM_GROUP, "-", "+", 1)
+        if pending_first:
+            oldest_ids.append(_stream_id_ms(pending_first[0].get("message_id", pending_first[0].get(b"message_id"))))
+        unread = await redis.xrange(STREAM_KEY, min=f"({last_delivered}", max="+", count=1)
+        if unread:
+            oldest_ids.append(_stream_id_ms(unread[0][0]))
+        lag_ms = max(0, now_ms - min(oldest_ids)) if oldest_ids else 0
+        oldest_pending_age = max(0, now_ms - _stream_id_ms(pending_first[0].get(
+            "message_id", pending_first[0].get(b"message_id")))) if pending_first else 0
+        metrics = {
+            "projection_lag_ms": int(lag_ms),
+            "projection_pending_entries": pending_count,
+            "projection_unread_entries": int(lag_count) if lag_count is not None else int(bool(unread)),
+            "projection_oldest_pending_age_ms": int(oldest_pending_age),
+            "projection_stream_length": int(await redis.xlen(STREAM_KEY)),
+            "projection_updated_at_ms": now_ms,
+        }
+        await redis.hset(aviator_redis.PROJECTION_METRICS_KEY, mapping=metrics)
+        await redis.set(aviator_redis.PROJECTION_LAG_KEY, int(lag_ms),
+            ex=PROJECTION_HEARTBEAT_TTL_SECONDS)
+        if lag_ms > aviator_redis.PROJECTION_MAX_LAG_MS:
+            should_alert = await redis.set("aviator:projection:lag-alert", "1", nx=True, ex=60)
+            logger.error("aviator_projection.lag_exceeded lag_ms=%d pending=%d unread=%d",
+                lag_ms, pending_count, metrics["projection_unread_entries"])
+            if should_alert:
+                try:
+                    import sentry_sdk
+                    sentry_sdk.capture_message("Aviator projection lag exceeded 60 seconds", level="error")
+                except Exception:
+                    logger.exception("Could not report Aviator projection lag to Sentry")
+        return metrics
+    except Exception:
+        try:
+            await redis.set(aviator_redis.PROJECTION_LAG_KEY,
+                aviator_redis.PROJECTION_MAX_LAG_MS + 1,
+                ex=PROJECTION_HEARTBEAT_TTL_SECONDS)
+        except Exception:
+            logger.exception("Could not assert Aviator projection backpressure")
+        raise

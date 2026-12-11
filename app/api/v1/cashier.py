@@ -30,6 +30,7 @@ from app.core.dependencies import get_current_user
 from app.core.websocket_manager import ws_manager
 from app.services.auth_service import AuthService
 from app.core.exceptions import AppException
+from app.services.idempotency_service import execute_idempotent
 
 router = APIRouter(prefix="", tags=["Cashier & Payment Gateway"])
 logger = logging.getLogger("cashier_api")
@@ -121,21 +122,38 @@ def get_deposit_qr(filename: str):
 @router.post("/api/pay/scrNew/createscr")
 def create_deposit_order(
     req: CreateScrRequest,
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key", max_length=128),
     x_idempotency_key: Optional[str] = Header(None, alias="X-Idempotency-Key", max_length=128),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    result = WalletService.create_deposit_order(db, current_user.id, req, idempotency_key=x_idempotency_key)
-    return success_response(data=result.model_dump())
+    key = idempotency_key or x_idempotency_key
+    def command():
+        result = WalletService.create_deposit_order(db, current_user.id, req,
+            idempotency_key=None if (settings.IDEMPOTENCY_ENABLED and key) else key,
+            commit=not (settings.IDEMPOTENCY_ENABLED and bool(key)))
+        return success_response(data=result.model_dump())
+    return execute_idempotent(db, user_id=current_user.id, command_type="cashier.deposit.create",
+        key=key, body=req.model_dump(), request_path="/api/pay/scrNew/createscr", operation=command)
 
 
 @router.post("/api/pay/add/utr")
 async def add_utr(
     req: AddUtrRequest,
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key", max_length=128),
+    x_idempotency_key: Optional[str] = Header(None, alias="X-Idempotency-Key", max_length=128),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    result = WalletService.add_utr(db, current_user.id, req)
+    key = idempotency_key or x_idempotency_key
+    def command():
+        result = WalletService.add_utr(db, current_user.id, req,
+            commit=not (settings.IDEMPOTENCY_ENABLED and bool(key)))
+        return success_response(data=result, message="UTR submitted successfully")
+    response = await run_in_threadpool(lambda: execute_idempotent(db, user_id=current_user.id,
+        command_type="cashier.deposit.utr", key=key, body=req.model_dump(),
+        request_path="/api/pay/add/utr", operation=command))
+    result = response.get("data", {})
     admin_ids = db.execute(select(User.id).where(User.role == "ADMIN", User.status == "ACTIVE")).scalars().all()
     event = {"code": "ADMIN_UTR_SUBMITTED", "data": {
         "orderId": result["orderId"], "userId": current_user.id, "amount": float(
@@ -144,7 +162,7 @@ async def add_utr(
     }}
     for admin_id in admin_ids:
         await ws_manager.send_personal_json(admin_id, event)
-    return success_response(data=result, message="UTR submitted successfully")
+    return response
 
 
 @router.post("/api/pay/withdrawal/info")
@@ -181,6 +199,7 @@ def delete_withdrawal_pay_type(
 async def apply_withdrawal(
     request: Request,
     req: WithdrawalApplyRequest,
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key", max_length=128),
     x_idempotency_key: Optional[str] = Header(None, alias="X-Idempotency-Key", max_length=128),
     step_up_token: Optional[str] = Header(None, alias="X-Step-Up-Token"),
     current_user: User = Depends(get_current_user),
@@ -195,7 +214,16 @@ async def apply_withdrawal(
         if exc.status == 403:
             raise HTTPException(status_code=403, detail=exc.message) from None
         raise
-    result = await run_in_threadpool(WalletService.apply_withdrawal, db, current_user.id, req, idempotency_key=x_idempotency_key)
+    key = idempotency_key or x_idempotency_key
+    def command():
+        result = WalletService.apply_withdrawal(db, current_user.id, req,
+            idempotency_key=(None if (settings.IDEMPOTENCY_ENABLED and key) else key),
+            commit=not (settings.IDEMPOTENCY_ENABLED and bool(key)))
+        return success_response(data=result, message="Withdrawal application submitted")
+    response = await run_in_threadpool(lambda: execute_idempotent(db, user_id=current_user.id,
+        command_type="cashier.withdrawal.create", key=key, body=req.model_dump(),
+        request_path="/api/pay/withdrawal/apply/create", operation=command))
+    result = response.get("data", {})
     if result.get("created"):
         # The withdrawal and reservation are committed atomically by the service.
         # Failure to persist a secondary notice must not turn a successful financial
@@ -218,7 +246,7 @@ async def apply_withdrawal(
             db.rollback()
             logger.exception("Withdrawal %s was committed but secondary notification failed", result.get("orderId"))
     result.pop("created", None)
-    return success_response(data=result, message="Withdrawal application submitted")
+    return response
 
 
 @router.post("/api/pay/speedup")
@@ -234,10 +262,20 @@ def speedup_withdrawal(
 @router.post("/api/pay/slow/cancel")
 async def cancel_withdrawal(
     req: OrderActionRequest,
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key", max_length=128),
+    x_idempotency_key: Optional[str] = Header(None, alias="X-Idempotency-Key", max_length=128),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    result = await run_in_threadpool(WalletService.cancel_withdrawal, db, current_user.id, req.orderId)
+    key = idempotency_key or x_idempotency_key
+    def command():
+        result = WalletService.cancel_withdrawal(db, current_user.id, req.orderId,
+            commit=not (settings.IDEMPOTENCY_ENABLED and bool(key)))
+        return success_response(data=result)
+    response = await run_in_threadpool(lambda: execute_idempotent(db, user_id=current_user.id,
+        command_type="cashier.withdrawal.cancel", key=key,
+        body=req.model_dump(), request_path="/api/pay/slow/cancel", operation=command))
+    result = response.get("data", {})
     wallet = await run_in_threadpool(lambda: db.execute(select(Wallet).where(Wallet.user_id == current_user.id)).scalars().first())
     if wallet:
         await ws_manager.push_balance_update(current_user.id, float(wallet.cash_balance), float(wallet.deposit_balance), float(wallet.bonus_balance), float(wallet.wager_requirement), float(wallet.total_balance))
@@ -245,7 +283,7 @@ async def cancel_withdrawal(
     db.add(MailMessage(user_id=current_user.id, title="Withdrawal cancelled", content=message))
     db.commit()
     await ws_manager.push_free_notice(current_user.id, "Withdrawal cancelled", message)
-    return success_response(data=result)
+    return response
 
 
 @router.get("/api/pay/vault/info")

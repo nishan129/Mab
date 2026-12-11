@@ -71,3 +71,27 @@ class AviatorRedisWalletLedger(Base):
         Index("ix_aviator_wallet_ledger_user_time", "user_id", "created_at"),
         Index("ix_aviator_wallet_ledger_round_action", "round_id", "action"),
     )
+
+
+class AviatorEngineEpoch(Base):
+    """Durable latest Aviator scheduler fencing epoch for projection validation."""
+    __tablename__ = "aviator_engine_epoch"
+    id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, default=1)
+    epoch: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class AviatorProjectionEvent(Base):
+    """Exactly-once DB marker and disposition for each Redis stream event."""
+    __tablename__ = "aviator_projection_events"
+    event_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    stream_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    event_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    epoch: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    projected_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    __table_args__ = (
+        CheckConstraint("status IN ('projected', 'stale_epoch', 'ignored')",
+                        name="ck_aviator_projection_events_status"),
+        Index("ix_aviator_projection_events_epoch_status", "epoch", "status"),
+    )

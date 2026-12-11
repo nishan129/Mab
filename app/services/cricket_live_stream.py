@@ -32,6 +32,7 @@ import asyncio
 import json
 import logging
 import threading
+import uuid
 from collections import deque
 from datetime import datetime
 from typing import Any, Callable, Dict, Optional, Set
@@ -40,6 +41,7 @@ from sqlalchemy import or_
 from datetime import timedelta
 
 from fastapi import APIRouter, Request, Depends, Query
+from fastapi import HTTPException
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 
@@ -113,16 +115,33 @@ class ExchangeEventBroadcaster:
         self._lock = threading.RLock()
         self._next_id = 1
 
-    def subscribe(self):
+    def subscribe(self, match_id=None):
         loop = asyncio.get_running_loop()
-        queue = asyncio.Queue(maxsize=200)
+        queue_size = max(1, settings.CRICKET_SSE_CLIENT_QUEUE_SIZE)
+        queue = asyncio.Queue(maxsize=queue_size)
         with self._lock:
-            self._queues.add((loop, queue))
+            if len(self._queues) >= max(1, settings.CRICKET_SSE_MAX_CONNECTIONS_PER_PROCESS):
+                raise ExchangeSSECapacityError("Cricket exchange SSE connection limit reached")
+            self._queues.add((loop, queue, str(match_id) if match_id else None))
         return queue
 
     def unsubscribe(self, queue):
         with self._lock:
-            self._queues = {(loop, q) for loop, q in self._queues if q is not queue}
+            self._queues = {(loop, q, match_id) for loop, q, match_id in self._queues if q is not queue}
+
+    def _enqueue(self, queue, value, resync=False):
+        if resync and queue.full():
+            while not queue.empty():
+                try:
+                    queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+        elif queue.full():
+            try:
+                queue.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+        queue.put_nowait(value)
 
     def publish(self, event):
         with self._lock:
@@ -130,17 +149,18 @@ class ExchangeEventBroadcaster:
             self._next_id += 1
             self._history.append(item)
             queues = list(self._queues)
-        for loop, queue in queues:
-            def enqueue(q=queue, value=item):
-                if q.full():
-                    try:
-                        q.get_nowait()
-                    except asyncio.QueueEmpty:
-                        pass
-                q.put_nowait(value)
+        for loop, queue, _match_id in queues:
             if not loop.is_closed():
-                loop.call_soon_threadsafe(enqueue)
+                loop.call_soon_threadsafe(self._enqueue, queue, item)
         return item
+
+    def request_resync(self):
+        with self._lock:
+            queues = list(self._queues)
+        marker = {"_resync": True}
+        for loop, queue, _match_id in queues:
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(self._enqueue, queue, marker, True)
 
     def since(self, event_id):
         with self._lock:
@@ -153,6 +173,157 @@ class ExchangeEventBroadcaster:
 
 
 exchange_broadcaster = ExchangeEventBroadcaster()
+class ExchangeSSECapacityError(RuntimeError):
+    pass
+
+
+_exchange_instance_id = uuid.uuid4().hex
+_exchange_redis_task: Optional[asyncio.Task] = None
+_exchange_redis_client = None
+_exchange_publish_queue: Optional[asyncio.Queue] = None
+_exchange_redis_loop: Optional[asyncio.AbstractEventLoop] = None
+_EXCHANGE_REDIS_CHANNEL = f"sat:{settings.ENVIRONMENT}:cricket:exchange:events"
+
+
+def _capture_exchange_redis_error(error: Exception, *, message: str) -> None:
+    logger.exception(message, exc_info=error)
+    try:
+        import sentry_sdk
+        sentry_sdk.capture_exception(error)
+    except Exception:
+        logger.exception("Could not report Cricket exchange SSE Redis failure to Sentry")
+
+
+def publish_exchange_event(event: Dict[str, Any]) -> Dict[str, Any]:
+    """Deliver locally, then queue Redis fan-out; origin subscribers ignore the echo."""
+    item = exchange_broadcaster.publish(event)
+    publish_queue, redis_loop = _exchange_publish_queue, _exchange_redis_loop
+    if settings.CRICKET_SSE_REDIS_ENABLED and publish_queue is not None and redis_loop:
+        def enqueue():
+            try:
+                publish_queue.put_nowait(dict(origin=_exchange_instance_id, event=event))
+            except asyncio.QueueFull:
+                logger.error("Cricket exchange SSE Redis publish queue full; remote clients will resync")
+                exchange_broadcaster.request_resync()
+        if not redis_loop.is_closed():
+            redis_loop.call_soon_threadsafe(enqueue)
+    return item
+
+
+def receive_exchange_pubsub(envelope: Dict[str, Any]) -> bool:
+    """Relay a remote event once; own-origin messages were delivered locally already."""
+    if envelope.get("origin") == _exchange_instance_id:
+        return False
+    if envelope.get("resync") is True:
+        exchange_broadcaster.request_resync()
+        return True
+    event = envelope.get("event")
+    if not isinstance(event, dict):
+        return False
+    exchange_broadcaster.publish(event)
+    return True
+
+
+async def _exchange_redis_fanout_loop() -> None:
+    global _exchange_redis_client
+    if not settings.REDIS_URL:
+        logger.error("CRICKET_SSE_REDIS_ENABLED is true but REDIS_URL is unset; SSE stays local")
+        return
+    from redis.asyncio import Redis
+
+    backoff = 1.0
+    was_disconnected = False
+    failure_reported = False
+    while True:
+        pubsub = None
+        client = None
+        try:
+            client = Redis.from_url(settings.REDIS_URL.get_secret_value(), decode_responses=True,
+                socket_connect_timeout=2, health_check_interval=30)
+            _exchange_redis_client = client
+            await client.ping()
+            pubsub = client.pubsub()
+            await pubsub.subscribe(_EXCHANGE_REDIS_CHANNEL)
+            if was_disconnected:
+                # Pub/Sub has no replay. Connected clients on this process receive a fresh DB book.
+                while not _exchange_publish_queue.empty():
+                    try:
+                        _exchange_publish_queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        break
+                exchange_broadcaster.request_resync()
+                await client.publish(_EXCHANGE_REDIS_CHANNEL,
+                    json.dumps({"origin": _exchange_instance_id, "resync": True}))
+            was_disconnected = False
+            failure_reported = False
+            backoff = 1.0
+            logger.info("Cricket exchange SSE Redis fan-out active channel=%s", _EXCHANGE_REDIS_CHANNEL)
+            while True:
+                try:
+                    envelope = _exchange_publish_queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    envelope = None
+                if envelope is not None:
+                    await client.publish(_EXCHANGE_REDIS_CHANNEL,
+                        json.dumps(envelope, separators=(",", ":"), default=str))
+                    continue
+                message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=0.2)
+                if message and message.get("type") == "message":
+                    try:
+                        envelope = json.loads(message["data"])
+                        receive_exchange_pubsub(envelope)
+                    except (TypeError, ValueError, AttributeError):
+                        logger.exception("Invalid Cricket exchange SSE Redis envelope")
+                if message is None and _exchange_publish_queue.empty():
+                    await asyncio.sleep(0)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            was_disconnected = True
+            if not failure_reported:
+                _capture_exchange_redis_error(exc, message="Cricket exchange SSE Redis subscription interrupted")
+                failure_reported = True
+            else:
+                logger.warning("Cricket exchange SSE Redis remains unavailable", exc_info=True)
+            exchange_broadcaster.request_resync()
+            await asyncio.sleep(backoff)
+            backoff = min(30.0, backoff * 2)
+        finally:
+            _exchange_redis_client = None
+            if pubsub is not None:
+                try:
+                    await pubsub.aclose()
+                except Exception:
+                    logger.debug("Error closing Cricket exchange SSE pubsub", exc_info=True)
+            if client is not None:
+                try:
+                    await client.aclose()
+                except Exception:
+                    logger.debug("Error closing Cricket exchange SSE Redis client", exc_info=True)
+
+
+async def start_exchange_redis_fanout() -> None:
+    global _exchange_redis_task, _exchange_publish_queue, _exchange_redis_loop
+    if not settings.CRICKET_SSE_REDIS_ENABLED:
+        return
+    _exchange_redis_loop = asyncio.get_running_loop()
+    _exchange_publish_queue = asyncio.Queue(maxsize=max(1, settings.CRICKET_SSE_PUBLISH_QUEUE_SIZE))
+    _exchange_redis_task = asyncio.create_task(_exchange_redis_fanout_loop(),
+        name="cricket-exchange-redis-fanout")
+
+
+async def stop_exchange_redis_fanout() -> None:
+    global _exchange_redis_task, _exchange_publish_queue, _exchange_redis_loop
+    task = _exchange_redis_task
+    _exchange_redis_task = None
+    if task is not None:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+    _exchange_publish_queue = None
+    _exchange_redis_loop = None
 
 
 def exchange_event_visible_to(event, user_id):
@@ -174,7 +345,7 @@ from sqlalchemy import event as sqlalchemy_event
 @sqlalchemy_event.listens_for(Session, "after_commit")
 def _publish_after_commit(session):
     for pending in session.info.pop("exchange_after_commit_events", []):
-        exchange_broadcaster.publish(pending)
+        publish_exchange_event(pending)
 
 
 @sqlalchemy_event.listens_for(Session, "after_rollback")
@@ -202,6 +373,13 @@ def _book_snapshot(session, match_id, market_type, top_n=5):
                     sorted(levels["LAY"].items(), key=lambda x: Decimal(x[0]))[:top_n]]}
 
 
+def _all_exchange_book_snapshots(session):
+    markets = session.execute(select(ExchangeMarketState.match_id,
+        ExchangeMarketState.market_type).distinct()).all()
+    return [_book_snapshot(session, match_id, market_type, 5)
+        for match_id, market_type in markets]
+
+
 from decimal import Decimal
 
 
@@ -218,7 +396,10 @@ async def stream_exchange_events(request: Request, last_event_id: Optional[int] 
                                  db: Session = Depends(get_db)):
     header_id = request.headers.get("Last-Event-ID")
     cursor = int(header_id) if header_id and header_id.isdigit() else (last_event_id or 0)
-    queue = exchange_broadcaster.subscribe()
+    try:
+        queue = exchange_broadcaster.subscribe(match_id)
+    except ExchangeSSECapacityError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     async def events():
         nonlocal cursor
@@ -226,10 +407,18 @@ async def stream_exchange_events(request: Request, last_event_id: Optional[int] 
             if match_id:
                 snap = await asyncio.to_thread(_book_snapshot, db, match_id, "MATCH_WINNER", 5)
                 yield _sse("book", snap, event_id=cursor)
-            replay, gap = exchange_broadcaster.since(cursor)
-            if gap and match_id:
-                snap = await asyncio.to_thread(_book_snapshot, db, match_id, "MATCH_WINNER", 5)
-                yield _sse("snapshot", snap)
+            if settings.CRICKET_SSE_REDIS_ENABLED:
+                # Redis Pub/Sub and process memory are not replay stores. The match book above,
+                # or a fresh DB snapshot for an unfiltered reconnect, restores current state.
+                replay = []
+                if cursor and not match_id:
+                    for snap in await asyncio.to_thread(_all_exchange_book_snapshots, db):
+                        yield _sse("snapshot", snap)
+            else:
+                replay, gap = exchange_broadcaster.since(cursor)
+                if gap and match_id:
+                    snap = await asyncio.to_thread(_book_snapshot, db, match_id, "MATCH_WINNER", 5)
+                    yield _sse("snapshot", snap)
             for item in replay:
                 if exchange_event_visible_to(item, current_user.id) and (not match_id or item.get("matchId") == match_id):
                     cursor = item["id"]
@@ -240,7 +429,19 @@ async def stream_exchange_events(request: Request, last_event_id: Optional[int] 
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
                     continue
+                if item.get("_resync"):
+                    if match_id:
+                        snap = await asyncio.to_thread(_book_snapshot, db, match_id, "MATCH_WINNER", 5)
+                        yield _sse("snapshot", snap)
+                    else:
+                        snapshots = await asyncio.to_thread(_all_exchange_book_snapshots, db)
+                        for snap in snapshots:
+                            yield _sse("snapshot", snap)
+                    continue
                 if not exchange_event_visible_to(item, current_user.id) or (match_id and item.get("matchId") != match_id):
+                    continue
+                if (not settings.CRICKET_SSE_REDIS_ENABLED
+                        and int(item.get("id", 0)) <= cursor):
                     continue
                 cursor = item["id"]
                 yield _sse(item["event"], item, event_id=cursor)

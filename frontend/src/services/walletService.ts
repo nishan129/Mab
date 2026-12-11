@@ -1,4 +1,5 @@
 import { api } from './api';
+import { commandKey, completeCommand } from './commandIdempotency';
 import { PayChannel, PayoutMethod, FinancialOrder } from '../types';
 
 export interface DepositInfo {
@@ -35,17 +36,25 @@ export const walletService = {
   },
 
   async createDepositOrder(amount: number, payChannel: string): Promise<CreateDepositResult> {
-    return api.post<CreateDepositResult>('/api/pay/scrNew/createscr', {
+    const payload = {
       amount,
       payChannel,
       currency: 'INR'
-    }, {
-      'X-Idempotency-Key': `idemp_${Date.now()}_${Math.random().toString(36).substring(7)}`
+    };
+    const result = await api.post<CreateDepositResult>('/api/pay/scrNew/createscr', payload, {
+      'Idempotency-Key': commandKey('cashier.deposit.create', payload)
     });
+    completeCommand('cashier.deposit.create', payload);
+    return result;
   },
 
   async submitUtr(orderId: string, utr: string): Promise<any> {
-    return api.post('/api/pay/add/utr', { orderId, utr });
+    const payload = { orderId, utr };
+    const result = await api.post('/api/pay/add/utr', payload, {
+      'X-Idempotency-Key': commandKey('cashier.deposit.utr', payload)
+    });
+    completeCommand('cashier.deposit.utr', payload);
+    return result;
   },
 
   async getWithdrawalInfo(): Promise<WithdrawalInfo> {
@@ -89,7 +98,12 @@ export const walletService = {
   },
 
   async cancelWithdrawal(orderId: string): Promise<any> {
-    return api.post('/api/pay/slow/cancel', { orderId });
+    const payload = { orderId };
+    const result = await api.post('/api/pay/slow/cancel', payload, {
+      'X-Idempotency-Key': commandKey('cashier.withdrawal.cancel', payload)
+    });
+    completeCommand('cashier.withdrawal.cancel', payload);
+    return result;
   },
 
   async getFinancialOrders(type: 'ALL' | 'DEPOSIT' | 'WITHDRAWAL' = 'ALL'): Promise<{ orders: FinancialOrder[] }> {

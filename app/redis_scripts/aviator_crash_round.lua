@@ -1,4 +1,10 @@
 local rid = tonumber(ARGV[1])
+local epoch = tonumber(ARGV[5])
+if redis.call('GET', KEYS[4]) ~= ARGV[4] or
+   tonumber(redis.call('GET', KEYS[5]) or '0') ~= epoch or
+   tonumber(redis.call('HGET', KEYS[1], 'epoch') or '0') > epoch then
+  return cjson.encode({ok=false, error='stale_epoch'})
+end
 if tonumber(redis.call('HGET', KEYS[1], 'round_id') or '0') ~= rid then
   return cjson.encode({ok=false, error='round_changed'})
 end
@@ -18,7 +24,7 @@ for i=1,#bets,2 do
       p=tonumber(bet.panel), rid=rid, status='lost'}))
   end
 end
-redis.call('HSET', KEYS[1], 'state', 'CRASHED', 'crashed_ts', tonumber(ARGV[2]))
+redis.call('HSET', KEYS[1], 'state', 'CRASHED', 'crashed_ts', tonumber(ARGV[2]), 'epoch', epoch)
 redis.call('EXPIRE', KEYS[1], 3600)
 redis.call('EXPIRE', KEYS[2], 86400)
 redis.call('LPUSH', 'aviator:rounds:recent', crash)
@@ -28,7 +34,8 @@ local event = cjson.encode({t='crash', rid=rid, m=crash, seed=seed, hash=hash,
 redis.call('PUBLISH', ARGV[3], event)
 local persisted = cjson.encode({op='crash', rid=rid, crash_point=crash, server_seed=seed,
   server_seed_hash=hash, client_seed=redis.call('HGET', KEYS[1], 'client_seed'),
-  nonce=redis.call('HGET', KEYS[1], 'nonce'), crashed_at_ms=tonumber(ARGV[2])})
+  nonce=redis.call('HGET', KEYS[1], 'nonce'), crashed_at_ms=tonumber(ARGV[2]), epoch=epoch,
+  event_id='evt-' .. tostring(redis.call('INCR', 'aviator:event:counter'))})
 redis.call('XADD', KEYS[3], '*', 'event', persisted)
 return cjson.encode({ok=true, t='crash', rid=rid, m=crash, seed=seed, hash=hash,
   client_seed=redis.call('HGET', KEYS[1], 'client_seed'), nonce=redis.call('HGET', KEYS[1], 'nonce')})

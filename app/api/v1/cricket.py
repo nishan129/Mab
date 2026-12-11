@@ -1,4 +1,4 @@
-from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, Header
 from typing import Optional
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
@@ -11,6 +11,7 @@ from app.services.cricket_service import CricketService
 from app.services.cricket_demo_service import CricketDemoService
 from app.core.dependencies import get_current_user, get_current_admin
 from app.config import settings
+from app.services.idempotency_service import execute_idempotent
 from app.core.websocket_manager import ws_manager
 from app.models.wallet import Wallet
 from sqlalchemy import select
@@ -25,7 +26,7 @@ class CricketBetRequest(BaseModel):
     odds: float = Field(..., gt=1.0, description="Multiplier Odds (e.g. 1.95)")
     betType: str = Field("BACK", pattern="^(?i:BACK|LAY)$")
     betAmount: float = Field(..., ge=50.0, le=50000.0, description="Wager Amount in INR (min ₹50)")
-    idempotencyKey: str = Field(..., min_length=16, max_length=128, description="Required unique client nonce to prevent duplicate bets")
+    idempotencyKey: Optional[str] = Field(None, min_length=1, max_length=128, description="Optional command idempotency key")
 
 
 class CricketBetCalculationRequest(BaseModel):
@@ -122,22 +123,25 @@ def place_cricket_bet(
     req: CricketBetRequest,
     request: Request,
     background_tasks: BackgroundTasks,
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key", max_length=128),
+    legacy_idempotency_key: Optional[str] = Header(None, alias="X-Idempotency-Key", max_length=128),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     client_ip = request.client.host if request.client else "127.0.0.1"
-    result = CricketService.place_bet(
-        session=db,
-        user_id=current_user.id,
-        match_id=req.matchId,
-        market_type=req.marketType,
-        selected_team=req.selectedTeam,
-        odds=req.odds,
-        bet_type=req.betType,
-        bet_amount=req.betAmount,
-        idempotency_key=req.idempotencyKey,
-        ip_address=client_ip
-    )
+    idem_key = idempotency_key or legacy_idempotency_key or req.idempotencyKey
+    def command():
+        result = CricketService.place_bet(
+            session=db, user_id=current_user.id, match_id=req.matchId,
+            market_type=req.marketType, selected_team=req.selectedTeam,
+            odds=req.odds, bet_type=req.betType, bet_amount=req.betAmount,
+            idempotency_key=(None if (settings.IDEMPOTENCY_ENABLED and idem_key) else req.idempotencyKey),
+            ip_address=client_ip, commit=not (settings.IDEMPOTENCY_ENABLED and bool(idem_key)))
+        return success_response(data=result, message="Cricket wager processed successfully")
+    response = execute_idempotent(db, user_id=current_user.id, command_type="cricket.bet",
+        key=idem_key, body=req.model_dump(exclude={"idempotencyKey"}),
+        request_path="/api/cricket/bet", operation=command)
+    result = response.get("data", {}) if isinstance(response, dict) else {}
     wallet = db.execute(select(Wallet).where(Wallet.user_id == current_user.id)).scalars().first()
     if wallet:
         background_tasks.add_task(ws_manager.push_balance_update, current_user.id,
@@ -145,7 +149,7 @@ def place_cricket_bet(
             float(wallet.wager_requirement), float(wallet.total_balance))
     background_tasks.add_task(ws_manager.send_personal_json, current_user.id,
         {"type": "bet_update", "code": "BET_UPDATE", "data": {"bet": result}})
-    return success_response(data=result, message="Cricket wager processed successfully")
+    return response
 
 
 @router.get("/my-bets")

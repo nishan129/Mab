@@ -1,0 +1,67 @@
+from pathlib import Path
+import re
+
+import pytest
+from pydantic import SecretStr, ValidationError
+
+from app.config import Settings
+
+
+def _production_settings(**overrides):
+    values = {
+        "_env_file": None,
+        "ENVIRONMENT": "production",
+        "DATABASE_URL": "postgresql+psycopg://sat:strong-password@db.example.net:5432/sat",
+        "SECRET_KEY": "a-strong-production-secret-with-more-than-32-characters",
+        "TURNSTILE_SECRET_KEY": "configured-test-turnstile-secret",
+        "REDIS_URL": "rediss://redis.example.net:6379/0",
+        "BACKEND_CORS_ORIGINS": ["https://app.example.com"],
+    }
+    values.update(overrides)
+    return Settings(**values)
+
+
+def test_production_requires_redis_url():
+    with pytest.raises(ValidationError, match="REDIS_URL is required"):
+        _production_settings(REDIS_URL=None)
+
+
+@pytest.mark.parametrize("field", ["DATABASE_URL", "SECRET_KEY"])
+def test_production_requires_database_and_secret_settings(field):
+    with pytest.raises(ValidationError):
+        _production_settings(**{field: None})
+
+
+@pytest.mark.parametrize("overrides", [
+    {"DATABASE_URL": "sqlite:///local.db"},
+    {"DATABASE_URL": "postgresql+psycopg://sat:pw@localhost:5432/sat"},
+    {"SECRET_KEY": "REPLACE_WITH_A_RANDOM_SECRET_KEY"},
+    {"SECRET_KEY": "tiny"},
+    {"TURNSTILE_SECRET_KEY": "0x4AAAAAAAbcDeF123456789"},
+    {"REDIS_URL": "redis://localhost:6379/0"},
+    {"BACKEND_CORS_ORIGINS": ["http://app.example.com"]},
+    {"BACKEND_CORS_ORIGINS": ["*"]},
+    {"AUTH_COOKIE_SECURE": False},
+    {"PAYMENT_STUB_ENABLED": True},
+    {"ENVIRONMENT": "prod-ish"},
+])
+def test_invalid_or_insecure_production_settings_are_rejected(overrides):
+    with pytest.raises(ValidationError):
+        _production_settings(**overrides)
+
+
+def test_no_credentialed_redis_url_is_embedded_in_source():
+    root = Path(__file__).resolve().parents[1]
+    source_dirs = ("app", "frontend", "scripts", "alembic")
+    source_files = [
+        root / name for name in ("pyproject.toml", "requirements.txt", "README.md", "Procfile")
+    ]
+    for dirname in source_dirs:
+        source_files.extend((root / dirname).rglob("*.py"))
+        if dirname == "frontend":
+            source_files.extend((root / dirname).rglob("*.ts"))
+            source_files.extend((root / dirname).rglob("*.tsx"))
+    credentialed_redis_url = re.compile(r"rediss?://[^/\s:@]+:[^@\s]+@", re.IGNORECASE)
+    offenders = [str(path.relative_to(root)) for path in source_files
+                 if credentialed_redis_url.search(path.read_text(encoding="utf-8", errors="ignore"))]
+    assert offenders == []

@@ -434,6 +434,8 @@ class AdminService:
             if not rejection_reason or len(rejection_reason.strip()) < 5:
                 raise BadRequestException("A rejection remark of at least five characters is required")
             order.status = "REJECTED"
+            from app.repositories.outbox import queue_wallet_status_event
+            queue_wallet_status_event(session, user_id=order.user_id, aggregate_id=order.order_id, status=order.status)
             order.review_remark = rejection_reason.strip()
             cls.log_action(
                 session=session,
@@ -505,6 +507,8 @@ class AdminService:
         amount = Decimal(order.amount)
         if action.upper() == "APPROVE":
             order.status = "APPROVED"
+            from app.repositories.outbox import queue_wallet_status_event
+            queue_wallet_status_event(session, user_id=order.user_id, aggregate_id=order.order_id, status=order.status)
             order.reviewed_at = datetime.utcnow()
             order.reviewed_by = admin_id
             cls.log_action(
@@ -517,6 +521,8 @@ class AdminService:
             )
         elif action.upper() == "REJECT":
             order.status = "REJECTED"
+            from app.repositories.outbox import queue_wallet_status_event
+            queue_wallet_status_event(session, user_id=order.user_id, aggregate_id=order.order_id, status=order.status)
             if not rejection_reason or len(rejection_reason.strip()) < 5:
                 raise BadRequestException("A rejection reason of at least five characters is required")
             order.rejection_reason = rejection_reason.strip()

@@ -1,8 +1,9 @@
 import http from 'k6/http';
 import { check, sleep } from 'k6';
+import { requireStagingUrl } from './phase7_safety.js';
 
-const frontendBase = (__ENV.FRONTEND_BASE_URL || '').replace(/\/$/, '');
-const apiBase = (__ENV.API_BASE_URL || '').replace(/\/$/, '');
+const frontendBase = requireStagingUrl(__ENV.FRONTEND_BASE_URL, 'FRONTEND_BASE_URL', 'https:');
+const apiBase = requireStagingUrl(__ENV.API_BASE_URL, 'API_BASE_URL', 'https:');
 
 if (!frontendBase || !apiBase) {
   throw new Error('Set FRONTEND_BASE_URL and API_BASE_URL to the authorized test environment before running.');
