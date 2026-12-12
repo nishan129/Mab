@@ -54,6 +54,28 @@ def _main_bet_unavailable_reason(engine_mode: str, leader_state: str | None = No
     return None
 
 
+def _main_bet_registration_reason(redis_error: str) -> str:
+    """Classify controlled Aviator Lua rejection messages for safe diagnostics."""
+    error = str(redis_error or "").strip().lower()
+    if error == "stale_epoch":
+        return "stale_epoch"
+    if "event history" in error:
+        return "event_history_unavailable"
+    if "projection is delayed" in error:
+        return "projection_delayed"
+    if "event history is full" in error:
+        return "event_history_full"
+    if "round changed" in error:
+        return "round_changed"
+    if "betting is not open" in error:
+        return "round_not_open"
+    if "slot has already been used" in error:
+        return "slot_already_used"
+    if "already refunded" in error:
+        return "bet_already_refunded"
+    return "redis_rejected"
+
+
 @router.get("/ws-ticket")
 def aviator_ws_ticket(user: User = Depends(get_current_user)):
     """Issue a brief-lived credential for browser WebSockets to the Render host."""
@@ -1420,15 +1442,10 @@ async def _main_mode_bet(user_id: int, data: dict, slot: int, request_key: str,
         redis_result = {"ok": False, "error": "Aviator registration failed or timed out."}
     if not redis_result.get("ok"):
         redis_error = str(redis_result.get("error", ""))
-        if redis_error == "stale_epoch":
-            logger.warning("Aviator main bet registration rejected user_id=%s reason=stale_epoch",
-                user_id)
-        elif "event history" in redis_error.lower():
-            logger.error("Aviator main bet registration rejected user_id=%s reason=event_history_unavailable",
-                user_id)
-        else:
-            logger.warning("Aviator main bet registration rejected user_id=%s reason=redis_rejected",
-                user_id)
+        reason = _main_bet_registration_reason(redis_error)
+        logger.log(logging.ERROR if reason == "event_history_unavailable" else logging.WARNING,
+            "Aviator main bet registration rejected user_id=%s reason=%s target_round=%s epoch=%s",
+            user_id, reason, prepared.get("_target_round"), prepared.get("_expected_epoch"))
         message = "Aviator bet was not accepted; the stake was refunded. Please retry."
         registration_state = "unknown" if "timed out" in str(redis_result.get("error", "")).lower() else "rejected"
         try:

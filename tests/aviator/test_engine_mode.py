@@ -82,6 +82,19 @@ def test_main_bet_availability_reasons_are_distinct():
     assert aviator_games._main_bet_unavailable_reason("api", "active") is None
 
 
+@pytest.mark.parametrize(("error", "reason"), [
+    ("Main-wallet event history is unavailable", "event_history_unavailable"),
+    ("Aviator round changed; the bet was not registered", "round_changed"),
+    ("stale_epoch", "stale_epoch"),
+    ("Aviator projection is delayed; actions are paused", "projection_delayed"),
+    ("Betting is not open", "round_not_open"),
+])
+def test_main_bet_registration_errors_have_distinct_safe_reasons(error, reason):
+    from app.services import aviator_games
+
+    assert aviator_games._main_bet_registration_reason(error) == reason
+
+
 def test_main_wallet_mode_is_staging_only():
     production = Settings.model_construct(AVIATOR_WALLET_MODE="main", ENVIRONMENT="production",
         WS_ALLOWED_ORIGINS=[], BACKEND_CORS_ORIGINS=[])
