@@ -111,7 +111,9 @@ export function useAviatorGameSocket(options: Options) {
           if (pending) {
             clearTimeout(pending.timer);
             waiters.current.delete(data.request_id);
-            if (data.t === 'ack') pending.resolve(data.data || null);
+            // An ack without a payload is still a success: resolve with {} (not null) so the caller does
+            // not treat it as "no socket" and re-send the same action over HTTP.
+            if (data.t === 'ack') pending.resolve(data.data ?? {});
             else pending.reject(new Error(data.msg || 'Aviator action failed.'));
           }
           return;

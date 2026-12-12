@@ -17,11 +17,44 @@ const multColor = (n: number) => n < 2 ? 'm-blue' : n < 10 ? 'm-violet' : 'm-pin
 const avatarColors = ['#3b4a5a', '#2f6fa8', '#d9a21b', '#8a3b3b', '#3b8a5a'];
 const avatarBg = (name = '') => avatarColors[[...name].reduce((a, c) => a + c.charCodeAt(0), 0) % avatarColors.length];
 
+/* ------------------------------------------------------------------ */
+/* Flight path model                                                   */
+/*                                                                     */
+/* The path is defined by its heading angle θ(u), where u = ln(mult).  */
+/* It starts at 60° and bends smoothly toward vertical as the          */
+/* multiplier grows. The path is integrated from θ so the plane's      */
+/* rotation is always the exact tangent of the drawn curve.            */
+/* Tune the look with the constants below.                             */
+/* ------------------------------------------------------------------ */
+const MAX_MULTIPLIER = 50;                      // unchanged display cap from the original code
+const LN_MAX = Math.log(MAX_MULTIPLIER);
+const THETA_START = (60 * Math.PI) / 180;       // initial climb angle
+const THETA_GAIN = (24 * Math.PI) / 180;        // extra bend (60° -> ~84° asymptote)
+const THETA_TAU = 1.8;                          // how quickly it bends (in ln-multiplier units)
+const PLANE_ROTATION_OFFSET = 0;                // radians; adjust if plane.png is not drawn nose-right
+const PATH_STEPS = 56;
+const thetaAt = (u: number) => THETA_START + THETA_GAIN * (1 - Math.exp(-u / THETA_TAU));
+const multiplierAt = (st: GameState) => st.phase === 'flying' && st.ts > 0
+  ? Math.min(MAX_MULTIPLIER, Math.exp(st.growth * Math.max(0, (aviatorServerNow() - st.ts) / 1000)))
+  : 1;
+
+const dedupeRows = (rows: AnyRow[]) => {
+  const seen = new Set<string>();
+  return rows.filter(r => {
+    if (r?.id == null) return true;
+    const key = String(r.id);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+};
+
 const Avatars: React.FC<{ names?: string[] }> = ({ names = ['a', 'b', 'c'] }) => <span className="av-avatars">{names.slice(0, 3).map((n, i) => <i key={i} style={{ background: avatarBg(n) }}>{(n[0] || '?').toUpperCase()}</i>)}</span>;
 
-type PanelBet = { panel: number; round_id: number; amount: number; auto_cashout?: number | null; cashout_multiplier?: number | null; payout?: number; status: string };
-type PanelProps = { panel: 1 | 2; state: GameState; bet?: PanelBet; busy: boolean; potentialRef: React.Ref<HTMLSpanElement>; onAction: (action: 'bet' | 'cancel' | 'cashout', panel: 1 | 2, amount: number, auto: number | null) => void; onAuto: (panel: 1 | 2, payload: AnyRow) => void; auto?: AnyRow };
-const BetPanel: React.FC<PanelProps> = ({ panel, state, bet, busy, potentialRef, onAction, onAuto, auto }) => {
+type PanelBet = { id?: string | number; panel: number; round_id: number; amount: number; auto_cashout?: number | null; cashout_multiplier?: number | null; payout?: number; status: string };
+type PanelKind = 'bet' | 'cancel' | 'cashout' | 'done';
+type PanelProps = { panel: 1 | 2; state: GameState; bet?: PanelBet; potentialRef: React.Ref<HTMLSpanElement>; onAction: (action: 'bet' | 'cancel' | 'cashout', panel: 1 | 2, amount: number, auto: number | null) => void; onAuto: (panel: 1 | 2, payload: AnyRow) => void; auto?: AnyRow };
+const BetPanel: React.FC<PanelProps> = ({ panel, state, bet, potentialRef, onAction, onAuto, auto }) => {
   const [amount, setAmount] = useState(panel === 1 ? 1000 : 100);
   const [mode, setMode] = useState<'Bet' | 'Auto'>('Bet');
   const [autoCashout, setAutoCashout] = useState('2.00');
@@ -30,24 +63,30 @@ const BetPanel: React.FC<PanelProps> = ({ panel, state, bet, busy, potentialRef,
   const [stopOnLoss, setStopOnLoss] = useState('');
   const [rounds, setRounds] = useState('');
   const updateAmount = (v: number) => setAmount(Math.max(1, Math.min(5000, Math.round(v * 100) / 100)));
-  const pending = bet?.status === 'pending';
-  const waitingQueued = bet?.status === 'queued';
-  const active = bet?.status === 'active' && state.phase === 'flying';
-  const activeRoundEnded = bet?.status === 'active' && state.phase !== 'flying';
-  const queued = waitingQueued;
-  const canCancel = pending || waitingQueued;
-  const action = canCancel ? 'cancel' : active && state.phase === 'flying' ? 'cashout' : 'bet';
-  const canAct = state.wagering_enabled && (canCancel || (!bet) || active);
-  const label = canCancel ? 'Cancel' : active ? 'Cash Out' : activeRoundEnded ? 'Round Ended' : bet?.status === 'won' ? 'Cashed Out' : bet?.status === 'lost' ? 'Round Lost' : 'Bet';
-  const doAction = () => { if (!canAct || busy) return; onAction(action, panel, amount, mode === 'Auto' && autoCashout ? Number(autoCashout) : null); };
+
+  // The button is a pure function of (bet status, round, phase) so colour and label can never disagree.
+  const status = bet?.status;
+  const flying = state.phase === 'flying';
+  const inCurrentRound = !!bet && bet.round_id === state.rid;
+  // A bet that is still "pending" when its round takes off is treated as live so Cash Out appears instantly.
+  const cashable = flying && inCurrentRound && (status === 'active' || status === 'pending');
+  const cancellable = !cashable && (status === 'pending' || status === 'queued');
+  const kind: PanelKind = cashable ? 'cashout' : cancellable ? 'cancel' : bet ? 'done' : 'bet';
+  const label = kind === 'cashout' ? 'Cash Out' : kind === 'cancel' ? 'Cancel' : kind === 'bet' ? 'Bet'
+    : status === 'won' ? 'Cashed Out' : status === 'lost' ? 'Round Lost' : 'Round Ended';
+  const canAct = state.wagering_enabled && kind !== 'done';
+  const potential = kind === 'done'
+    ? inr(status === 'won' ? Number(bet?.payout ?? 0) : Number(bet?.amount ?? 0))
+    : kind === 'bet' ? inr(amount) : inr(Number(bet?.amount ?? 0));
+  const doAction = () => { if (!canAct) return; onAction(kind, panel, amount, mode === 'Auto' && autoCashout ? Number(autoCashout) : null); };
   const toggleAuto = (enabled: boolean) => { setAutoEnabled(enabled); onAuto(panel, { enabled, amount, auto_cashout: autoCashout ? Number(autoCashout) : null, stop_on_win: stopOnWin ? Number(stopOnWin) : null, stop_on_loss: stopOnLoss ? Number(stopOnLoss) : null, rounds: rounds ? Number(rounds) : null }); };
   return <section className="av-panel">
     <div className="av-seg av-seg-mode">{(['Bet', 'Auto'] as const).map(x => <button key={x} className={mode === x ? 'on' : ''} onClick={() => setMode(x)}>{x}</button>)}</div>
     <div className="av-panel-row"><div className="av-stake">
       <div className="av-stepper"><button disabled={!!bet} aria-label="Decrease bet by 100" onClick={() => updateAmount(amount - 100)}>−</button><strong>{fmt(bet?.amount ?? amount)}</strong><button disabled={!!bet} aria-label="Increase bet by 100" onClick={() => updateAmount(amount + 100)}>+</button></div>
       <div className="av-quick">{[100, 500, 1000, 2000].map(v => <button key={v} disabled={!!bet} onClick={() => updateAmount(v)}>{v}</button>)}</div>
-    </div><div className="av-bet-wrap">{queued && <div className="av-queued-note">Waiting for Next Round</div>}<button className={`av-bet ${action === 'bet' ? '' : `av-${action}`} ${!canAct || busy ? 'is-off' : ''}`} disabled={!canAct || busy} onClick={doAction}>
-      <span>{busy && <i className="av-action-spinner" aria-hidden="true" />}{busy ? 'Processing…' : label}</span><span ref={potentialRef} className="av-potential" data-stake={active ? bet!.amount : undefined}>{active ? inr(bet!.amount) : canCancel ? inr(bet!.amount) : inr(amount)}</span>
+    </div><div className="av-bet-wrap">{status === 'queued' && <div className="av-queued-note">Waiting for Next Round</div>}<button className={`av-bet av-bet--${kind}`} disabled={!canAct} onClick={doAction}>
+      <span>{label}</span><span ref={potentialRef} className="av-potential" data-stake={kind === 'cashout' ? bet!.amount : undefined}>{potential}</span>
     </button></div></div>
     {mode === 'Auto' && <div className="av-auto-controls">
       <label><input type="checkbox" checked={autoEnabled || !!auto?.enabled} onChange={e => toggleAuto(e.target.checked)} /> Auto Bet</label>
@@ -68,7 +107,6 @@ export const AviatorPage: React.FC = () => {
   const [tab, setTab] = useState('All Bets');
   const [mute, setMute] = useState(true);
   const [ping, setPing] = useState(0);
-  const [busy, setBusy] = useState<Record<number, boolean>>({});
   const stageCanvasRef = useRef<HTMLCanvasElement>(null);
   const multiplierTextRef = useRef<HTMLSpanElement>(null);
   const countdownBarRef = useRef<HTMLElement>(null);
@@ -76,6 +114,11 @@ export const AviatorPage: React.FC = () => {
   const potentialRefs = useRef<Record<1 | 2, HTMLSpanElement | null>>({ 1: null, 2: null });
   const actionLocks = useRef(new Set<number>());
   const pendingActionKeys = useRef(new Map<string, string>());
+  // Latest state for the animation loop and action handlers (avoids restarting the RAF loop on every update).
+  const sRef = useRef(s);
+  sRef.current = s;
+  // Wins applied locally (own cash-out) that a slightly older server "bets" broadcast must not revert.
+  const localWins = useRef(new Map<string, { m: number; p: number }>());
   const running = s.phase === 'flying';
 
   const resync = useCallback(async () => {
@@ -87,6 +130,7 @@ export const AviatorPage: React.FC = () => {
     } catch (e: any) { setToast(e?.message || 'Could not resync Aviator state.'); }
   }, []);
   useEffect(() => { if (!isLoading && !isAuthenticated) navigate('/login', { replace: true }); }, [isAuthenticated, isLoading, navigate]);
+  useEffect(() => { localWins.current.clear(); }, [s.rid]);
 
   const { sendAction: sendSocketAction } = useAviatorGameSocket({
     enabled: isAuthenticated,
@@ -96,99 +140,199 @@ export const AviatorPage: React.FC = () => {
       if (data.t === 'wallet') setS(value => ({ ...value, balance: Number(data.data?.cash ?? value.balance) }));
       else if (data.t === 'event' && data.event === 'cashout') setToast('You have cashed out!');
       else if (data.t === 'me') setS(value => ({ ...value, balance: Number(data.balance ?? value.balance), mine: data.mine || value.mine, auto_bets: data.auto_bets || value.auto_bets }));
-      else if (data.t === 'bets') setS(value => ({ ...value, list: data.list || [], count: data.count || 0, target: data.target || value.target, total: Number(data.total || 0) }));
-      else if (data.t === 'err') { if (data.slot) setBusy(value => ({ ...value, [data.slot]: false })); setToast(data.msg || 'Aviator request failed.'); }
+      else if (data.t === 'bets') {
+        // Authoritative list from the server: de-duplicate by id and keep a just-made local win
+        // until the server list catches up, so the row never flickers back to "no win".
+        const rows = dedupeRows(data.list || []).map(r => {
+          const key = r.id != null ? String(r.id) : '';
+          const w = key ? localWins.current.get(key) : undefined;
+          if (!w) return r;
+          if (r.m) { localWins.current.delete(key); return r; }
+          return { ...r, m: w.m, p: w.p };
+        });
+        setS(value => ({ ...value, list: rows, count: data.count || 0, target: data.target || value.target, total: Number(data.total || 0) }));
+      }
     },
     setStatus: setConnectionStatus,
     setConnected: connected => setS(value => ({ ...value, conn: connected })),
     setToast,
     setPing,
-    onClosed: () => setBusy({}),
+    onClosed: () => {},
   });
 
+  /* ---------------------------- flight canvas ---------------------------- */
   useEffect(() => {
-    let frame = 0;
     const canvas = stageCanvasRef.current;
     const context = canvas?.getContext('2d');
-    const plane = new Image();
+    if (!canvas || !context) return;
+    const plane = new Image();               // loaded once, so the plane never disappears on phase changes
     plane.src = '/images/games/plane.png';
-    let width = 0, height = 0, dpr = 1;
+    const wx = new Float64Array(PATH_STEPS + 1);
+    const wy = new Float64Array(PATH_STEPS + 1);
+    let width = 0, height = 0, frame = 0;
+    let lastNow = performance.now();
+    let prevPhase: Phase | null = null;
+    let crashAt = 0;
+    let camScale = 0;
+    let last: { u: number; scale: number } | null = null;
+
     const resize = () => {
-      if (!canvas) return;
       const rect = canvas.getBoundingClientRect();
-      width = rect.width; height = rect.height; dpr = Math.max(1, window.devicePixelRatio || 1);
+      width = rect.width; height = rect.height;
+      const dpr = Math.max(1, window.devicePixelRatio || 1);
       canvas.width = Math.round(width * dpr); canvas.height = Math.round(height * dpr);
-      context?.setTransform(dpr, 0, 0, dpr, 0, 0);
+      context.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
-    const observer = canvas && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
-    if (canvas) observer?.observe(canvas);
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
+    observer?.observe(canvas);
     window.addEventListener('resize', resize);
     resize();
-    const renderFrame = () => {
-      if (context && canvas) context.clearRect(0, 0, width, height);
-      if (s.phase === 'flying' && s.ts > 0) {
-        const elapsed = Math.max(0, (aviatorServerNow() - s.ts) / 1000);
-        const multiplier = Math.min(50, Math.exp(s.growth * elapsed));
-        multiplierTextRef.current && (multiplierTextRef.current.textContent = `${multiplier.toFixed(2)}x`);
+
+    const metrics = () => {
+      const planeW = Math.min(76, width * 0.17);
+      const pad = planeW * 0.55;
+      return { planeW, pad, availW: Math.max(1, width - pad * 2), availH: Math.max(1, height - pad * 2) };
+    };
+    // Integrate the heading angle (midpoint rule) into world-space points.
+    const integrate = (u: number) => {
+      const du = u / PATH_STEPS;
+      let x = 0, y = 0;
+      wx[0] = 0; wy[0] = 0;
+      for (let i = 1; i <= PATH_STEPS; i++) {
+        const th = thetaAt(du * (i - 0.5));
+        x += Math.cos(th) * du; y += Math.sin(th) * du;
+        wx[i] = x; wy[i] = y;
+      }
+    };
+    const draw = (u: number, scale: number, curveAlpha: number, planeAlpha: number, shift: number) => {
+      const { planeW, pad } = metrics();
+      const ox = pad, oy = height - pad;
+      const line = new Path2D();
+      line.moveTo(ox, oy);
+      for (let i = 1; i <= PATH_STEPS; i++) line.lineTo(ox + wx[i] * scale, oy - wy[i] * scale);
+      const ex = ox + wx[PATH_STEPS] * scale, ey = oy - wy[PATH_STEPS] * scale;
+      context.save();
+      context.globalAlpha = curveAlpha;
+      if (u > 0.0005) {
+        const area = new Path2D(line);
+        area.lineTo(ex, oy); area.closePath();
+        const gradient = context.createLinearGradient(0, ey, 0, oy);
+        gradient.addColorStop(0, 'rgba(229,5,57,.55)'); gradient.addColorStop(1, 'rgba(229,5,57,.04)');
+        context.fillStyle = gradient; context.fill(area);
+        context.strokeStyle = '#e50539'; context.lineWidth = 3.5; context.lineCap = 'round'; context.lineJoin = 'round';
+        context.shadowColor = 'rgba(229,5,57,.75)'; context.shadowBlur = 10;
+        context.stroke(line);
+      }
+      context.restore();
+      if (planeAlpha > 0 && plane.complete && plane.naturalWidth) {
+        const ang = thetaAt(u);
+        const forward = planeW * 0.18 + shift;
+        const px = ex + Math.cos(ang) * forward, py = ey - Math.sin(ang) * forward;
+        const ph = planeW * plane.naturalHeight / plane.naturalWidth;
+        context.save();
+        context.globalAlpha = planeAlpha;
+        context.translate(px, py);
+        context.rotate(-ang + PLANE_ROTATION_OFFSET);
+        context.drawImage(plane, -planeW / 2, -ph / 2, planeW, ph);
+        context.restore();
+      }
+    };
+
+    const tick = (now: number) => {
+      const dt = Math.min(0.1, Math.max(0, (now - lastNow) / 1000));
+      lastNow = now;
+      const st = sRef.current;
+      if (st.phase !== prevPhase) {
+        if (st.phase === 'crashed') crashAt = now;
+        if (st.phase === 'flying') camScale = 0;
+        if (st.phase === 'waiting') last = null;
+        prevPhase = st.phase;
+      }
+      context.clearRect(0, 0, width, height);
+
+      if (st.phase === 'flying' && st.ts > 0 && width > 0 && height > 0) {
+        const elapsed = Math.max(0, (aviatorServerNow() - st.ts) / 1000);
+        const u = Math.min(LN_MAX, st.growth * elapsed);
+        const multiplier = Math.exp(u);
+        const text = `${multiplier.toFixed(2)}x`;
+        if (multiplierTextRef.current && multiplierTextRef.current.textContent !== text) multiplierTextRef.current.textContent = text;
         rootRef.current?.classList.toggle('av-high', multiplier > 10);
         rootRef.current?.classList.toggle('av-low', multiplier <= 10);
-        if (context && width > 0 && height > 0) {
-          const pad = Math.max(14, width * 0.025);
-          const xProgress = Math.min(0.98, elapsed / 40);
-          const logMax = Math.max(Math.log(2), Math.log(multiplier) * 1.16);
-          const xEnd = pad + xProgress * (width - pad * 2);
-          const yEnd = height - pad - (Math.log(multiplier) / logMax) * (height - pad * 2);
-          context.beginPath();
-          for (let i = 0; i <= 48; i++) {
-            const ratio = i / 48;
-            const t = elapsed * ratio;
-            const x = pad + xProgress * ratio * (width - pad * 2);
-            const y = height - pad - (s.growth * t / logMax) * (height - pad * 2);
-            if (i === 0) context.moveTo(x, y); else context.lineTo(x, y);
-          }
-          context.lineTo(xEnd, height - pad); context.lineTo(pad, height - pad); context.closePath();
-          const gradient = context.createLinearGradient(0, 0, 0, height);
-          gradient.addColorStop(0, 'rgba(229,5,57,.55)'); gradient.addColorStop(1, 'rgba(229,5,57,.03)');
-          context.fillStyle = gradient; context.fill();
-          context.beginPath();
-          for (let i = 0; i <= 48; i++) {
-            const ratio = i / 48, x = pad + xProgress * ratio * (width - pad * 2);
-            const y = height - pad - (s.growth * elapsed * ratio / logMax) * (height - pad * 2);
-            if (i === 0) context.moveTo(x, y); else context.lineTo(x, y);
-          }
-          context.strokeStyle = '#e50539'; context.lineWidth = 3; context.lineCap = 'round'; context.stroke();
-          if (plane.complete && plane.naturalWidth) context.drawImage(plane, xEnd - 22, yEnd - 18, 44, 30);
-        }
+
+        integrate(u);
+        const { availW, availH } = metrics();
+        const fit = 0.98 * Math.min(availW / Math.max(wx[PATH_STEPS], 1e-3), availH / Math.max(wy[PATH_STEPS], 1e-3));
+        const base = availH * 0.5;                    // pixels per ln-unit before any zoom-out
+        if (camScale <= 0 || camScale > base) camScale = base;
+        // Camera eases (frame-rate independent) so zooming out as the plane climbs never jumps.
+        camScale += (Math.min(base, fit) - camScale) * (1 - Math.exp(-dt * 6));
+        const scale = Math.min(camScale, fit);        // hard guarantee the plane stays inside the stage
+        last = { u, scale };
+        draw(u, scale, 1, 1, 0);
+
         for (const panel of [1, 2] as const) {
           const payout = potentialRefs.current[panel];
           const stake = Number(payout?.dataset.stake || 0);
           if (payout && stake > 0) payout.textContent = inr(stake * multiplier);
         }
+      } else if (st.phase === 'crashed' && last && width > 0) {
+        // Plane accelerates away along its last heading and fades; the curve stays faintly visible.
+        const t = Math.min(1, (now - crashAt) / 900);
+        integrate(last.u);
+        draw(last.u, last.scale, 1 - 0.55 * t, 1 - t, t * t * Math.max(width, height) * 0.9);
+        rootRef.current?.classList.remove('av-high');
       } else {
-        multiplierTextRef.current && (multiplierTextRef.current.textContent = '1.00x');
-        if (s.phase === 'waiting' && countdownBarRef.current) {
-          const remaining = Math.max(0, (s.ends_ts - aviatorServerNow()) / 1000);
-          const ratio = Math.max(0, Math.min(1, remaining / Math.max(s.countdown_total, 0.01)));
+        if (multiplierTextRef.current) multiplierTextRef.current.textContent = '1.00x';
+        if (st.phase === 'waiting' && countdownBarRef.current) {
+          const remaining = Math.max(0, (st.ends_ts - aviatorServerNow()) / 1000);
+          const ratio = Math.max(0, Math.min(1, remaining / Math.max(st.countdown_total, 0.01)));
           countdownBarRef.current.style.width = `${ratio * 100}%`;
         }
         rootRef.current?.classList.remove('av-high');
-        if (s.phase !== 'flying') rootRef.current?.classList.remove('av-low');
+        rootRef.current?.classList.remove('av-low');
       }
-      frame = requestAnimationFrame(renderFrame);
+      frame = requestAnimationFrame(tick);
     };
-    frame = requestAnimationFrame(renderFrame);
+    frame = requestAnimationFrame(tick);
     return () => { cancelAnimationFrame(frame); observer?.disconnect(); window.removeEventListener('resize', resize); };
-  }, [s.phase, s.ts, s.growth, s.ends_ts, s.countdown_total]);
+  }, []);
+
   useEffect(() => { if (!toast) return; const id = setTimeout(() => setToast(''), 3500); return () => clearTimeout(id); }, [toast]);
-  useEffect(() => { if (tab === 'Top') void aviatorService.top('day').then(r => setS(v => ({ ...v, top: (r?.data || r)?.top || [] }))).catch(() => {}); if (tab === 'Previous') void aviatorService.history().then(r => { const rows = (r?.data || r)?.rounds || []; setS(v => ({ ...v, history: rows.map((x: AnyRow) => Number(x.crash)) })); }).catch(() => {}); }, [tab]);
+  // Top / Previous refresh when opened and again whenever a round ends or restarts, so they never go stale.
+  const crashed = s.phase === 'crashed';
+  useEffect(() => { if (tab === 'Top') void aviatorService.top('day').then(r => setS(v => ({ ...v, top: (r?.data || r)?.top || [] }))).catch(() => {}); if (tab === 'Previous') void aviatorService.history().then(r => { const rows = (r?.data || r)?.rounds || []; setS(v => ({ ...v, history: rows.map((x: AnyRow) => Number(x.crash)) })); }).catch(() => {}); }, [tab, crashed]);
 
   const balance = s.conn ? s.balance : Number(wallet?.cash ?? wallet?.balance ?? 0);
   const idle = s.phase === 'waiting';
+
+  // Reflect (or roll back) a win on the live winners table. Only touches a row that already exists
+  // in the server-provided list (matched by bet id); it never invents a row.
+  const patchWin = useCallback((id: any, mult: number | null, payout: number) => {
+    if (id == null) return;
+    const key = String(id);
+    if (mult == null) localWins.current.delete(key); else localWins.current.set(key, { m: mult, p: payout });
+    setS(v => {
+      let delta = 0, hit = false;
+      const list = v.list.map(r => {
+        if (r.id == null || String(r.id) !== key) return r;
+        hit = true;
+        const prev = r.m ? Number(r.p || 0) : 0;
+        delta = (mult == null ? 0 : payout) - prev;
+        return { ...r, m: mult, p: mult == null ? 0 : payout };
+      });
+      return hit ? { ...v, list, total: Math.max(0, Number(v.total) + delta) } : v;
+    });
+  }, []);
+
   const onPanelAction = async (action: 'bet' | 'cancel' | 'cashout', panel: 1 | 2, amount: number, autoCashout: number | null) => {
-    if (actionLocks.current.has(panel)) return;
-    actionLocks.current.add(panel); setBusy(v => ({ ...v, [panel]: true }));
-    const queuedTarget = action === 'bet' && (s.phase === 'flying' || s.phase === 'crashed');
-    const targetRound = action === 'bet' ? s.rid + (queuedTarget ? 1 : 0) : s.mine.find(b => b.panel === panel && ['queued', 'pending'].includes(b.status))?.round_id ?? s.rid;
+    if (actionLocks.current.has(panel)) return;          // silently ignore double-clicks while a request is in flight
+    actionLocks.current.add(panel);
+    const st = sRef.current;
+    const queuedTarget = action === 'bet' && (st.phase === 'flying' || st.phase === 'crashed');
+    const priorBet = action === 'bet' ? undefined : st.mine.find(b => b.panel === panel && (action === 'cashout'
+      ? b.round_id === st.rid && ['active', 'pending'].includes(b.status)
+      : ['queued', 'pending'].includes(b.status) && b.round_id >= st.rid));
+    const targetRound = action === 'bet' ? st.rid + (queuedTarget ? 1 : 0) : priorBet?.round_id ?? st.rid;
     const actionIdentity = JSON.stringify([action, panel,
       action === 'bet' ? amount : null,
       action === 'bet' ? autoCashout : null,
@@ -198,16 +342,26 @@ export const AviatorPage: React.FC = () => {
       idempotency_key = crypto.randomUUID();
       pendingActionKeys.current.set(actionIdentity, idempotency_key);
     }
-    const priorBet = s.mine.find(b => b.panel === panel && b.round_id === targetRound && ['queued', 'pending', 'active'].includes(b.status));
+    const optimisticId = `optimistic-${idempotency_key}`;
+    let cashoutEstimate = 0;
+
+    // Optimistic update: the button changes colour/label in the same frame as the click.
     if (action === 'bet') {
-      const optimistic = { id: `optimistic-${idempotency_key}`, panel, round_id: targetRound,
+      const optimistic = { id: optimisticId, panel, round_id: targetRound,
         amount, auto_cashout: autoCashout, status: queuedTarget ? 'queued' : 'pending', payout: 0 };
       setS(v => ({ ...v, balance: Number(v.balance) - amount,
         mine: [...v.mine.filter(b => !(b.panel === panel && b.round_id === targetRound)), optimistic] }));
     } else if (action === 'cancel' && priorBet) {
       setS(v => ({ ...v, balance: Number(v.balance) + Number(priorBet.amount),
-        mine: v.mine.map(b => b.id === priorBet.id ? { ...b, status: 'cancelled' } : b) }));
+        mine: v.mine.map(b => b.id === priorBet.id ? { ...b, status: 'cancelled', _opt: 'cancel' } : b) }));
+    } else if (action === 'cashout' && priorBet) {
+      const mult = multiplierAt(st);
+      cashoutEstimate = Math.round(Number(priorBet.amount) * mult * 100) / 100;
+      setS(v => ({ ...v, balance: Number(v.balance) + cashoutEstimate,
+        mine: v.mine.map(b => b.id === priorBet.id ? { ...b, status: 'won', cashout_multiplier: mult, payout: cashoutEstimate, _opt: 'cashout' } : b) }));
+      patchWin(priorBet.id, mult, cashoutEstimate);
     }
+
     const request = action === 'bet'
       ? { t: action, slot: panel, amount, auto_cashout: autoCashout, idempotency_key }
       : { t: action, slot: panel, ...(action === 'cashout' ? { rid: targetRound } : {}), idempotency_key };
@@ -219,24 +373,39 @@ export const AviatorPage: React.FC = () => {
         else result = await aviatorService.cashout({ slot: panel, rid: targetRound, idempotency_key });
       }
       if (result?.bet) {
+        // Server response is authoritative: real status, balance, multiplier and payout replace the optimistic values.
         setS(v => ({ ...v, balance: Number(result.balance ?? v.balance),
-          mine: [...v.mine.filter(b => !(b.panel === panel && b.round_id === result.bet.round_id)), result.bet] }));
+          mine: [...v.mine.filter(b => !(b.panel === panel && b.round_id === result.bet.round_id) && b.id !== optimisticId), result.bet] }));
+        if (action === 'cashout' && result.bet.status === 'won') patchWin(result.bet.id ?? priorBet?.id, Number(result.bet.cashout_multiplier), Number(result.bet.payout));
+      } else {
+        void resync();
       }
       if (action === 'cashout') setToast('You have cashed out!');
       pendingActionKeys.current.delete(actionIdentity);
     } catch (e: any) {
+      // Roll back only what is still our own optimistic change; anything the server already updated is left alone.
       setS(v => {
-        const newerServerBet = v.mine.some(b => b.panel === panel && b.round_id === targetRound && !String(b.id).startsWith('optimistic-'));
-        const mine = newerServerBet ? v.mine : [...v.mine.filter(b => !(b.panel === panel && b.round_id === targetRound)), ...(priorBet ? [priorBet] : [])];
-        const balance = action === 'bet' ? Number(v.balance) + amount
-          : action === 'cancel' && priorBet ? Number(v.balance) - Number(priorBet.amount) : v.balance;
+        let { mine, balance } = v;
+        if (action === 'bet') {
+          if (mine.some(b => b.id === optimisticId)) {
+            mine = mine.filter(b => b.id !== optimisticId);
+            balance = Number(balance) + amount;
+          }
+        } else if (priorBet) {
+          const cur = mine.find(b => b.id === priorBet.id);
+          if (cur && cur._opt === action) {
+            mine = mine.map(b => b.id === priorBet.id ? priorBet : b);
+            balance = action === 'cancel' ? Number(balance) - Number(priorBet.amount) : Number(balance) - cashoutEstimate;
+          }
+        }
         return { ...v, mine, balance,
           ...(action === 'cashout' && /too late|crashed/i.test(e?.message || '') ? { phase: 'crashed' as Phase } : {}) };
       });
+      if (action === 'cashout' && priorBet) patchWin(priorBet.id, null, 0);
+      if (action !== 'bet') void resync();
       setToast(e?.message || 'Aviator action failed.');
     } finally {
       actionLocks.current.delete(panel);
-      setBusy(v => ({ ...v, [panel]: false }));
     }
   };
   const onAuto = async (panel: 1 | 2, payload: AnyRow) => { try { await aviatorService.setAuto({ slot: panel, amount: Number(payload.amount ?? 100), enabled: !!payload.enabled, auto_cashout: payload.auto_cashout ?? null, stop_on_win: payload.stop_on_win ?? null, stop_on_loss: payload.stop_on_loss ?? null, rounds: payload.rounds ?? null }); await resync(); } catch (e: any) { setToast(e?.message || 'Auto bet settings could not be saved.'); } };
@@ -253,9 +422,9 @@ export const AviatorPage: React.FC = () => {
         {idle && <div className="av-plane" aria-hidden="true"><img className="f1" src="/images/games/plane.png" alt="" draggable={false} /><img className="f2" src="/images/games/plane1.png" alt="" draggable={false} /></div>}
         <div className="av-online"><Avatars names={names} /><span>{s.online}</span></div>{connectionStatus !== 'connected' && <div className={`av-conn ${connectionStatus}`} role="status">{connectionStatus === 'connecting' ? 'Connecting…' : connectionStatus === 'reconnecting' ? 'Reconnecting…' : 'Connection rejected'}</div>}
       </section>
-      <div className="av-panels">{([1, 2] as const).map(panel => { const bets = s.mine.filter(b => b.panel === panel && b.round_id >= s.rid && b.status !== 'cancelled'); const bet = bets.find(b => b.round_id === s.rid && b.status === 'active') || bets.find(b => b.status === 'queued') || bets.find(b => b.round_id === s.rid && ['pending', 'active'].includes(b.status)) || bets[0]; return <BetPanel key={panel} panel={panel} state={s} potentialRef={node => { potentialRefs.current[panel] = node; }} bet={bet as PanelBet | undefined} busy={!!busy[panel]} onAction={onPanelAction} onAuto={onAuto} auto={s.auto_bets.find(b => b.slot === panel)} />; })}</div>
+      <div className="av-panels">{([1, 2] as const).map(panel => { const bets = s.mine.filter(b => b.panel === panel && b.round_id >= s.rid && b.status !== 'cancelled'); const bet = bets.find(b => b.round_id === s.rid && b.status === 'active') || bets.find(b => b.status === 'queued') || bets.find(b => b.round_id === s.rid && ['pending', 'active'].includes(b.status)) || bets[0]; return <BetPanel key={panel} panel={panel} state={s} potentialRef={node => { potentialRefs.current[panel] = node; }} bet={bet as PanelBet | undefined} onAction={onPanelAction} onAuto={onAuto} auto={s.auto_bets.find(b => b.slot === panel)} />; })}</div>
       <section className="av-bets"><div className="av-seg av-seg-tabs">{['All Bets', 'Previous', 'Top'].map(x => <button key={x} className={tab === x ? 'on' : ''} onClick={() => setTab(x)}>{x}</button>)}</div>
-        {tab === 'All Bets' && <><div className="av-sum"><div><Avatars names={names} /><span className="av-count">{Math.min(s.count, s.target || s.count)}/{s.target || s.count} Bets</span></div><div className="av-total"><b>{inr(s.total)}</b><span>Total win INR</span></div></div><div className="av-progress"><i style={{ width: `${s.target ? Math.min(100, s.count / s.target * 100) : 0}%` }} /></div><div className="av-row av-row-head"><span>Player</span><span>Bet INR</span><span>X</span><span>Win INR</span></div>{s.list.map((b, i) => <div key={b.id || b.id === 0 ? b.id : i} className={`av-row ${b.m ? 'won' : ''} ${b.simulated ? 'simulated' : ''}`}><span className="u"><i style={{ background: avatarBg(b.u) }} />{b.u}{b.simulated ? ' · Simulated' : ''}</span><span>{inr(b.a)}</span><span>{b.m ? `${Number(b.m).toFixed(2)}x` : '—'}</span><span>{b.m ? inr(b.p) : '—'}</span></div>)}</>}
+        {tab === 'All Bets' && <><div className="av-sum"><div><Avatars names={names} /><span className="av-count">{Math.min(s.count, s.target || s.count)}/{s.target || s.count} Bets</span></div><div className="av-total"><b>{inr(s.total)}</b><span>Total win INR</span></div></div><div className="av-progress"><i style={{ width: `${s.target ? Math.min(100, s.count / s.target * 100) : 0}%` }} /></div><div className="av-row av-row-head"><span>Player</span><span>Bet INR</span><span>X</span><span>Win INR</span></div>{s.list.map((b, i) => <div key={b.id != null ? b.id : `${b.u}-${i}`} className={`av-row ${b.m ? 'won' : ''} ${b.simulated ? 'simulated' : ''}`}><span className="u"><i style={{ background: avatarBg(b.u) }} />{b.u}{b.simulated ? ' · Simulated' : ''}</span><span>{inr(Number(b.a))}</span><span>{b.m ? `${Number(b.m).toFixed(2)}x` : '—'}</span><span>{b.m ? inr(Number(b.p)) : '—'}</span></div>)}</>}
         {tab === 'Previous' && <div className="av-prev">{s.history.map((m, i) => <span key={i} className={multColor(m)}>{m.toFixed(2)}x</span>)}{s.mine.map((b, i) => <div className="av-row" key={b.id || i}><span className="u">You · Round {b.round_id}</span><span>{inr(b.amount)}</span><span>{b.cashout_multiplier ? `${Number(b.cashout_multiplier).toFixed(2)}x` : b.status}</span><span>{inr(b.payout)}</span></div>)}</div>}
         {tab === 'Top' && (s.top.length ? s.top.map((w, i) => <div key={i} className="av-row"><span className="u"><i style={{ background: avatarBg(w.u) }} />{w.u}</span><span>{inr(w.amount)}</span><span>{Number(w.m).toFixed(2)}x</span><span>{inr(w.p)}</span></div>) : <div className="av-empty">No winners yet</div>)}
       </section><footer className="av-footer">Simulated player activity · <a href="/responsible-gambling">Responsible Gambling</a></footer>

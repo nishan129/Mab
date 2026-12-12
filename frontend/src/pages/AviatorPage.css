@@ -63,24 +63,28 @@
 .av-stake{width:41%;min-width:130px}
 .av-bet-wrap{flex:1;display:flex;flex-direction:column;gap:4px;min-width:0}
 .av-queued-note{min-height:14px;text-align:center;color:#aeb3b7;font-size:10px;line-height:14px;letter-spacing:.02em}
-.av-action-spinner{display:inline-block;width:12px;height:12px;margin-right:7px;border:2px solid #ffffff66;border-top-color:#fff;border-radius:50%;vertical-align:-1px;animation:av-spin .65s linear infinite}
 @keyframes av-spin{to{transform:rotate(360deg)}}
 .av-stepper{height:34px;display:flex;align-items:center;justify-content:space-between;border-radius:20px;background:#000;padding:3px 4px}
 .av-stepper button{width:24px;height:24px;border:2px solid #4a4b4e;border-radius:50%;background:#2a2b2d;color:#ddd;font-size:16px;line-height:1;padding:0}
 .av-stepper strong{font-size:16px;font-weight:700;font-variant-numeric:tabular-nums}
-.av-quick{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin-top:5px}
-.av-quick{grid-template-columns:repeat(4,minmax(0,1fr))}
+.av-quick{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;margin-top:5px}
 .av-quick button{height:24px;border:0;border-radius:14px;background:#0f1011;color:#a8a9ab;font-size:12px}
 .av-quick button:disabled,.av-stepper button:disabled{opacity:.45;cursor:default}
 .av-quick button:active{background:#343538;color:#fff}
-.av-bet{width:100%;min-height:76px;display:flex;flex-direction:column;align-items:center;justify-content:center;border:2px solid #7ff05f;border-radius:12px;background:#28a909;color:#fff;font-size:22px;font-weight:500;line-height:1.25;box-shadow:inset 0 0 0 1px #0003,0 2px 3px #0008}
+
+/* Bet button: colour is driven by one modifier class chosen from the real bet/round state.
+   (The old `.av-bet.av-bet{background:green}` rule came later in the file and overrode red/orange.) */
+.av-bet{width:100%;min-height:76px;display:flex;flex-direction:column;align-items:center;justify-content:center;border:2px solid #7ff05f;border-radius:12px;background:#28a909;color:#fff;font-size:22px;font-weight:500;line-height:1.25;box-shadow:inset 0 0 0 1px #0003,0 2px 3px #0008;transition:background-color .12s ease,border-color .12s ease,opacity .12s ease;touch-action:manipulation}
 .av-bet small{font-size:15px;font-weight:600}
-.av-bet:active{filter:brightness(.92)}
-.av-bet.is-off{cursor:default}
-.av-bet.av-cancel{background:#c82135;border-color:#ef6470}
-.av-bet.av-cancel span:first-child{font-size:19px}
-.av-bet.av-cashout{background:#dc8000;border-color:#ffbd57}
-.av-bet.av-bet{background:#28a909;border-color:#7ff05f}
+.av-bet:active:not(:disabled){filter:brightness(.92)}
+.av-bet--bet{background:#28a909;border-color:#7ff05f}
+.av-bet--cancel{background:#c82135;border-color:#ef6470}
+.av-bet--cancel span:first-child{font-size:19px}
+.av-bet--cashout{background:#dc8000;border-color:#ffbd57}
+.av-bet--done{background:#3a3d40;border-color:#55595d;color:#c9ccd0;opacity:.85}
+.av-bet:disabled{cursor:default}
+.av-bet--bet:disabled{opacity:.55}
+
 .av-auto{margin-top:8px;color:#aaa;font-size:11px}
 .av-auto input{width:56px;margin:0 3px 0 6px;border:1px solid #333;border-radius:6px;background:#070707;color:#fff;padding:3px;text-align:center}
 .av-auto-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:8px;color:#aaa;font-size:11px}
@@ -106,7 +110,7 @@
 .av-total span{color:#8e9092;font-size:11px}
 .av-progress{height:5px;border-radius:4px;background:#101112;overflow:hidden;margin:0 4px 6px}
 .av-progress i{display:block;height:100%;background:#3a8a12;transition:width .3s}
-.av-row{min-height:32px;display:grid;grid-template-columns:1.3fr 1fr .8fr 1fr;align-items:center;gap:4px;margin-top:3px;padding:3px 8px;border-radius:8px;background:#101112;font-size:12px;color:#ddd}
+.av-row{min-height:32px;display:grid;grid-template-columns:1.3fr 1fr .8fr 1fr;align-items:center;gap:4px;margin-top:3px;padding:3px 8px;border-radius:8px;background:#101112;font-size:12px;color:#ddd;font-variant-numeric:tabular-nums;transition:background-color .2s ease}
 .av-row.won{background:#12260e;border:1px solid #2f6b1a}
 .av-row .u{display:flex;align-items:center;gap:6px;overflow:hidden;text-overflow:ellipsis}
 .av-row .u i{width:20px;height:20px;border-radius:50%;flex:none}
@@ -114,7 +118,6 @@
 .av-prev{display:flex;flex-wrap:wrap;gap:12px;padding:12px 6px;font-size:12px;font-weight:700}
 .av-empty{min-height:45px;display:grid;place-items:center;color:#8e9092;font-size:12px}
 .av-toast{position:fixed;z-index:70;top:58px;left:50%;transform:translateX(-50%);border-radius:20px;background:#b91c35;padding:9px 16px;color:#fff;font-size:12px;box-shadow:0 8px 20px #0008}
-@keyframes av-spin{to{transform:rotate(360deg)}}
 @keyframes av-fade{from{opacity:0}to{opacity:1}}
 @keyframes av-pop{from{transform:scale(.85);opacity:.4}to{transform:none;opacity:1}}
 @media (prefers-reduced-motion:reduce){.av-stage.flying .av-rays,.av-away strong,.av-glow{animation:none}}
