@@ -184,6 +184,30 @@ services:
       - key: SENTRY_DSN
         sync: false
 
+  - type: worker
+    name: sat-aviator-wallet-repair
+    runtime: docker
+    region: singapore
+    plan: 0.5c-512mb
+    numInstances: 2
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: python -m app.workers.aviator_wallet_repair
+    envVars:
+      - fromGroup: sat-aviator-worker-config
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: SECRET_KEY
+        sync: false
+      - key: TURNSTILE_SECRET_KEY
+        sync: false
+      - key: BACKEND_CORS_ORIGINS
+        sync: false
+      - key: SENTRY_DSN
+        sync: false
+
   - type: cron
     name: sat-lottery-tick-cron
     runtime: docker

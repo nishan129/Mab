@@ -6,9 +6,9 @@ import logging
 import json
 from decimal import Decimal, InvalidOperation
 from sqlalchemy.orm import Session
-from sqlalchemy import select
+from sqlalchemy import func, select
 from starlette.concurrency import run_in_threadpool
-from app.models.wallet import Wallet
+from app.models.wallet import Wallet, WalletLedger
 from app.models.payment import PaymentOrder, WithdrawalOrder, PayoutMethod
 from app.models.inventory import MailMessage
 
@@ -66,8 +66,11 @@ async def stub_payment_webhook(request: Request, x_gateway_signature: str = Head
 def wallet_balance(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     wallet = db.execute(select(Wallet).where(Wallet.user_id == current_user.id)).scalars().first()
     eligible_balance = (wallet.cash_balance + wallet.bonus_balance) if wallet and wallet.wager_requirement <= 0 else 0
+    version = db.execute(select(func.coalesce(func.max(WalletLedger.id), 0)).where(
+        WalletLedger.wallet_id == wallet.id, WalletLedger.field == "cash_balance")).scalar_one() if wallet else 0
     return success_response(data={"available": float(eligible_balance),
         "cash": float(wallet.cash_balance) if wallet else 0.0,
+        "version": int(version),
         "bonus": float(wallet.bonus_balance) if wallet else 0.0,
         "frozen": float(wallet.frozen_withdrawal) if wallet else 0.0,
         "wagerRequirementRemaining": float(wallet.wager_requirement) if wallet else 0.0})

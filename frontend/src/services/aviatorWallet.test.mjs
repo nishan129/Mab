@@ -1,0 +1,38 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { actionMessage, actionState, applyWalletSnapshot, showLoginPrompt, walletSnapshot } from './aviatorWallet.mjs';
+
+test('wallet snapshot accepts the main wallet cash field, never Aviator balance', () => {
+  assert.deepEqual(walletSnapshot({ data: { cash: 88.25, version: 7, balance: 9999 } }),
+    { cash: 88.25, version: 7 });
+  assert.equal(walletSnapshot({ balance: 9999 }), null);
+});
+
+test('post-action wallet endpoint snapshots update the displayed balance', () => {
+  const before = walletSnapshot({ cash: 100, version: 4 });
+  const committed = walletSnapshot({ data: { cash: 90, version: 5 } });
+  assert.deepEqual(applyWalletSnapshot(before, committed), { cash: 90, version: 5 });
+});
+
+test('duplicate and out-of-order wallet events cannot roll back the balance', () => {
+  const latest = { cash: 95, version: 12 };
+  assert.equal(applyWalletSnapshot(latest, { cash: 95, version: 12 }), latest);
+  assert.equal(applyWalletSnapshot(latest, { cash: 99, version: 10 }), latest);
+  assert.deepEqual(applyWalletSnapshot(latest, { cash: 92, version: 13 }), { cash: 92, version: 13 });
+});
+
+test('cashout decided credit pending is distinct from completed and rejected actions', () => {
+  const pending = { ok: false, state: 'credit_pending' };
+  const rejected = { ok: false, error: 'Bet rejected; the stake was refunded.' };
+  assert.equal(actionState(pending), 'pending');
+  assert.match(actionMessage(pending, 'cashout'), /credit pending/i);
+  assert.equal(actionState(rejected), 'rejected');
+  assert.match(actionMessage(rejected, 'bet'), /refunded/i);
+  assert.equal(actionState({ ok: true }), 'completed');
+});
+
+test('guest sees the sign-in prompt and no wager interface condition', () => {
+  assert.equal(showLoginPrompt(false, false), true);
+  assert.equal(showLoginPrompt(true, false), false);
+  assert.equal(showLoginPrompt(false, true), false);
+});

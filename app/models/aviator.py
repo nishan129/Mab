@@ -57,6 +57,9 @@ class AviatorBet(Base):
     payout: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=Decimal("0.00"))
     auto_bet: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     status: Mapped[str] = mapped_column(String(12), nullable=False, default="pending")
+    wallet_mode: Mapped[str] = mapped_column(String(8), nullable=False, default="legacy", server_default="legacy")
+    redis_registration_state: Mapped[str] = mapped_column(String(12), nullable=False,
+        default="registered", server_default="registered")
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
     __table_args__ = (
         Index("ix_aviator_bets_user_round", "user_id", "round_id"),
@@ -68,6 +71,9 @@ class AviatorBet(Base):
         CheckConstraint("amount >= 1 AND amount <= 5000", name="ck_aviator_bet_amount"),
         CheckConstraint("auto_cashout IS NULL OR (auto_cashout >= 1.01 AND auto_cashout <= 5000)", name="ck_aviator_bet_auto_cashout"),
         CheckConstraint("status IN ('pending', 'queued', 'active', 'won', 'lost', 'cancelled')", name="ck_aviator_bet_status"),
+        CheckConstraint("wallet_mode IN ('legacy', 'main')", name="ck_aviator_bet_wallet_mode"),
+        CheckConstraint("redis_registration_state IN ('pending', 'registered', 'rejected', 'unknown')",
+            name="ck_aviator_bet_redis_registration_state"),
     )
 
 

@@ -114,6 +114,7 @@ export function useAviatorGameSocket(options: Options) {
             // An ack without a payload is still a success: resolve with {} (not null) so the caller does
             // not treat it as "no socket" and re-send the same action over HTTP.
             if (data.t === 'ack') pending.resolve(data.data ?? {});
+            else if (data.data?.state === 'credit_pending') pending.resolve(data.data);
             else pending.reject(new Error(data.msg || 'Aviator action failed.'));
           }
           return;

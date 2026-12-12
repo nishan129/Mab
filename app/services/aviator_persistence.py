@@ -17,6 +17,7 @@ from app.database import SessionLocal
 from app.models.aviator_redis import (AviatorRedisBet, AviatorRedisRound,
     AviatorRedisWallet, AviatorRedisWalletLedger, AviatorEngineEpoch,
     AviatorProjectionEvent)
+from app.models.aviator import AviatorBet
 from app.services import aviator_redis
 
 logger = logging.getLogger("sat_gaming.aviator.persistence")
@@ -28,6 +29,33 @@ STREAM_BLOCK_MS = 200
 PROJECTION_CLAIM_IDLE_MS = 5_000
 PROJECTION_HEARTBEAT_TTL_SECONDS = 10
 PROJECTION_METRICS_INTERVAL_SECONDS = 1.0
+
+
+def read_wallet_stream_anchor() -> str | None:
+    with SessionLocal() as db:
+        return db.execute(select(AviatorEngineEpoch.wallet_stream_anchor)
+            .where(AviatorEngineEpoch.id == 1)).scalar_one_or_none()
+
+
+async def verify_wallet_stream_anchor(redis, anchor: str | None = None) -> bool:
+    """Fail closed if the append-only decision stream no longer contains its PG anchor."""
+    anchor = anchor if anchor is not None else await asyncio.to_thread(read_wallet_stream_anchor)
+    if not anchor or await redis.get(aviator_redis.WALLET_STREAM_ANCHOR_KEY) != anchor:
+        return False
+    try:
+        stream_id, event_id = anchor.split("|", 1)
+        rows = await redis.xrange(STREAM_KEY, min=stream_id, max=stream_id, count=1)
+        if len(rows) != 1:
+            return False
+        fields = rows[0][1]
+        raw = fields.get("event", fields.get(b"event"))
+        if isinstance(raw, bytes):
+            raw = raw.decode()
+        event = json.loads(raw or "{}")
+        return str(event.get("event_id")) == event_id
+    except Exception:
+        logger.exception("Aviator wallet decision stream anchor validation failed")
+        return False
 
 
 def persist_engine_epoch(redis_epoch: int) -> int:
@@ -148,11 +176,18 @@ def _persist_batch(stream_events: list[tuple[str, str]]) -> dict[str, int]:
                 row.state, row.crashed_at_ms = "CRASHED", int(event["crashed_at_ms"])
                 db.execute(update(AviatorRedisBet).where(AviatorRedisBet.round_id == int(event["rid"]),
                     AviatorRedisBet.status == "active").values(status="lost"))
+                db.execute(update(AviatorBet).where(AviatorBet.round_id == int(event["rid"]),
+                    AviatorBet.wallet_mode == "main",
+                    AviatorBet.status.in_(("active", "pending"))).values(status="lost"))
             elif op == "promote_round":
                 db.execute(update(AviatorRedisBet).where(AviatorRedisBet.round_id == int(event["rid"]),
                     AviatorRedisBet.status.in_(["pending", "queued"])).values(status="active"))
+                db.execute(update(AviatorBet).where(AviatorBet.round_id == int(event["rid"]),
+                    AviatorBet.wallet_mode == "main",
+                    AviatorBet.status.in_(("pending", "queued"))).values(status="active"))
             elif op in {"bet", "cancel", "cashout"}:
                 user_id, rid = int(event["uid"]), int(event["rid"])
+                wallet_mode = str(event.get("wallet_mode") or "legacy")
                 if user_id <= 0:  # guest virtual wallets are ephemeral and not FK-backed
                     db.execute(update(AviatorProjectionEvent).where(
                         AviatorProjectionEvent.event_id == event_id).values(status="ignored"))
@@ -168,24 +203,37 @@ def _persist_batch(stream_events: list[tuple[str, str]]) -> dict[str, int]:
                 elif op == "cancel":
                     db.execute(update(AviatorRedisBet).where(AviatorRedisBet.bet_id == int(event["bet_id"]),
                         AviatorRedisBet.status.in_(["pending", "queued"])).values(status="cancelled"))
+                    if wallet_mode == "main":
+                        db.execute(update(AviatorBet).where(AviatorBet.id == int(event["bet_id"]),
+                            AviatorBet.wallet_mode == "main",
+                            AviatorBet.status.in_(("pending", "queued"))).values(status="cancelled"))
                 else:
                     db.execute(update(AviatorRedisBet).where(AviatorRedisBet.bet_id == int(event["bet_id"]),
                         AviatorRedisBet.status == "active").values(status="won", cashed_out=True,
                             cashout_multiplier=event["multiplier"], payout_minor=int(event["amount_minor"])))
+                    if wallet_mode == "main":
+                        from app.services.aviator_money import minor_to_main_amount
+                        from decimal import Decimal
+                        db.execute(update(AviatorBet).where(AviatorBet.id == int(event["bet_id"]),
+                            AviatorBet.wallet_mode == "main",
+                            AviatorBet.status.in_(("active", "pending"))).values(status="won",
+                                cashout_multiplier=Decimal(str(event["multiplier"])),
+                                payout=minor_to_main_amount(int(event["amount_minor"]))))
 
-                db.add(AviatorRedisWalletLedger(user_id=user_id, round_id=rid,
-                    bet_id=str(event["bet_id"]), panel=int(event["p"]), action=op,
-                    amount_minor=int(event["delta_minor"]),
-                    balance_before_minor=int(event["balance_before_minor"]),
-                    balance_after_minor=int(event["balance_after_minor"]), idempotency_key=event_id,
-                    created_at=datetime.utcfromtimestamp(int(event["created_at_ms"]) / 1000)))
-                wallet = db.get(AviatorRedisWallet, user_id)
-                if wallet is None:
-                    db.add(AviatorRedisWallet(user_id=user_id,
-                        balance_minor=int(event["balance_after_minor"]), created_at=now, updated_at=now))
-                else:
-                    wallet.balance_minor = int(event["balance_after_minor"])
-                    wallet.updated_at = now
+                if wallet_mode != "main":
+                    db.add(AviatorRedisWalletLedger(user_id=user_id, round_id=rid,
+                        bet_id=str(event["bet_id"]), panel=int(event["p"]), action=op,
+                        amount_minor=int(event["delta_minor"]),
+                        balance_before_minor=int(event["balance_before_minor"]),
+                        balance_after_minor=int(event["balance_after_minor"]), idempotency_key=event_id,
+                        created_at=datetime.utcfromtimestamp(int(event["created_at_ms"]) / 1000)))
+                    wallet = db.get(AviatorRedisWallet, user_id)
+                    if wallet is None:
+                        db.add(AviatorRedisWallet(user_id=user_id,
+                            balance_minor=int(event["balance_after_minor"]), created_at=now, updated_at=now))
+                    else:
+                        wallet.balance_minor = int(event["balance_after_minor"])
+                        wallet.updated_at = now
             else:
                 db.execute(update(AviatorProjectionEvent).where(
                     AviatorProjectionEvent.event_id == event_id).values(status="ignored"))

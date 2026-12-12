@@ -14,6 +14,12 @@ _local_counters: dict[str, float] = {}
 _process_counters: dict[str, float] = {}
 _aviator_action_samples = {action: deque(maxlen=20_000) for action in ("bet", "cancel", "cashout")}
 _aviator_action_totals = {action: 0 for action in _aviator_action_samples}
+_aviator_action_stage_samples = {
+    (boundary, action, mode): deque(maxlen=20_000)
+    for boundary in ("redis_lua", "action_ack")
+    for action in ("bet", "cancel", "cashout")
+    for mode in ("legacy", "main")
+}
 _websocket_fanout_samples = deque(maxlen=20_000)
 _websocket_fanout_total = 0
 _redis = None
@@ -71,6 +77,15 @@ def observe_aviator_action_duration(action: str, duration_ms: float) -> None:
     with _lock:
         _aviator_action_samples[action].append(max(0.0, float(duration_ms)))
         _aviator_action_totals[action] += 1
+
+
+def observe_aviator_action_stage(action: str, boundary: str, mode: str, duration_ms: float) -> None:
+    """Store a bounded process-local Aviator latency sample without Redis I/O."""
+    key = (boundary, action, mode)
+    if key not in _aviator_action_stage_samples:
+        raise ValueError("Unknown Aviator action timing dimensions")
+    with _lock:
+        _aviator_action_stage_samples[key].append(max(0.0, float(duration_ms)))
 
 
 def increment_process_counter(name: str) -> None:
@@ -154,6 +169,7 @@ def prometheus_text() -> str:
     with _lock:
         action_samples = {action: list(samples) for action, samples in _aviator_action_samples.items()}
         action_totals = dict(_aviator_action_totals)
+        action_stage_samples = {key: list(samples) for key, samples in _aviator_action_stage_samples.items()}
         fanout_samples = list(_websocket_fanout_samples)
         fanout_total = _websocket_fanout_total
     for action, samples in action_samples.items():
@@ -165,6 +181,15 @@ def prometheus_text() -> str:
         for percentile in (50, 95, 99):
             index = min(len(ordered) - 1, max(0, int((len(ordered) - 1) * percentile / 100)))
             lines.append(f'sat_aviator_action_duration_ms_p{percentile}{{action="{action}",instance="{_instance}"}} {ordered[index]:.3f}')
+    for (boundary, action, mode), samples in action_stage_samples.items():
+        if not samples:
+            continue
+        ordered = sorted(samples)
+        labels = f'action="{action}",boundary="{boundary}",mode="{mode}",instance="{_instance}"'
+        lines.append(f"sat_aviator_action_stage_samples{{{labels}}} {len(ordered)}")
+        for percentile in (50, 95, 99):
+            index = min(len(ordered) - 1, max(0, int((len(ordered) - 1) * percentile / 100)))
+            lines.append(f"sat_aviator_action_stage_duration_ms_p{percentile}{{{labels}}} {ordered[index]:.3f}")
     if fanout_samples:
         ordered_fanout = sorted(fanout_samples)
         lines.append(f'sat_websocket_fanout_samples{{instance="{_instance}"}} {len(ordered_fanout)}')

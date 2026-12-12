@@ -1,5 +1,24 @@
 local idempotency_enabled = tonumber(ARGV[5]) == 1
 local request_key = ARGV[4]
+local main_mode = tonumber(ARGV[11]) == 1
+if main_mode then
+  local expected_anchor = ARGV[12]
+  if not expected_anchor or redis.call('GET', KEYS[8]) ~= expected_anchor then
+    return cjson.encode({ok=false, error='Main-wallet event history is unavailable'})
+  end
+  local separator = string.find(expected_anchor, '|', 1, true)
+  if not separator then return cjson.encode({ok=false, error='Main-wallet event history is unavailable'}) end
+  local anchor_id, anchor_event = string.sub(expected_anchor, 1, separator - 1), string.sub(expected_anchor, separator + 1)
+  local anchor_rows = redis.call('XRANGE', KEYS[5], anchor_id, anchor_id, 'COUNT', 1)
+  if #anchor_rows ~= 1 then return cjson.encode({ok=false, error='Main-wallet event history is unavailable'}) end
+  local anchor_fields = anchor_rows[1][2]
+  local anchor_raw
+  for i=1,#anchor_fields,2 do if anchor_fields[i] == 'event' then anchor_raw = anchor_fields[i+1] end end
+  local anchor_ok, anchor_record = pcall(cjson.decode, anchor_raw or '')
+  if not anchor_ok or anchor_record.event_id ~= anchor_event then
+    return cjson.encode({ok=false, error='Main-wallet event history is unavailable'})
+  end
+end
 if request_key ~= '' then
   local prior = redis.call('GET', KEYS[3])
   if prior then
@@ -42,6 +61,17 @@ for i=0,1 do
   end
 end
 if not bet then return cjson.encode({ok=false, error='No cancellable bet'}) end
+local wallet_mode = bet.wallet_mode or 'legacy'
+if main_mode and wallet_mode ~= 'main' then
+  return cjson.encode({ok=false, error='Bet wallet mode does not match Main Balance'})
+end
+if wallet_mode == 'main' then
+  local round_epoch = tonumber(redis.call('HGET', KEYS[1], 'epoch') or '0')
+  local leader_epoch = tonumber(redis.call('GET', KEYS[7]) or '0')
+  if leader_epoch ~= tonumber(ARGV[10]) or round_epoch ~= leader_epoch then
+    return cjson.encode({ok=false, error='stale_epoch'})
+  end
+end
 if bet.status == 'pending' and (phase ~= 'BETTING' or tonumber(bet.round_id) ~= current) then
   return cjson.encode({ok=false, error='Too late: round has started'})
 end
@@ -49,10 +79,18 @@ if bet.status == 'queued' and (tonumber(bet.round_id) <= current or (phase ~= 'R
   return cjson.encode({ok=false, error='Too late: next round has started'})
 end
 bet.status = 'cancelled'
-local before = tonumber(redis.call('GET', KEYS[2]) or '0')
-local balance = redis.call('INCRBY', KEYS[2], tonumber(bet.amount_minor))
+local before, balance
+if wallet_mode == 'main' then
+  before, balance = 0, 0
+else
+  before = tonumber(redis.call('GET', KEYS[2]) or '0')
+  balance = redis.call('INCRBY', KEYS[2], tonumber(bet.amount_minor))
+end
 redis.call('HSET', bets, field, cjson.encode(bet))
-local result = cjson.encode({ok=true, t='cancel_ok', bet=bet, balance_minor=tonumber(balance)})
+local event_id = 'evt-' .. tostring(redis.call('INCR', 'aviator:event:counter'))
+local result_record = {ok=true, t='cancel_ok', bet=bet, balance_minor=tonumber(balance)}
+if wallet_mode == 'main' then result_record.event_id = event_id end
+local result = cjson.encode(result_record)
 if request_key ~= '' then
   if idempotency_enabled then
     redis.call('SET', KEYS[3], cjson.encode({request_hash=ARGV[6], response=result}), 'EX', tonumber(ARGV[7]))
@@ -64,12 +102,17 @@ local event = cjson.encode({t='cancel', u=uid, p=panel, rid=bet.round_id, a=bet.
 redis.call('PUBLISH', KEYS[4], event)
 local event_time = redis.call('TIME')
 local created_ms = tonumber(event_time[1]) * 1000 + math.floor(tonumber(event_time[2]) / 1000)
-local event_id = 'evt-' .. tostring(redis.call('INCR', 'aviator:event:counter'))
 local epoch = tonumber(redis.call('HGET', KEYS[1], 'epoch') or '0')
 local persisted = cjson.encode({op='cancel', event_id=event_id, epoch=epoch,
   uid=uid, rid=bet.round_id, p=panel,
   bet_id=bet.bet_id, amount_minor=bet.amount_minor, delta_minor=bet.amount_minor,
   balance_before_minor=before, balance_after_minor=tonumber(balance),
   idempotency_key=(request_key ~= '' and request_key or cjson.null), created_at_ms=created_ms})
+if wallet_mode == 'main' then
+  local event_record = cjson.decode(persisted)
+  event_record.wallet_mode = 'main'
+  persisted = cjson.encode(event_record)
+end
 redis.call('XADD', KEYS[5], '*', 'event', persisted)
+if wallet_mode == 'main' then redis.call('SADD', 'aviator:wallet:pending_events', event_id) end
 return result

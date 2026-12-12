@@ -53,6 +53,18 @@ def test_projection_replay_applies_ledger_and_balance_once(projection_db):
     assert result["duplicate"] == 1
 
 
+def test_main_wallet_projection_records_history_without_touching_virtual_balance(projection_db):
+    import json
+    event = json.loads(_bet_event("evt-main"))
+    event.update(event_id="evt-main", bet_id="-4002", wallet_mode="main")
+    projection._persist_batch([("1002-0", json.dumps(event))])
+    with projection_db() as db:
+        assert db.execute(select(AviatorRedisWallet.balance_minor)
+            .where(AviatorRedisWallet.user_id == 901)).scalar_one() == 1000
+        assert db.query(AviatorRedisWalletLedger).count() == 0
+        assert db.get(AviatorRedisBet, -4002).status == "pending"
+
+
 def test_projection_rejects_stale_epoch_and_records_disposition(projection_db):
     projection._persist_batch([("1001-0", _bet_event("evt-stale", epoch=4))])
     with projection_db() as db:

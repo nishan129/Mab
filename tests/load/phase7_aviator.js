@@ -1,6 +1,7 @@
 import http from 'k6/http';
 import { check, sleep } from 'k6';
 import { Rate, Trend } from 'k6/metrics';
+import exec from 'k6/execution';
 import { loadTestUsers, requireStagingUrl } from './phase7_safety.js';
 
 const api = requireStagingUrl(__ENV.API_BASE_URL, 'API_BASE_URL', 'https:');
@@ -8,19 +9,24 @@ const users = loadTestUsers(__ENV.STAGING_TEST_USERS_FILE);
 const action = __ENV.AVIATOR_ACTION;
 if (!['bet', 'cancel', 'cashout'].includes(action)) throw new Error('AVIATOR_ACTION must be bet, cancel, or cashout');
 const vus = Number(__ENV.PHASE7_VUS || 20);
-if (!Number.isInteger(vus) || vus < 1 || users.length < vus) throw new Error('Provide one unique staging test account per VU');
+const samples = Number(__ENV.PHASE7_SAMPLES || 500);
+const walletMode = __ENV.AVIATOR_WALLET_MODE || 'legacy';
+if (!Number.isInteger(vus) || vus !== 20 || !Number.isInteger(samples) || samples !== 500 || users.length < samples) {
+  throw new Error('Phase 1B Aviator runs require 20 VUs, 500 samples, and 500 unique staging test accounts');
+}
+if (!['legacy', 'main'].includes(walletMode)) throw new Error('AVIATOR_WALLET_MODE must be legacy or main');
 const failures = new Rate('phase7_aviator_failures');
 const actionRtt = new Trend('phase7_aviator_http_rtt_ms', true);
-const prepare = __ENV.AVIATOR_PREPARE_ACTION === 'true' && action !== 'bet';
+const prepare = action === 'cancel' || (__ENV.AVIATOR_PREPARE_ACTION === 'true' && action !== 'bet');
 
 export const options = {
   summaryTrendStats: ['avg', 'min', 'med', 'max', 'p(50)', 'p(95)', 'p(99)'],
   thresholds: { phase7_aviator_failures: ['rate<0.01'] },
-  scenarios: { action_wave: { executor: 'per-vu-iterations', vus, iterations: 1, maxDuration: '2m' } },
+  scenarios: { action_wave: { executor: 'shared-iterations', vus, iterations: samples, maxDuration: '20m' } },
 };
 
 export default function aviatorAction() {
-  const user = users[__VU - 1];
+  const user = users[exec.scenario.iterationInTest];
   const login = http.post(`${api}/api/account/phone/login`, JSON.stringify({
     phone: user.phone, pwd: user.pwd, isLogin: true,
   }), { headers: { 'Content-Type': 'application/json' }, tags: { route: 'login' } });
@@ -87,8 +93,9 @@ export function teardown() {
     const response = http.get(`${api}/api/v1/lottery/metrics`, { tags: { route: 'metrics_scrape' } });
     const text = response.body || '';
     for (const line of text.split('\n')) {
-      if (!line.includes(`action="${action}"`) || (!line.includes('sat_aviator_action_duration_ms_')
-          && !line.includes('sat_aviator_action_samples') && !line.includes('sat_aviator_action_observations_total'))) continue;
+      if (!line.includes(`action="${action}"`) || !line.includes('sat_aviator_action_stage_')
+          || !line.includes(`mode="${walletMode}"`)
+          || (!line.includes('boundary="redis_lua"') && !line.includes('boundary="action_ack"'))) continue;
       const id = line.match(/instance="([^"]+)"/)?.[1] || 'unknown';
       if (!instances[id]) instances[id] = [];
       instances[id].push(line);
@@ -99,10 +106,11 @@ export function teardown() {
 
 export function handleSummary(data) {
   return { stdout: `${JSON.stringify({
-    target: 'staging', action, http_error_rate: data.metrics.http_req_failed?.values?.rate ?? null,
+    target: 'staging', action, wallet_mode: walletMode, samples, concurrency: vus,
+    http_error_rate: data.metrics.http_req_failed?.values?.rate ?? null,
     action_error_rate: data.metrics.phase7_aviator_failures?.values?.rate ?? null,
     action_http_rtt_ms: data.metrics.phase7_aviator_http_rtt_ms?.values || {},
     http_duration_ms: data.metrics.http_req_duration?.values || {},
-    agreed_action_boundary: 'Read PHASE7_AVIATOR_BOUNDARY_METRICS from teardown output; compare action p95 to <35ms',
+    agreed_action_boundary: `Read ${walletMode} redis_lua and action_ack p50/p95/p99 from PHASE7_AVIATOR_BOUNDARY_METRICS; compare Redis p95 to <35ms`,
   }, null, 2)}\n` };
 }

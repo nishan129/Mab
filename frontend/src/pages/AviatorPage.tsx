@@ -1,16 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { aviatorService } from '../services/aviatorService';
+import { walletService } from '../services/walletService';
+import { actionMessage, actionState, applyWalletSnapshot, showLoginPrompt, walletSnapshot } from '../services/aviatorWallet.mjs';
+import type { MainWalletSnapshot } from '../services/aviatorWallet.mjs';
 import { aviatorServerNow } from '../services/aviator_clockSync.mjs';
 import { useAviatorGameSocket } from './aviator_useGameSocket';
 import './AviatorPage.css';
 
 type AnyRow = Record<string, any>;
 type Phase = 'waiting' | 'flying' | 'crashed';
-type GameState = { conn: boolean; phase: Phase; rid: number; growth: number; ts: number; ends_ts: number; countdown: number; countdown_total: number; elapsed: number; history: number[]; online: number; balance: number; mine: AnyRow[]; list: AnyRow[]; count: number; target: number; total: number; top: AnyRow[]; crash: number | null; wagering_enabled: boolean; bots: AnyRow[]; auto_bets: AnyRow[] };
+type GameState = { conn: boolean; phase: Phase; rid: number; growth: number; ts: number; ends_ts: number; countdown: number; countdown_total: number; elapsed: number; history: number[]; online: number; mine: AnyRow[]; list: AnyRow[]; count: number; target: number; total: number; top: AnyRow[]; crash: number | null; wagering_enabled: boolean; bots: AnyRow[]; auto_bets: AnyRow[]; wallet_mode?: 'legacy' | 'main' };
 type Status = 'connecting' | 'connected' | 'reconnecting' | 'failed';
-const initial: GameState = { conn: false, phase: 'waiting', rid: 0, growth: .1, ts: 0, ends_ts: 0, countdown: 6, countdown_total: 6, elapsed: 0, history: [], online: 0, balance: 0, mine: [], list: [], count: 0, target: 0, total: 0, top: [], crash: null, wagering_enabled: true, bots: [], auto_bets: [] };
+const initial: GameState = { conn: false, phase: 'waiting', rid: 0, growth: .1, ts: 0, ends_ts: 0, countdown: 6, countdown_total: 6, elapsed: 0, history: [], online: 0, mine: [], list: [], count: 0, target: 0, total: 0, top: [], crash: null, wagering_enabled: true, bots: [], auto_bets: [] };
 const fmt = (n: number) => Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const inr = (n: number) => `₹${fmt(n)}`;
 const multColor = (n: number) => n < 2 ? 'm-blue' : n < 10 ? 'm-violet' : 'm-pink';
@@ -116,9 +118,10 @@ const BetsTable = React.memo(function BetsTable({ list, count, target, total, ri
 });
 
 export const AviatorPage: React.FC = () => {
-  const { isAuthenticated, isLoading, wallet } = useAuth();
-  const navigate = useNavigate();
+  const { isAuthenticated, isLoading } = useAuth();
   const [s, setS] = useState(initial);
+  const [mainWallet, setMainWallet] = useState<MainWalletSnapshot | null>(null);
+  const [cashoutCreditPending, setCashoutCreditPending] = useState(false);
   const [toast, setToast] = useState('');
   const [connectionStatus, setConnectionStatus] = useState<Status>('connecting');
   const [tab, setTab] = useState('All Bets');
@@ -135,6 +138,22 @@ export const AviatorPage: React.FC = () => {
   // Latest state for the animation loop and action handlers (avoids restarting the RAF loop on every update).
   const sRef = useRef(s);
   sRef.current = s;
+  const mainWalletRef = useRef<MainWalletSnapshot | null>(null);
+  const pendingCashoutVersion = useRef<number | null>(null);
+  const acceptWalletSnapshot = useCallback((incoming: MainWalletSnapshot | null) => {
+    if (!incoming) return;
+    const current = mainWalletRef.current;
+    const next = applyWalletSnapshot(current, incoming);
+    if (next !== current) {
+      mainWalletRef.current = next;
+      setMainWallet(next);
+    }
+    if (pendingCashoutVersion.current != null && incoming.version > pendingCashoutVersion.current) {
+      pendingCashoutVersion.current = null;
+      setCashoutCreditPending(false);
+      setToast('Cashout credit confirmed in your main wallet.');
+    }
+  }, []);
   // Wins applied locally (own cash-out) that a slightly older server "bets" broadcast must not revert.
   const localWins = useRef(new Map<string, { m: number; p: number }>());
   const running = s.phase === 'flying';
@@ -147,21 +166,36 @@ export const AviatorPage: React.FC = () => {
     try {
       const state = await aviatorService.state();
       const d = state?.data || state;
+      const { balance: _aviatorBalance, ...stateWithoutAviatorBalance } = d;
       const phase = (d.phase || 'waiting') as Phase;
-      setS(v => ({ ...v, ...d, phase, conn: true }));
+      setS(v => ({ ...v, ...stateWithoutAviatorBalance, phase, conn: true }));
     } catch (e: any) { setToast(e?.message || 'Could not resync Aviator state.'); }
   }, []);
-  useEffect(() => { if (!isLoading && !isAuthenticated) navigate('/login', { replace: true }); }, [isAuthenticated, isLoading, navigate]);
+  const refreshMainWallet = useCallback(async () => {
+    const snapshot = walletSnapshot(await walletService.getBalanceSnapshot());
+    if (!snapshot) throw new Error('Main wallet balance could not be verified.');
+    acceptWalletSnapshot(snapshot);
+  }, [acceptWalletSnapshot]);
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    void refreshMainWallet().catch((error: any) => setToast(error?.message || 'Could not load the main wallet balance.'));
+  }, [isAuthenticated, refreshMainWallet]);
   useEffect(() => { localWins.current.clear(); }, [s.rid]);
 
   const { sendAction: sendSocketAction } = useAviatorGameSocket({
     enabled: isAuthenticated,
     resync,
-    onState: data => setS(value => ({ ...value, ...data, phase: (data.phase || 'waiting') as Phase, conn: true })),
+    onState: data => {
+      const { balance: _aviatorBalance, ...stateWithoutAviatorBalance } = data;
+      setS(value => ({ ...value, ...stateWithoutAviatorBalance, phase: (data.phase || 'waiting') as Phase, conn: true }));
+    },
     onMessage: data => {
-      if (data.t === 'wallet') setS(value => ({ ...value, balance: Number(data.data?.cash ?? value.balance) }));
+      if (data.t === 'wallet') {
+        const incoming = walletSnapshot(data.data);
+        acceptWalletSnapshot(incoming);
+      }
       else if (data.t === 'event' && data.event === 'cashout') setToast('You have cashed out!');
-      else if (data.t === 'me') setS(value => ({ ...value, balance: Number(data.balance ?? value.balance), mine: data.mine || value.mine, auto_bets: data.auto_bets || value.auto_bets }));
+      else if (data.t === 'me') setS(value => ({ ...value, mine: data.mine || value.mine, auto_bets: data.auto_bets || value.auto_bets }));
       else if (data.t === 'bets') {
         // Authoritative list from the server: de-duplicate by id and keep a just-made local win
         // until the server list catches up, so the row never flickers back to "no win".
@@ -353,12 +387,12 @@ export const AviatorPage: React.FC = () => {
     return () => { cancelAnimationFrame(frame); observer?.disconnect(); window.removeEventListener('resize', resize); };
   }, []);
 
-  useEffect(() => { if (!toast) return; const id = setTimeout(() => setToast(''), 3500); return () => clearTimeout(id); }, [toast]);
+  useEffect(() => { if (!toast || cashoutCreditPending) return; const id = setTimeout(() => setToast(''), 3500); return () => clearTimeout(id); }, [toast, cashoutCreditPending]);
   // Top / Previous refresh when opened and again whenever a round ends or restarts, so they never go stale.
   const crashed = s.phase === 'crashed';
   useEffect(() => { if (tab === 'Top') { setTopLoading(true); void aviatorService.top('day').then(r => setS(v => ({ ...v, top: (r?.data || r)?.top || [] }))).catch(() => {}).finally(() => setTopLoading(false)); } if (tab === 'Previous') void aviatorService.history().then(r => { const rows = (r?.data || r)?.rounds || []; setS(v => ({ ...v, history: rows.map((x: AnyRow) => Number(x.crash)) })); }).catch(() => {}); }, [tab, crashed]);
 
-  const balance = s.conn ? s.balance : Number(wallet?.cash ?? wallet?.balance ?? 0);
+  const balance = mainWallet?.cash;
   const idle = s.phase === 'waiting';
 
   // Reflect (or roll back) a win on the live winners table. Only touches a row that already exists
@@ -399,23 +433,18 @@ export const AviatorPage: React.FC = () => {
       pendingActionKeys.current.set(actionIdentity, idempotency_key);
     }
     const optimisticId = `optimistic-${idempotency_key}`;
-    let cashoutEstimate = 0;
-
-    // Optimistic update: the button changes colour/label in the same frame as the click.
+    // Bet state may update optimistically, but the displayed wallet balance never does.
     if (action === 'bet') {
       const optimistic = { id: optimisticId, panel, round_id: targetRound,
         amount, auto_cashout: autoCashout, status: queuedTarget ? 'queued' : 'pending', payout: 0 };
-      setS(v => ({ ...v, balance: Number(v.balance) - amount,
+      setS(v => ({ ...v,
         mine: [...v.mine.filter(b => !(b.panel === panel && b.round_id === targetRound)), optimistic] }));
     } else if (action === 'cancel' && priorBet) {
-      setS(v => ({ ...v, balance: Number(v.balance) + Number(priorBet.amount),
+      setS(v => ({ ...v,
         mine: v.mine.map(b => b.id === priorBet.id ? { ...b, status: 'cancelled', _opt: 'cancel' } : b) }));
     } else if (action === 'cashout' && priorBet) {
-      const mult = multiplierAt(st);
-      cashoutEstimate = Math.round(Number(priorBet.amount) * mult * 100) / 100;
-      setS(v => ({ ...v, balance: Number(v.balance) + cashoutEstimate,
-        mine: v.mine.map(b => b.id === priorBet.id ? { ...b, status: 'won', cashout_multiplier: mult, payout: cashoutEstimate, _opt: 'cashout' } : b) }));
-      patchWin(priorBet.id, mult, cashoutEstimate);
+      setS(v => ({ ...v,
+        mine: v.mine.map(b => b.id === priorBet.id ? { ...b, _opt: 'cashout' } : b) }));
     }
 
     const request = action === 'bet'
@@ -428,48 +457,69 @@ export const AviatorPage: React.FC = () => {
         else if (action === 'cancel') result = await aviatorService.cancel({ slot: panel, idempotency_key });
         else result = await aviatorService.cashout({ slot: panel, rid: targetRound, idempotency_key });
       }
+      const disposition = actionState(result);
+      if (disposition === 'pending') {
+        pendingCashoutVersion.current = mainWalletRef.current?.version ?? 0;
+        setCashoutCreditPending(true);
+        setToast(actionMessage(result, action));
+        void resync();
+        void refreshMainWallet().catch(() => {});
+        return;
+      }
+      if (disposition === 'rejected') {
+        setS(v => ({ ...v, mine: v.mine.filter(b => b.id !== optimisticId).map(b =>
+          priorBet && b.id === priorBet.id ? priorBet : b) }));
+        setToast(actionMessage(result, action));
+        void resync();
+        void refreshMainWallet().catch(() => {});
+        pendingActionKeys.current.delete(actionIdentity);
+        return;
+      }
       if (result?.bet) {
-        // Server response is authoritative: real status, balance, multiplier and payout replace the optimistic values.
-        setS(v => ({ ...v, balance: Number(result.balance ?? v.balance),
+        setS(v => ({ ...v,
           mine: [...v.mine.filter(b => !(b.panel === panel && b.round_id === result.bet.round_id) && b.id !== optimisticId), result.bet] }));
         if (action === 'cashout' && result.bet.status === 'won') patchWin(result.bet.id ?? priorBet?.id, Number(result.bet.cashout_multiplier), Number(result.bet.payout));
-      } else {
-        void resync();
-      }
-      if (action === 'cashout') setToast('You have cashed out!');
+      } else void resync();
+      setToast(actionMessage(result, action));
+      await refreshMainWallet().catch((error: any) => {
+        setToast(`Action completed, but the main wallet could not be refreshed: ${error?.message || 'try again shortly.'}`);
+      });
       pendingActionKeys.current.delete(actionIdentity);
     } catch (e: any) {
-      // Roll back only what is still our own optimistic change; anything the server already updated is left alone.
+      // Roll back only the local bet row; the wallet amount always comes from the wallet endpoint/events.
       setS(v => {
-        let { mine, balance } = v;
+        let { mine } = v;
         if (action === 'bet') {
-          if (mine.some(b => b.id === optimisticId)) {
-            mine = mine.filter(b => b.id !== optimisticId);
-            balance = Number(balance) + amount;
-          }
+          if (mine.some(b => b.id === optimisticId)) mine = mine.filter(b => b.id !== optimisticId);
         } else if (priorBet) {
           const cur = mine.find(b => b.id === priorBet.id);
           if (cur && cur._opt === action) {
             mine = mine.map(b => b.id === priorBet.id ? priorBet : b);
-            balance = action === 'cancel' ? Number(balance) - Number(priorBet.amount) : Number(balance) - cashoutEstimate;
           }
         }
-        return { ...v, mine, balance,
+        return { ...v, mine,
           ...(action === 'cashout' && /too late|crashed/i.test(e?.message || '') ? { phase: 'crashed' as Phase } : {}) };
       });
-      if (action === 'cashout' && priorBet) patchWin(priorBet.id, null, 0);
-      if (action !== 'bet') void resync();
-      setToast(e?.message || 'Aviator action failed.');
+      void resync();
+      void refreshMainWallet().catch(() => {});
+      if (action === 'cashout' && /decided.*credit pending|credit pending/i.test(e?.message || '')) {
+        pendingCashoutVersion.current = mainWalletRef.current?.version ?? 0;
+        setCashoutCreditPending(true);
+        setToast(actionMessage({ state: 'credit_pending' }, action));
+      } else {
+        setToast(e?.message || 'Aviator action failed.');
+      }
     } finally {
       actionLocks.current.delete(panel);
     }
-  }, [sendSocketAction, patchWin, resync]);
+  }, [sendSocketAction, patchWin, resync, refreshMainWallet]);
   const onAuto = useCallback(async (panel: 1 | 2, payload: AnyRow) => { try { await aviatorService.setAuto({ slot: panel, amount: Number(payload.amount ?? 100), enabled: !!payload.enabled, auto_cashout: payload.auto_cashout ?? null, stop_on_win: payload.stop_on_win ?? null, stop_on_loss: payload.stop_on_loss ?? null, rounds: payload.rounds ?? null }); await resync(); } catch (e: any) { setToast(e?.message || 'Auto bet settings could not be saved.'); } }, [resync]);
-  if (isLoading || !isAuthenticated) return <div className="min-h-[60vh]" />;
+  if (isLoading) return <div className="min-h-[60vh]" />;
+  if (showLoginPrompt(isLoading, isAuthenticated)) return <main className="aviator-page"><div className="aviator-shell"><section className="av-stage"><div className="av-center"><strong>Log in to play Aviator</strong><p>Sign in to see your wallet and place bets.</p><a href="/login">Log in</a></div></section></div></main>;
   const names = s.list.map(b => b.u).filter(Boolean);
   return <main ref={rootRef} className="aviator-page">
     <div className="aviator-shell">
-      <header className="av-header"><div className="av-logo">Aviator</div><div className="av-balance"><span className="av-ping" title="WebSocket round-trip time">{ping} ms</span><b>{inr(balance)}</b><button aria-label={mute ? 'Enable sound' : 'Mute sound'} onClick={() => setMute(v => !v)}>{mute ? '♪̸' : '♪'}</button></div></header>
+      <header className="av-header"><div className="av-logo">Aviator</div><div className="av-balance"><span className="av-ping" title="WebSocket round-trip time">{ping} ms</span><b>{balance == null ? '—' : inr(balance)}</b><button aria-label={mute ? 'Enable sound' : 'Mute sound'} onClick={() => setMute(v => !v)}>{mute ? '♪̸' : '♪'}</button></div></header>
       <div className="av-history" aria-label="Recent multipliers">{s.history.slice(0, 8).map((m, i) => <span key={`${s.rid}-${i}`} className={multColor(m)}>{m.toFixed(2)}x</span>)}<button className="av-history-more" aria-label="Round history" onClick={() => setTab('Previous')}>···</button></div>
       <section className={`av-stage ${running ? 'flying' : ''} ${s.phase === 'crashed' ? 'crashed' : ''}`}>{running && <div className="av-glow" />}
         <canvas ref={stageCanvasRef} className="av-canvas" aria-label="Live Aviator flight curve" />
@@ -478,6 +528,7 @@ export const AviatorPage: React.FC = () => {
         <div className="av-online"><Avatars names={names} /><span>{s.online}</span></div>{connectionStatus !== 'connected' && <div className={`av-conn ${connectionStatus}`} role="status">{connectionStatus === 'connecting' ? 'Connecting…' : connectionStatus === 'reconnecting' ? 'Reconnecting…' : 'Connection rejected'}</div>}
       </section>
       <div className="av-panels">{([1, 2] as const).map(panel => { const bets = s.mine.filter(b => b.panel === panel && b.round_id >= s.rid && b.status !== 'cancelled'); const bet = bets.find(b => b.round_id === s.rid && b.status === 'active') || bets.find(b => b.status === 'queued') || bets.find(b => b.round_id === s.rid && ['pending', 'active'].includes(b.status)) || bets[0]; return <BetPanel key={panel} panel={panel} phase={s.phase} rid={s.rid} wagering={s.wagering_enabled} potentialRef={potentialSetters[panel]} bet={bet as PanelBet | undefined} onAction={onPanelAction} onAuto={onAuto} auto={s.auto_bets.find(b => b.slot === panel)} />; })}</div>
+      {cashoutCreditPending && <div className="av-toast" role="status">Cashout decided; wallet credit pending. Waiting for the confirmed main wallet update.</div>}
       <section className="av-bets"><div className="av-seg av-seg-tabs">{['All Bets', 'Previous', 'Top'].map(x => <button key={x} className={tab === x ? 'on' : ''} onClick={() => setTab(x)}>{x}</button>)}</div>
         {tab === 'All Bets' && <BetsTable list={s.list} count={s.count} target={s.target} total={s.total} rid={s.rid} connected={s.conn} />}
         {tab === 'Previous' && <div className="av-prev">{s.history.map((m, i) => <span key={i} className={multColor(m)}>{m.toFixed(2)}x</span>)}{s.mine.map((b, i) => <div className="av-row" key={b.id || i}><span className="u">You · Round {b.round_id}</span><span>{inr(b.amount)}</span><span>{b.cashout_multiplier ? `${Number(b.cashout_multiplier).toFixed(2)}x` : b.status}</span><span>{inr(b.payout)}</span></div>)}</div>}

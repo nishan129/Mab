@@ -78,7 +78,30 @@ class AviatorEngineEpoch(Base):
     __tablename__ = "aviator_engine_epoch"
     id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, default=1)
     epoch: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    wallet_stream_anchor: Mapped[str | None] = mapped_column(String(160), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class AviatorWalletRepair(Base):
+    """Per-bet retry/backoff state for the three W3 wallet repairs."""
+    __tablename__ = "aviator_wallet_repairs"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    case_type: Mapped[str] = mapped_column(String(24), nullable=False)
+    bet_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    event_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    last_error: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    __table_args__ = (
+        UniqueConstraint("case_type", "bet_id", name="uq_aviator_wallet_repair_case_bet"),
+        CheckConstraint("case_type IN ('registration', 'cancel_refund', 'cashout_credit')",
+            name="ck_aviator_wallet_repair_case"),
+        CheckConstraint("attempt_count >= 0", name="ck_aviator_wallet_repair_attempts"),
+        Index("ix_aviator_wallet_repair_due", "completed_at", "next_attempt_at"),
+    )
 
 
 class AviatorProjectionEvent(Base):

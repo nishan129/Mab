@@ -19,10 +19,15 @@ LEADER_EPOCH_KEY = f"{PREFIX}leader:epoch"
 EVENT_COUNTER_KEY = f"{PREFIX}event:counter"
 PROJECTION_LAG_KEY = f"{PREFIX}projection:lag_ms"
 PROJECTION_METRICS_KEY = f"{PREFIX}projection:metrics"
+WALLET_STREAM_ANCHOR_KEY = f"{PREFIX}wallet:stream:anchor"
+WALLET_PENDING_EVENTS_KEY = f"{PREFIX}wallet:pending_events"
+WALLET_BET_REGISTRATIONS_KEY = f"{PREFIX}wallet:bet_registrations"
+WALLET_REFUNDED_BETS_KEY = f"{PREFIX}wallet:refunded_bets"
+WALLET_REPAIR_GROUP = f"{PREFIX}wallet-repair"
 STREAM_MAX_ENTRIES = 500_000
 PROJECTION_MAX_LAG_MS = 60_000
 ACTION_IDEMPOTENCY_TTL_SECONDS = 7 * 24 * 60 * 60
-ACTION_SCRIPTS = ("place_bet", "cashout", "cancel_bet", "promote_bets", "crash_round",
+ACTION_SCRIPTS = ("place_bet", "cashout", "cancel_bet", "claim_missing_registration", "promote_bets", "crash_round",
                   "acquire_leader", "open_round", "reconcile_leader_epoch")
 SCRIPT_DIR = Path(__file__).resolve().parents[1] / "redis_scripts"
 _SHAS: dict[str, str] = {}
@@ -112,7 +117,8 @@ async def _evalsha(redis: Any, name: str, numkeys: int, *args) -> Any:
         return await redis.evalsha(sha, numkeys, *args)
 
 
-async def _timed_action(redis: Any, action: str, name: str, numkeys: int, *args) -> dict:
+async def _timed_action(redis: Any, action: str, name: str, numkeys: int, *args,
+        wallet_mode: str = "legacy") -> dict:
     """Measure the Redis action boundary plus response decode using local memory only."""
     started = time.perf_counter_ns()
     try:
@@ -122,48 +128,88 @@ async def _timed_action(redis: Any, action: str, name: str, numkeys: int, *args)
         try:
             from app.workers.metrics import observe_aviator_action_duration
             observe_aviator_action_duration(action, elapsed_ms)
+            from app.workers.metrics import observe_aviator_action_stage
+            observe_aviator_action_stage(action, "redis_lua", wallet_mode, elapsed_ms)
         except Exception:
             logger.exception("Could not record Aviator action timing action=%s", action)
 
 
 async def place_bet(redis: Any, *, user_id: int, panel: int, amount_minor: int,
                     request_key: str, auto_cashout_minor: int | None = None,
-                    idempotency_enabled: bool = False) -> dict:
+                    idempotency_enabled: bool = False, wallet_mode: str = "legacy",
+                    bet_id: int | None = None, target_round: int | None = None,
+                    expected_epoch: int | None = None, balance_minor: int | None = None,
+                    balance_before_minor: int | None = None,
+                    stream_anchor: str | None = None) -> dict:
     key = scoped_idempotency_key(user_id, "bet", request_key, idempotency_enabled) if request_key else f"{PREFIX}action:none"
     fingerprint = action_fingerprint("bet", {"user_id": int(user_id), "panel": int(panel),
         "amount_minor": int(amount_minor), "auto_cashout_minor": int(auto_cashout_minor or 0)})
-    return await _timed_action(redis, "bet", "place_bet", 6,
-        ROUND_KEY, wallet_key(user_id), key,
+    keys = [ROUND_KEY, wallet_key(user_id), key,
         EVENTS_CHANNEL, f"{PREFIX}stream:events", PROJECTION_LAG_KEY,
-        int(user_id), int(panel), int(amount_minor), str(request_key), f"{PREFIX}bets:",
+    ]
+    if wallet_mode == "main":
+        if None in (bet_id, target_round, expected_epoch, balance_minor, balance_before_minor, stream_anchor):
+            raise ValueError("Main-wallet bet registration requires its committed bet and wallet state")
+        keys.extend((LEADER_EPOCH_KEY, WALLET_STREAM_ANCHOR_KEY))
+    args = (int(user_id), int(panel), int(amount_minor), str(request_key), f"{PREFIX}bets:",
         int(auto_cashout_minor or 0), int(idempotency_enabled), fingerprint,
         ACTION_IDEMPOTENCY_TTL_SECONDS, STREAM_MAX_ENTRIES, PROJECTION_MAX_LAG_MS)
+    if wallet_mode == "main":
+        args += (wallet_mode, str(bet_id), int(target_round), int(expected_epoch),
+            int(balance_minor), int(balance_before_minor), str(stream_anchor))
+    return await _timed_action(redis, "bet", "place_bet", len(keys), *keys, *args,
+        wallet_mode=wallet_mode)
 
 
 async def cancel_bet(redis: Any, *, user_id: int, panel: int, request_key: str,
-                     idempotency_enabled: bool = False) -> dict:
+                     idempotency_enabled: bool = False, expected_epoch: int = 0,
+                     main_mode: bool = False, stream_anchor: str | None = None) -> dict:
     key = scoped_idempotency_key(user_id, "cancel", request_key, idempotency_enabled) if request_key else f"{PREFIX}action:none"
     fingerprint = action_fingerprint("cancel", {"user_id": int(user_id), "panel": int(panel)})
-    return await _timed_action(redis, "cancel", "cancel_bet", 6,
-        ROUND_KEY, wallet_key(user_id), key,
-        EVENTS_CHANNEL, f"{PREFIX}stream:events", PROJECTION_LAG_KEY,
-        int(user_id), int(panel), f"{PREFIX}bets:", str(request_key),
+    keys = [ROUND_KEY, wallet_key(user_id), key,
+        EVENTS_CHANNEL, f"{PREFIX}stream:events", PROJECTION_LAG_KEY]
+    args = (int(user_id), int(panel), f"{PREFIX}bets:", str(request_key),
         int(idempotency_enabled), fingerprint, ACTION_IDEMPOTENCY_TTL_SECONDS,
         STREAM_MAX_ENTRIES, PROJECTION_MAX_LAG_MS)
+    if main_mode:
+        if stream_anchor is None:
+            raise ValueError("Main-wallet cancel requires the verified Aviator stream anchor")
+        keys.extend((LEADER_EPOCH_KEY, WALLET_STREAM_ANCHOR_KEY))
+        args += (int(expected_epoch), 1, str(stream_anchor))
+    return await _timed_action(redis, "cancel", "cancel_bet", len(keys), *keys, *args,
+        wallet_mode="main" if main_mode else "legacy")
 
 
 async def cashout(redis: Any, *, user_id: int, panel: int, round_id: int,
                   request_key: str, growth_rate: float,
-                  idempotency_enabled: bool = False) -> dict:
+                  idempotency_enabled: bool = False, main_mode: bool = False,
+                  expected_epoch: int | None = None,
+                  stream_anchor: str | None = None) -> dict:
     key = scoped_idempotency_key(user_id, "cashout", request_key, idempotency_enabled) if request_key else f"{PREFIX}action:none"
     fingerprint = action_fingerprint("cashout", {"user_id": int(user_id), "panel": int(panel),
         "round_id": int(round_id)})
-    return await _timed_action(redis, "cashout", "cashout", 6,
-        ROUND_KEY, wallet_key(user_id), key, EVENTS_CHANNEL,
-        f"{PREFIX}stream:events", PROJECTION_LAG_KEY,
-        int(round_id), int(user_id), int(panel), float(growth_rate), f"{PREFIX}bets:",
+    keys = [ROUND_KEY, wallet_key(user_id), key, EVENTS_CHANNEL,
+        f"{PREFIX}stream:events", PROJECTION_LAG_KEY]
+    args = (int(round_id), int(user_id), int(panel), float(growth_rate), f"{PREFIX}bets:",
         str(request_key), f"{PREFIX}stream:events", int(idempotency_enabled), fingerprint,
         ACTION_IDEMPOTENCY_TTL_SECONDS, STREAM_MAX_ENTRIES, PROJECTION_MAX_LAG_MS)
+    if main_mode:
+        if expected_epoch is None or stream_anchor is None:
+            raise ValueError("Main-wallet cashout requires the verified epoch and stream anchor")
+        keys.extend((LEADER_EPOCH_KEY, WALLET_STREAM_ANCHOR_KEY))
+        args += ("main", int(expected_epoch), str(stream_anchor))
+    return await _timed_action(redis, "cashout", "cashout", len(keys), *keys, *args,
+        wallet_mode="main" if main_mode else "legacy")
+
+
+async def claim_missing_registration(redis: Any, *, bet_id: int, user_id: int, panel: int,
+        round_id: int, stream_anchor: str) -> dict:
+    """Atomically fence a delayed registration before a repair refund is posted."""
+    result = await _evalsha(redis, "claim_missing_registration", 5,
+        bets_key(round_id), WALLET_BET_REGISTRATIONS_KEY, WALLET_REFUNDED_BETS_KEY,
+        f"{PREFIX}stream:events", WALLET_STREAM_ANCHOR_KEY,
+        str(bet_id), int(user_id), int(panel), int(round_id), str(stream_anchor))
+    return _decode_result(result)
 
 
 async def promote_bets(redis: Any, round_id: int, start_ts_ms: int, crash_ts_ms: int,
@@ -210,11 +256,12 @@ async def publish_event(redis: Any, event: dict) -> None:
     await redis.xadd(f"{PREFIX}stream:events", {"event": payload})
 
 
-async def round_snapshot(redis: Any, user_id: int) -> dict:
+async def round_snapshot(redis: Any, user_id: int, *, include_wallet_balance: bool = True) -> dict:
     current = await redis.hgetall(ROUND_KEY)
     if not current:
         return {"round_id": 0, "state": "BOOTING", "start_ts": 0, "bets": [],
-            "ends_ts": 0, "balance_minor": await get_wallet_balance(redis, user_id) or 0,
+            "ends_ts": 0, "balance_minor": (await get_wallet_balance(redis, user_id) or 0)
+                if include_wallet_balance else 0,
             "history": []}
     current = {key.decode() if isinstance(key, bytes) else key:
         value.decode() if isinstance(value, bytes) else value for key, value in current.items()}
@@ -234,7 +281,8 @@ async def round_snapshot(redis: Any, user_id: int) -> dict:
         "crashed_ts": int(current.get("crashed_ts", 0)),
         "crash_ts": int(current.get("crash_ts", 0)),
         "server_seed_hash": current.get("server_seed_hash"), "bets": mine,
-        "balance_minor": await get_wallet_balance(redis, user_id) or 0,
+        "balance_minor": (await get_wallet_balance(redis, user_id) or 0)
+            if include_wallet_balance else 0,
         "history": [float(value) for value in await redis.lrange(f"{PREFIX}rounds:recent", 0, 19)]}
     if current["state"] == "CRASHED":
         snapshot.update(crash_point=float(current.get("crash_point", 1)),

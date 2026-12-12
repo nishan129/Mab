@@ -306,7 +306,8 @@ class WebSocketManager:
         deposit: float,
         bonus: float,
         wager_req: float,
-        balance: float
+        balance: float,
+        version: int | None = None,
     ):
         event = {
             "code": "UPD_BALANCE",
@@ -318,6 +319,8 @@ class WebSocketManager:
                 "balance": round(balance, 2)
             }
         }
+        if version is not None:
+            event["data"]["version"] = int(version)
         await self.send_personal_json(user_id, event)
 
     async def push_bag_update(self, user_id: int, bag_count: int, new_items: List[Any] = None):

@@ -1,0 +1,73 @@
+groups:
+  - name: aviator-main-wallet
+    rules:
+      - alert: AviatorWalletRepairCandidates
+        expr: sat_aviator_wallet_repair_unrepaired_candidates_cashout_credit > 0 or sat_aviator_wallet_repair_unrepaired_candidates_cancel_refund > 0 or sat_aviator_wallet_repair_unrepaired_candidates_registration > 0
+        for: 2m
+        labels: { severity: warning, owner: gaming-platform }
+        annotations:
+          summary: Aviator wallet repairs remain unresolved
+          first_check: Check worker logs, case_type and oldest age; verify the Redis event and matching ledger rows before manual action.
+      - alert: AviatorWalletRepairOldestTooOld
+        expr: sat_aviator_wallet_repair_oldest_age_seconds_cashout_credit > 60 or sat_aviator_wallet_repair_oldest_age_seconds_cancel_refund > 60 or sat_aviator_wallet_repair_oldest_age_seconds_registration > 60
+        for: 1m
+        labels: { severity: critical, owner: gaming-platform }
+        annotations:
+          summary: Oldest Aviator wallet repair exceeds grace
+          first_check: Check decision stream health and worker database connectivity; compare event_id and bet_id with wallet_ledger.
+      - alert: AviatorWalletRepairFailures
+        expr: increase(sat_aviator_wallet_repair_failures_total[5m]) > 0
+        for: 1m
+        labels: { severity: warning, owner: gaming-platform }
+        annotations:
+          summary: Aviator repair failures increased
+          first_check: Inspect last_error and worker logs; confirm Postgres and Redis availability before retrying.
+      - alert: AviatorWalletRepairAttemptCap
+        expr: sat_aviator_wallet_repair_attempt_cap_reached > 0
+        for: 0m
+        labels: { severity: critical, owner: gaming-platform }
+        annotations:
+          summary: Aviator repair reached its attempt cap
+          first_check: Inspect the repair row, stream event, and ledger idempotency state; do not reset attempts blindly.
+      - alert: AviatorCashoutCreditPending
+        expr: sat_aviator_wallet_decided_cashout_without_credit > 0
+        for: 1m
+        labels: { severity: critical, owner: payments-on-call }
+        annotations:
+          summary: Decided Aviator cashout has no wallet credit
+          first_check: Match the durable cashout event_id to the repair row and payout ledger entry; confirm worker progress.
+      - alert: AviatorDebitWithoutRegistration
+        expr: sat_aviator_wallet_debit_without_registration > 0
+        for: 1m
+        labels: { severity: critical, owner: payments-on-call }
+        annotations:
+          summary: Aviator debit lacks confirmed bet registration
+          first_check: Verify Redis hash, registration marker, and stream event before allowing the fenced refund repair.
+      - alert: AviatorRefundMissing
+        expr: sat_aviator_wallet_refund_missing > 0
+        for: 1m
+        labels: { severity: critical, owner: payments-on-call }
+        annotations:
+          summary: Cancel decision has no refund ledger entry
+          first_check: Match cancel event_id and bet_id to the refund ledger entry and repair status.
+      - alert: AviatorWalletLedgerMismatch
+        expr: sat_aviator_wallet_vs_ledger_mismatch > 0
+        for: 0m
+        labels: { severity: critical, owner: payments-on-call }
+        annotations:
+          summary: Main wallet balance disagrees with ledger
+          first_check: Run the read-only reconciliation query and inspect all cash_balance ledger rows; do not auto-correct balances.
+      - alert: AviatorWalletStreamUnavailable
+        expr: sat_aviator_wallet_stream_healthy == 0
+        for: 0m
+        labels: { severity: critical, owner: gaming-platform }
+        annotations:
+          summary: Aviator wallet stream continuity is unavailable
+          first_check: Fail closed for main actions; inspect Redis persistence, anchor, and recovery status. Never rebuild decisions from bet state.
+      - alert: AviatorActionLatencyHigh
+        expr: sat_aviator_action_stage_duration_ms_p95 > 35
+        for: 5m
+        labels: { severity: warning, owner: gaming-platform }
+        annotations:
+          summary: Aviator action boundary latency exceeds 35 ms
+          first_check: Split by boundary, action, and mode; compare redis_lua with action_ack and inspect Redis/Postgres saturation.

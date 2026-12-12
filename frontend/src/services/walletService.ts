@@ -27,6 +27,10 @@ export interface WithdrawalInfo {
 }
 
 export const walletService = {
+  getBalanceSnapshot(): Promise<{ cash: number; version: number }> {
+    return api.get('/api/wallet/balance');
+  },
+
   async stepUp(password: string): Promise<{ token: string; expiresIn: number }> {
     return api.post('/api/auth/step-up', { password });
   },

@@ -22,6 +22,15 @@ def _test_redis_url() -> str:
     return url
 
 
+async def _main_stream_anchor(redis) -> str:
+    import json
+    stream_id = await redis.xadd(f"{ar.PREFIX}stream:events",
+        {"event": json.dumps({"event_id": "evt-test-anchor"})})
+    anchor = f"{stream_id}|evt-test-anchor"
+    await redis.set(ar.WALLET_STREAM_ANCHOR_KEY, anchor)
+    return anchor
+
+
 @pytest.mark.asyncio
 async def test_lua_wallet_idempotency_cancel_and_cashout_races():
     from redis.asyncio import Redis
@@ -272,6 +281,198 @@ async def test_actions_fail_closed_when_event_stream_is_missing():
         assert result["ok"] is False
         assert "event history is unavailable" in result["error"]
         assert await ar.get_wallet_balance(redis, 88003) == 5000
+    finally:
+        await redis.flushdb()
+        await redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_main_wallet_bet_and_cancel_do_not_move_virtual_balance_and_fence_epochs():
+    from redis.asyncio import Redis
+
+    redis = Redis.from_url(_test_redis_url(), decode_responses=True)
+    try:
+        await redis.flushdb()
+        await ar.preload_scripts(redis)
+        await redis.set(ar.PROJECTION_LAG_KEY, 0, ex=10)
+        anchor = await _main_stream_anchor(redis)
+        await redis.set(ar.LEADER_EPOCH_KEY, 7)
+        await redis.set(ar.LEADER_KEY, "main-wallet-test:7", ex=30)
+        await redis.hset(ar.ROUND_KEY, mapping={"round_id": 77005,
+            "state": "BETTING", "epoch": 7})
+        await ar.set_wallet_balance(redis, 88005, 5000)
+
+        stale = await ar.place_bet(redis, user_id=88005, panel=1, amount_minor=1000,
+            request_key="main-stale-epoch-bet", wallet_mode="main", bet_id=-770051,
+            target_round=77005, expected_epoch=6, balance_minor=9000, balance_before_minor=10000,
+            stream_anchor=anchor)
+        assert stale == {"ok": False, "error": "stale_epoch"}
+
+        accepted = await ar.place_bet(redis, user_id=88005, panel=1, amount_minor=1000,
+            request_key="main-wallet-bet-key", wallet_mode="main", bet_id=-770052,
+            target_round=77005, expected_epoch=7, balance_minor=9000, balance_before_minor=10000,
+            stream_anchor=anchor)
+        assert accepted["ok"] is True
+        assert accepted["bet"]["bet_id"] == "-770052"
+        assert await ar.get_wallet_balance(redis, 88005) == 5000
+        replay = await ar.place_bet(redis, user_id=88005, panel=1, amount_minor=1000,
+            request_key="main-wallet-bet-key", wallet_mode="main", bet_id=-770052,
+            target_round=77005, expected_epoch=7, balance_minor=9000, balance_before_minor=10000,
+            stream_anchor=anchor)
+        assert replay == accepted
+
+        cancelled = await ar.cancel_bet(redis, user_id=88005, panel=1,
+            request_key="main-wallet-cancel-key", expected_epoch=7, main_mode=True,
+            stream_anchor=anchor)
+        assert cancelled["ok"] is True
+        repeated_cancel = await ar.cancel_bet(redis, user_id=88005, panel=1,
+            request_key="main-wallet-cancel-key", expected_epoch=7, main_mode=True,
+            stream_anchor=anchor)
+        assert repeated_cancel == cancelled
+        assert await ar.get_wallet_balance(redis, 88005) == 5000
+        stream_rows = await redis.xrevrange(f"{ar.PREFIX}stream:events", count=1)
+        assert '"wallet_mode":"main"' in stream_rows[0][1]["event"]
+
+        pending = await ar.place_bet(redis, user_id=88005, panel=2, amount_minor=1000,
+            request_key="main-wallet-bet-panel2", wallet_mode="main", bet_id=-770053,
+            target_round=77005, expected_epoch=7, balance_minor=8000, balance_before_minor=9000,
+            stream_anchor=anchor)
+        assert pending["ok"]
+
+        await redis.set(ar.LEADER_EPOCH_KEY, 8)
+        stale_cancel = await ar.cancel_bet(redis, user_id=88005, panel=2,
+            request_key="main-stale-epoch-cancel", expected_epoch=7, main_mode=True,
+            stream_anchor=anchor)
+        assert stale_cancel == {"ok": False, "error": "stale_epoch"}
+        assert await ar.get_wallet_balance(redis, 88005) == 5000
+    finally:
+        await redis.flushdb()
+        await redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_main_cashout_decision_is_atomic_epoch_fenced_and_idempotent():
+    from redis.asyncio import Redis
+    import json
+
+    redis = Redis.from_url(_test_redis_url(), decode_responses=True)
+    try:
+        await redis.flushdb()
+        await ar.preload_scripts(redis)
+        await redis.set(ar.PROJECTION_LAG_KEY, 0, ex=10)
+        anchor = await _main_stream_anchor(redis)
+        lease = "integration-main-leader:1"
+        await redis.set(ar.LEADER_KEY, lease, ex=30)
+        await redis.set(ar.LEADER_EPOCH_KEY, 1)
+        rid, uid, bet_id = 77101, 88101, -7710101
+        await redis.hset(ar.ROUND_KEY, mapping={"round_id": rid, "state": "BETTING",
+            "start_ts": 0, "ends_ts": 9999999999999, "crash_point": "50", "epoch": 1})
+        placed = await ar.place_bet(redis, user_id=uid, panel=1, amount_minor=1000,
+            request_key="integration-main-place", wallet_mode="main", bet_id=bet_id,
+            target_round=rid, expected_epoch=1, balance_minor=9000,
+            balance_before_minor=10000, stream_anchor=anchor)
+        assert placed["ok"] and placed["bet"]["wallet_mode"] == "main"
+
+        sec, usec = await redis.time()
+        now_ms = int(sec) * 1000 + int(usec) // 1000
+        promoted = await ar.promote_bets(redis, rid, now_ms - 1000, now_ms + 60000, 0.1,
+            lease_token=lease, epoch=1)
+        assert promoted["ok"]
+        cashout = await ar.cashout(redis, user_id=uid, panel=1, round_id=rid,
+            request_key="integration-main-cashout", growth_rate=0.1,
+            main_mode=True, expected_epoch=1, stream_anchor=anchor)
+        replay = await ar.cashout(redis, user_id=uid, panel=1, round_id=rid,
+            request_key="integration-main-cashout", growth_rate=0.1,
+            main_mode=True, expected_epoch=1, stream_anchor=anchor)
+        duplicate = await ar.cashout(redis, user_id=uid, panel=1, round_id=rid,
+            request_key="integration-main-cashout-different", growth_rate=0.1,
+            main_mode=True, expected_epoch=1, stream_anchor=anchor)
+        assert cashout["ok"] and cashout["wallet_mode"] == "main"
+        assert cashout["event_id"] == replay["event_id"]
+        assert duplicate["ok"] is False
+        rows = await redis.xrange(f"{ar.PREFIX}stream:events", min="-", max="+")
+        events = [json.loads(fields["event"]) for _, fields in rows]
+        decisions = [event for event in events if event.get("op") == "cashout"]
+        assert len(decisions) == 1
+        assert decisions[0]["wallet_mode"] == "main"
+        assert int(decisions[0]["bet_id"]) == bet_id
+        assert decisions[0]["amount_minor"] == cashout["w"]
+        assert decisions[0]["epoch"] == 1
+        assert decisions[0]["event_id"] == cashout["event_id"]
+        assert await redis.sismember(ar.WALLET_PENDING_EVENTS_KEY, cashout["event_id"])
+    finally:
+        await redis.flushdb()
+        await redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_missing_registration_claim_never_refunds_a_live_redis_bet():
+    from redis.asyncio import Redis
+
+    redis = Redis.from_url(_test_redis_url(), decode_responses=True)
+    try:
+        await redis.flushdb()
+        await ar.preload_scripts(redis)
+        anchor = await _main_stream_anchor(redis)
+        bet_id, user_id, panel, round_id = -991001, 991, 1, 9910
+        await redis.hset(ar.bets_key(round_id), f"{user_id}:{panel}",
+            '{"bet_id":"-991001","user_id":991,"panel":1,"round_id":9910,"wallet_mode":"main","status":"active"}')
+        live = await ar.claim_missing_registration(redis, bet_id=bet_id, user_id=user_id,
+            panel=panel, round_id=round_id, stream_anchor=anchor)
+        assert live["ok"] is True and live["registered"] is True
+        assert await redis.sismember(ar.WALLET_REFUNDED_BETS_KEY, str(bet_id)) is False
+
+        missing_id = -991002
+        missing = await ar.claim_missing_registration(redis, bet_id=missing_id, user_id=user_id,
+            panel=2, round_id=round_id, stream_anchor=anchor)
+        repeated = await ar.claim_missing_registration(redis, bet_id=missing_id, user_id=user_id,
+            panel=2, round_id=round_id, stream_anchor=anchor)
+        assert missing["ok"] and missing["refunded"]
+        assert repeated["ok"] and repeated["duplicate"]
+        assert await redis.sismember(ar.WALLET_REFUNDED_BETS_KEY, str(missing_id)) is True
+    finally:
+        await redis.flushdb()
+        await redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_main_cashout_racing_crash_cannot_pay_and_lose_the_same_bet():
+    from redis.asyncio import Redis
+
+    redis = Redis.from_url(_test_redis_url(), decode_responses=True)
+    try:
+        await redis.flushdb()
+        await ar.preload_scripts(redis)
+        await redis.set(ar.PROJECTION_LAG_KEY, 0, ex=10)
+        anchor = await _main_stream_anchor(redis)
+        lease, rid, uid, bet_id = "main-race:1", 77201, 88201, -7720101
+        await redis.set(ar.LEADER_KEY, lease, ex=30)
+        await redis.set(ar.LEADER_EPOCH_KEY, 1)
+        await redis.hset(ar.ROUND_KEY, mapping={"round_id": rid, "state": "BETTING",
+            "start_ts": 0, "ends_ts": 9999999999999, "crash_point": "50", "epoch": 1,
+            "server_seed": "test", "server_seed_hash": "hash", "client_seed": "client", "nonce": 1})
+        placed = await ar.place_bet(redis, user_id=uid, panel=1, amount_minor=1000,
+            request_key="main-race-place", wallet_mode="main", bet_id=bet_id,
+            target_round=rid, expected_epoch=1, balance_minor=9000,
+            balance_before_minor=10000, stream_anchor=anchor)
+        assert placed["ok"]
+        sec, usec = await redis.time()
+        now_ms = int(sec) * 1000 + int(usec) // 1000
+        assert (await ar.promote_bets(redis, rid, now_ms - 1000, now_ms + 60000, 0.1,
+            lease_token=lease, epoch=1))["ok"]
+
+        cashout_result, crash_result = await asyncio.gather(
+            ar.cashout(redis, user_id=uid, panel=1, round_id=rid,
+                request_key="main-race-cashout", growth_rate=0.1,
+                main_mode=True, expected_epoch=1, stream_anchor=anchor),
+            ar.crash_round(redis, rid, now_ms + 1000, lease_token=lease, epoch=1))
+        final_bet = __import__("json").loads(await redis.hget(ar.bets_key(rid), f"{uid}:1"))
+        assert crash_result["ok"]
+        if cashout_result["ok"]:
+            assert final_bet["status"] == "won" and final_bet["cashed_out"] is True
+        else:
+            assert final_bet["status"] == "lost" and final_bet["cashed_out"] is False
+        assert final_bet["status"] in {"won", "lost"}
     finally:
         await redis.flushdb()
         await redis.aclose()
