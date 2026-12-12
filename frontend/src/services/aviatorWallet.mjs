@@ -6,6 +6,21 @@ export function walletSnapshot(payload) {
   return { cash, version };
 }
 
+export function formatWalletCash(value) {
+  if (value == null || (typeof value === 'number' && !Number.isFinite(value))) return null;
+  const text = String(value).trim();
+  const match = /^(-?)(\d+)(?:\.(\d*))?$/.exec(text);
+  if (!match) return null;
+  const negative = match[1] === '-';
+  const fraction = match[3] ?? '';
+  let cents = Number((fraction + '00').slice(0, 2));
+  if (fraction.length > 2 && fraction[2] >= '5') cents += 1;
+  let whole = BigInt(match[2]);
+  if (cents === 100) { whole += 1n; cents = 0; }
+  const grouped = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 }).format(whole);
+  return `${negative && (whole !== 0n || cents !== 0) ? '-' : ''}₹${grouped}.${String(cents).padStart(2, '0')}`;
+}
+
 export function applyWalletSnapshot(current, incoming) {
   if (!incoming || (current && incoming.version <= current.version)) return current;
   return incoming;

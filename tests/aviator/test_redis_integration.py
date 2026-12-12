@@ -97,6 +97,32 @@ async def test_lua_wallet_idempotency_cancel_and_cashout_races():
 
 
 @pytest.mark.asyncio
+async def test_legacy_wallet_can_accept_bet_above_unrelated_main_cash_balance():
+    """Characterize legacy mode: Redis checks its virtual wallet, not Postgres cash."""
+    from redis.asyncio import Redis
+
+    redis = Redis.from_url(_test_redis_url(), decode_responses=True)
+    try:
+        await redis.flushdb()
+        await ar.preload_scripts(redis)
+        await redis.set(ar.PROJECTION_LAG_KEY, 0, ex=10)
+        await redis.xadd(f"{ar.PREFIX}stream:events", {"event": "{}"})
+        rid, uid = 77301, 88301
+        await redis.hset(ar.ROUND_KEY, mapping={"round_id": rid, "state": "BETTING",
+            "start_ts": 0, "ends_ts": 9999999999999, "crash_point": "50", "epoch": 0})
+        # Default legacy virtual wallet is 1,000,000 paisa (₹10,000). This bet
+        # exceeds a hypothetical ₹823.20 main cash balance, which is not read here.
+        await ar.set_wallet_balance(redis, uid, 1_000_000)
+        result = await ar.place_bet(redis, user_id=uid, panel=1, amount_minor=100_000,
+            request_key="legacy-above-main-cash")
+        assert result["ok"] is True
+        assert await ar.get_wallet_balance(redis, uid) == 900_000
+    finally:
+        await redis.flushdb()
+        await redis.aclose()
+
+
+@pytest.mark.asyncio
 async def test_lua_idempotency_enabled_replay_fingerprint_and_same_key_race():
     from redis.asyncio import Redis
 

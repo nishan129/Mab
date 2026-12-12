@@ -102,6 +102,49 @@ def test_main_insufficient_balance_writes_no_ledger_or_bet(main_wallet_player):
         assert db.query(AviatorBet).filter(AviatorBet.user_id == user_id).count() == 0
 
 
+@pytest.mark.parametrize("amount", ["1000.00", "1500.00"])
+def test_main_wallet_823_20_rejects_1000_and_1500_bets(main_wallet_player, amount):
+    factory, user_id, _rid = main_wallet_player
+    with factory.begin() as db:
+        wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)
+            .with_for_update()).scalars().one()
+        wallet.cash_balance = Decimal("823.20")
+
+    key = _key()
+    result = aviator_games._prepare_main_bet(user_id,
+        {"t": "bet", "slot": 1, "amount": amount, "idempotency_key": key}, 1, key)
+    assert result["ok"] is False
+    assert result["error"] == "Insufficient Main Balance."
+    with factory() as db:
+        wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()
+        assert wallet.cash_balance == Decimal("823.20")
+        assert db.query(WalletLedger).filter(WalletLedger.user_id == user_id).count() == 0
+        assert db.query(AviatorBet).filter(AviatorBet.user_id == user_id).count() == 0
+
+
+def test_concurrent_main_bets_over_823_20_cannot_debit_wallet(main_wallet_player):
+    factory, user_id, _rid = main_wallet_player
+    with factory.begin() as db:
+        wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)
+            .with_for_update()).scalars().one()
+        wallet.cash_balance = Decimal("823.20")
+
+    def submit(panel, amount):
+        key = _key()
+        return aviator_games._prepare_main_bet(user_id,
+            {"t": "bet", "slot": panel, "amount": amount, "idempotency_key": key}, panel, key)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda args: submit(*args), ((1, "1000.00"), (2, "1500.00"))))
+    assert all(result.get("ok") is False for result in results)
+    assert all(result.get("error") == "Insufficient Main Balance." for result in results)
+    with factory() as db:
+        wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()
+        assert wallet.cash_balance == Decimal("823.20")
+        assert db.query(WalletLedger).filter(WalletLedger.user_id == user_id).count() == 0
+        assert db.query(AviatorBet).filter(AviatorBet.user_id == user_id).count() == 0
+
+
 def test_main_registration_rejection_refunds_once(main_wallet_player):
     factory, user_id, _rid = main_wallet_player
     key = _key()

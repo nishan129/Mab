@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { actionMessage, actionState, applyWalletSnapshot, showLoginPrompt, walletSnapshot } from './aviatorWallet.mjs';
+import { actionMessage, actionState, applyWalletSnapshot, formatWalletCash, showLoginPrompt, walletSnapshot } from './aviatorWallet.mjs';
 
 test('wallet snapshot accepts the main wallet cash field, never Aviator balance', () => {
   assert.deepEqual(walletSnapshot({ data: { cash: 88.25, version: 7, balance: 9999 } }),
     { cash: 88.25, version: 7 });
   assert.equal(walletSnapshot({ balance: 9999 }), null);
+  assert.equal(walletSnapshot({ cash: 823.16 }), null);
 });
 
 test('post-action wallet endpoint snapshots update the displayed balance', () => {
@@ -19,6 +20,13 @@ test('duplicate and out-of-order wallet events cannot roll back the balance', ()
   assert.equal(applyWalletSnapshot(latest, { cash: 95, version: 12 }), latest);
   assert.equal(applyWalletSnapshot(latest, { cash: 99, version: 10 }), latest);
   assert.deepEqual(applyWalletSnapshot(latest, { cash: 92, version: 13 }), { cash: 92, version: 13 });
+});
+
+test('wallet cash uses exact decimal rounding and consistent two-place formatting', () => {
+  assert.equal(formatWalletCash('823.20'), '₹823.20');
+  assert.equal(formatWalletCash(823.2), '₹823.20');
+  assert.equal(formatWalletCash('823.205'), '₹823.21');
+  assert.equal(formatWalletCash('999.999'), '₹1,000.00');
 });
 
 test('cashout decided credit pending is distinct from completed and rejected actions', () => {

@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useAuth } from '../context/AuthContext';
 import { aviatorService } from '../services/aviatorService';
 import { walletService } from '../services/walletService';
-import { actionMessage, actionState, applyWalletSnapshot, showLoginPrompt, walletSnapshot } from '../services/aviatorWallet.mjs';
+import { actionMessage, actionState, applyWalletSnapshot, formatWalletCash, showLoginPrompt, walletSnapshot } from '../services/aviatorWallet.mjs';
 import type { MainWalletSnapshot } from '../services/aviatorWallet.mjs';
 import { aviatorServerNow } from '../services/aviator_clockSync.mjs';
 import { useAviatorGameSocket } from './aviator_useGameSocket';
@@ -180,6 +180,13 @@ export const AviatorPage: React.FC = () => {
     if (!isAuthenticated) return;
     void refreshMainWallet().catch((error: any) => setToast(error?.message || 'Could not load the main wallet balance.'));
   }, [isAuthenticated, refreshMainWallet]);
+  // Reconcile at every round boundary as well as on actions. Losses do not post a
+  // second debit (the stake was debited at placement), but the next round must
+  // still start from the latest committed main-wallet snapshot.
+  useEffect(() => {
+    if (!isAuthenticated || s.rid <= 0) return;
+    void refreshMainWallet().catch(() => {});
+  }, [isAuthenticated, s.rid, refreshMainWallet]);
   useEffect(() => { localWins.current.clear(); }, [s.rid]);
 
   const { sendAction: sendSocketAction } = useAviatorGameSocket({
@@ -192,7 +199,8 @@ export const AviatorPage: React.FC = () => {
     onMessage: data => {
       if (data.t === 'wallet') {
         const incoming = walletSnapshot(data.data);
-        acceptWalletSnapshot(incoming);
+        if (incoming) acceptWalletSnapshot(incoming);
+        else void refreshMainWallet().catch(() => {});
       }
       else if (data.t === 'event' && data.event === 'cashout') setToast('You have cashed out!');
       else if (data.t === 'me') setS(value => ({ ...value, mine: data.mine || value.mine, auto_bets: data.auto_bets || value.auto_bets }));
@@ -393,6 +401,7 @@ export const AviatorPage: React.FC = () => {
   useEffect(() => { if (tab === 'Top') { setTopLoading(true); void aviatorService.top('day').then(r => setS(v => ({ ...v, top: (r?.data || r)?.top || [] }))).catch(() => {}).finally(() => setTopLoading(false)); } if (tab === 'Previous') void aviatorService.history().then(r => { const rows = (r?.data || r)?.rounds || []; setS(v => ({ ...v, history: rows.map((x: AnyRow) => Number(x.crash)) })); }).catch(() => {}); }, [tab, crashed]);
 
   const balance = mainWallet?.cash;
+  const balanceText = balance == null ? '—' : formatWalletCash(balance) ?? '—';
   const idle = s.phase === 'waiting';
 
   // Reflect (or roll back) a win on the live winners table. Only touches a row that already exists
@@ -519,7 +528,7 @@ export const AviatorPage: React.FC = () => {
   const names = s.list.map(b => b.u).filter(Boolean);
   return <main ref={rootRef} className="aviator-page">
     <div className="aviator-shell">
-      <header className="av-header"><div className="av-logo">Aviator</div><div className="av-balance"><span className="av-ping" title="WebSocket round-trip time">{ping} ms</span><b>{balance == null ? '—' : inr(balance)}</b><button aria-label={mute ? 'Enable sound' : 'Mute sound'} onClick={() => setMute(v => !v)}>{mute ? '♪̸' : '♪'}</button></div></header>
+      <header className="av-header"><div className="av-logo">Aviator</div><div className="av-balance"><span className="av-ping" title="WebSocket round-trip time">{ping} ms</span><b>{balanceText}</b><button aria-label={mute ? 'Enable sound' : 'Mute sound'} onClick={() => setMute(v => !v)}>{mute ? '♪̸' : '♪'}</button></div></header>
       <div className="av-history" aria-label="Recent multipliers">{s.history.slice(0, 8).map((m, i) => <span key={`${s.rid}-${i}`} className={multColor(m)}>{m.toFixed(2)}x</span>)}<button className="av-history-more" aria-label="Round history" onClick={() => setTab('Previous')}>···</button></div>
       <section className={`av-stage ${running ? 'flying' : ''} ${s.phase === 'crashed' ? 'crashed' : ''}`}>{running && <div className="av-glow" />}
         <canvas ref={stageCanvasRef} className="av-canvas" aria-label="Live Aviator flight curve" />
