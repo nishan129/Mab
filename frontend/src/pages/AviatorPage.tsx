@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { aviatorService } from '../services/aviatorService';
@@ -21,18 +21,23 @@ const avatarBg = (name = '') => avatarColors[[...name].reduce((a, c) => a + c.ch
 /* Flight path model                                                   */
 /*                                                                     */
 /* The path is defined by its heading angle θ(u), where u = ln(mult).  */
-/* It starts at 60° and bends smoothly toward vertical as the          */
-/* multiplier grows. The path is integrated from θ so the plane's      */
-/* rotation is always the exact tangent of the drawn curve.            */
+/* It starts at 20° and bends smoothly upward as the multiplier grows  */
+/* (~53° at 50x). The path is integrated from θ so the plane's         */
+/* rotation is always the tangent of the drawn curve.                  */
 /* Tune the look with the constants below.                             */
 /* ------------------------------------------------------------------ */
 const MAX_MULTIPLIER = 50;                      // unchanged display cap from the original code
 const LN_MAX = Math.log(MAX_MULTIPLIER);
-const THETA_START = (60 * Math.PI) / 180;       // initial climb angle
-const THETA_GAIN = (24 * Math.PI) / 180;        // extra bend (60° -> ~84° asymptote)
-const THETA_TAU = 1.8;                          // how quickly it bends (in ln-multiplier units)
+const THETA_START = (20 * Math.PI) / 180;       // initial climb angle
+const THETA_GAIN = (38 * Math.PI) / 180;        // extra bend (20° -> ~58° asymptote)
+const THETA_TAU = 2.0;                          // how quickly it bends (in ln-multiplier units)
 const PLANE_ROTATION_OFFSET = 0;                // radians; adjust if plane.png is not drawn nose-right
 const PATH_STEPS = 56;
+const RAY_WEDGE = Math.PI / 12;                 // 15° light / 15° dark wedges
+const RAY_PERIOD = RAY_WEDGE * 2;               // pattern repeats every 30°, so wrapping is seamless
+const RAY_SPEED = (9 * Math.PI) / 180;          // background rotation, radians per second
+const PROP_FRAME_MS = 40;                       // propeller sprite swap interval while flying
+const smoothstep = (t: number) => { const x = Math.max(0, Math.min(1, t)); return x * x * (3 - 2 * x); };
 const thetaAt = (u: number) => THETA_START + THETA_GAIN * (1 - Math.exp(-u / THETA_TAU));
 const multiplierAt = (st: GameState) => st.phase === 'flying' && st.ts > 0
   ? Math.min(MAX_MULTIPLIER, Math.exp(st.growth * Math.max(0, (aviatorServerNow() - st.ts) / 1000)))
@@ -53,8 +58,8 @@ const Avatars: React.FC<{ names?: string[] }> = ({ names = ['a', 'b', 'c'] }) =>
 
 type PanelBet = { id?: string | number; panel: number; round_id: number; amount: number; auto_cashout?: number | null; cashout_multiplier?: number | null; payout?: number; status: string };
 type PanelKind = 'bet' | 'cancel' | 'cashout' | 'done';
-type PanelProps = { panel: 1 | 2; state: GameState; bet?: PanelBet; potentialRef: React.Ref<HTMLSpanElement>; onAction: (action: 'bet' | 'cancel' | 'cashout', panel: 1 | 2, amount: number, auto: number | null) => void; onAuto: (panel: 1 | 2, payload: AnyRow) => void; auto?: AnyRow };
-const BetPanel: React.FC<PanelProps> = ({ panel, state, bet, potentialRef, onAction, onAuto, auto }) => {
+type PanelProps = { panel: 1 | 2; phase: Phase; rid: number; wagering: boolean; bet?: PanelBet; potentialRef: React.Ref<HTMLSpanElement>; onAction: (action: 'bet' | 'cancel' | 'cashout', panel: 1 | 2, amount: number, auto: number | null) => void; onAuto: (panel: 1 | 2, payload: AnyRow) => void; auto?: AnyRow };
+const BetPanel = React.memo(function BetPanel({ panel, phase, rid, wagering, bet, potentialRef, onAction, onAuto, auto }: PanelProps) {
   const [amount, setAmount] = useState(panel === 1 ? 1000 : 100);
   const [mode, setMode] = useState<'Bet' | 'Auto'>('Bet');
   const [autoCashout, setAutoCashout] = useState('2.00');
@@ -66,19 +71,19 @@ const BetPanel: React.FC<PanelProps> = ({ panel, state, bet, potentialRef, onAct
 
   // The button is a pure function of (bet status, round, phase) so colour and label can never disagree.
   const status = bet?.status;
-  const flying = state.phase === 'flying';
-  const inCurrentRound = !!bet && bet.round_id === state.rid;
+  const flying = phase === 'flying';
+  const inCurrentRound = !!bet && bet.round_id === rid;
   // A bet that is still "pending" when its round takes off is treated as live so Cash Out appears instantly.
   const cashable = flying && inCurrentRound && (status === 'active' || status === 'pending');
   const cancellable = !cashable && (status === 'pending' || status === 'queued');
   const kind: PanelKind = cashable ? 'cashout' : cancellable ? 'cancel' : bet ? 'done' : 'bet';
   const label = kind === 'cashout' ? 'Cash Out' : kind === 'cancel' ? 'Cancel' : kind === 'bet' ? 'Bet'
     : status === 'won' ? 'Cashed Out' : status === 'lost' ? 'Round Lost' : 'Round Ended';
-  const canAct = state.wagering_enabled && kind !== 'done';
+  const canAct = wagering && kind !== 'done';
   const potential = kind === 'done'
     ? inr(status === 'won' ? Number(bet?.payout ?? 0) : Number(bet?.amount ?? 0))
     : kind === 'bet' ? inr(amount) : inr(Number(bet?.amount ?? 0));
-  const doAction = () => { if (!canAct) return; onAction(kind, panel, amount, mode === 'Auto' && autoCashout ? Number(autoCashout) : null); };
+  const doAction = () => { if (!canAct ) return; onAction(kind, panel, amount, mode === 'Auto' && autoCashout ? Number(autoCashout) : null); };
   const toggleAuto = (enabled: boolean) => { setAutoEnabled(enabled); onAuto(panel, { enabled, amount, auto_cashout: autoCashout ? Number(autoCashout) : null, stop_on_win: stopOnWin ? Number(stopOnWin) : null, stop_on_loss: stopOnLoss ? Number(stopOnLoss) : null, rounds: rounds ? Number(rounds) : null }); };
   return <section className="av-panel">
     <div className="av-seg av-seg-mode">{(['Bet', 'Auto'] as const).map(x => <button key={x} className={mode === x ? 'on' : ''} onClick={() => setMode(x)}>{x}</button>)}</div>
@@ -96,7 +101,19 @@ const BetPanel: React.FC<PanelProps> = ({ panel, state, bet, potentialRef, onAct
       <label>Rounds <input value={rounds} onChange={e => setRounds(e.target.value)} onBlur={() => autoEnabled && toggleAuto(true)} inputMode="numeric" /></label>
     </div>}
   </section>;
-};
+});
+
+type TableProps = { list: AnyRow[]; count: number; target: number; total: number; rid: number; connected: boolean };
+const BetsTable = React.memo(function BetsTable({ list, count, target, total, rid, connected }: TableProps) {
+  const names = list.map(b => b.u).filter(Boolean);
+  return <>
+    <div className="av-sum"><div><Avatars names={names} /><span className="av-count">{Math.min(count, target || count)}/{target || count} Bets{rid > 0 ? ` · Round #${rid}` : ''}</span></div><div className="av-total"><b>{inr(total)}</b><span>Total win INR</span></div></div>
+    <div className="av-progress"><i style={{ width: `${target ? Math.min(100, count / target * 100) : 0}%` }} /></div>
+    <div className="av-row av-row-head"><span>Player</span><span>Bet INR</span><span>X</span><span>Win INR</span></div>
+    {list.length === 0 && <div className="av-empty">{connected ? 'No bets in this round yet' : 'Loading bets…'}</div>}
+    {list.map((b, i) => <div key={b.id != null ? b.id : `${b.u}-${i}`} className={`av-row ${b.m ? 'won' : ''} ${b.simulated ? 'simulated' : ''}`}><span className="u"><i style={{ background: avatarBg(b.u) }} />{b.u ?? '—'}{b.simulated ? ' · Simulated' : ''}</span><span>{inr(Number(b.a))}</span><span>{b.m ? `${Number(b.m).toFixed(2)}x` : '—'}</span><span>{b.m ? inr(Number(b.p)) : '—'}</span></div>)}
+  </>;
+});
 
 export const AviatorPage: React.FC = () => {
   const { isAuthenticated, isLoading, wallet } = useAuth();
@@ -107,6 +124,7 @@ export const AviatorPage: React.FC = () => {
   const [tab, setTab] = useState('All Bets');
   const [mute, setMute] = useState(true);
   const [ping, setPing] = useState(0);
+  const [topLoading, setTopLoading] = useState(false);
   const stageCanvasRef = useRef<HTMLCanvasElement>(null);
   const multiplierTextRef = useRef<HTMLSpanElement>(null);
   const countdownBarRef = useRef<HTMLElement>(null);
@@ -120,6 +138,10 @@ export const AviatorPage: React.FC = () => {
   // Wins applied locally (own cash-out) that a slightly older server "bets" broadcast must not revert.
   const localWins = useRef(new Map<string, { m: number; p: number }>());
   const running = s.phase === 'flying';
+  const potentialSetters = useMemo(() => ({
+    1: (node: HTMLSpanElement | null) => { potentialRefs.current[1] = node; },
+    2: (node: HTMLSpanElement | null) => { potentialRefs.current[2] = node; },
+  }), []);
 
   const resync = useCallback(async () => {
     try {
@@ -160,21 +182,25 @@ export const AviatorPage: React.FC = () => {
     onClosed: () => {},
   });
 
-  /* ---------------------------- flight canvas ---------------------------- */
+  /* ------------------ stage canvas: rays + flight + plane ------------------ */
+  // One requestAnimationFrame loop for the whole page lifetime. It reads the latest round state from a ref,
+  // so it is never restarted by state updates and can never be duplicated.
   useEffect(() => {
     const canvas = stageCanvasRef.current;
     const context = canvas?.getContext('2d');
     if (!canvas || !context) return;
-    const plane = new Image();               // loaded once, so the plane never disappears on phase changes
-    plane.src = '/images/games/plane.png';
+    const planeA = new Image(); planeA.src = '/images/games/plane.png';    // propeller frame A (also the parked frame)
+    const planeB = new Image(); planeB.src = '/images/games/plane1.png';   // propeller frame B
+    const reduceMotion = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const wx = new Float64Array(PATH_STEPS + 1);
     const wy = new Float64Array(PATH_STEPS + 1);
     let width = 0, height = 0, frame = 0;
     let lastNow = performance.now();
     let prevPhase: Phase | null = null;
-    let crashAt = 0;
+    let crashAt = 0, waitAt = 0;
     let camScale = 0;
-    let last: { u: number; scale: number } | null = null;
+    let rayPhase = 0;                         // persists across rounds: the background never "restarts"
+    let last: { u: number; scale: number; pitch: number } | null = null;
 
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
@@ -189,9 +215,23 @@ export const AviatorPage: React.FC = () => {
     resize();
 
     const metrics = () => {
-      const planeW = Math.min(76, width * 0.17);
+      const planeW = Math.max(60, Math.min(112, width * 0.2));
       const pad = planeW * 0.55;
       return { planeW, pad, availW: Math.max(1, width - pad * 2), availH: Math.max(1, height - pad * 2) };
+    };
+    // Sunburst anchored at the bottom-left corner. Radius exceeds the stage diagonal and the pattern period
+    // is 30°, so the whole stage is always covered and the rotation wraps without any visible seam.
+    const drawRays = () => {
+      const radius = Math.hypot(width, height) * 1.05;
+      context.fillStyle = 'rgba(255,255,255,0.05)';
+      for (let k = -1; k <= 3; k++) {
+        const a0 = -Math.PI / 2 + rayPhase + k * RAY_PERIOD;
+        context.beginPath();
+        context.moveTo(0, height);
+        context.arc(0, height, radius, a0, a0 + RAY_WEDGE);
+        context.closePath();
+        context.fill();
+      }
     };
     // Integrate the heading angle (midpoint rule) into world-space points.
     const integrate = (u: number) => {
@@ -204,16 +244,16 @@ export const AviatorPage: React.FC = () => {
         wx[i] = x; wy[i] = y;
       }
     };
-    const draw = (u: number, scale: number, curveAlpha: number, planeAlpha: number, shift: number) => {
+    const drawFlight = (now: number, u: number, scale: number, curveAlpha: number, planeAlpha: number, shift: number, pitch: number, spin: boolean, slideX: number) => {
       const { planeW, pad } = metrics();
       const ox = pad, oy = height - pad;
       const line = new Path2D();
       line.moveTo(ox, oy);
       for (let i = 1; i <= PATH_STEPS; i++) line.lineTo(ox + wx[i] * scale, oy - wy[i] * scale);
       const ex = ox + wx[PATH_STEPS] * scale, ey = oy - wy[PATH_STEPS] * scale;
-      context.save();
-      context.globalAlpha = curveAlpha;
-      if (u > 0.0005) {
+      if (u > 0.0005 && curveAlpha > 0) {
+        context.save();
+        context.globalAlpha = curveAlpha;
         const area = new Path2D(line);
         area.lineTo(ex, oy); area.closePath();
         const gradient = context.createLinearGradient(0, ey, 0, oy);
@@ -222,20 +262,23 @@ export const AviatorPage: React.FC = () => {
         context.strokeStyle = '#e50539'; context.lineWidth = 3.5; context.lineCap = 'round'; context.lineJoin = 'round';
         context.shadowColor = 'rgba(229,5,57,.75)'; context.shadowBlur = 10;
         context.stroke(line);
-      }
-      context.restore();
-      if (planeAlpha > 0 && plane.complete && plane.naturalWidth) {
-        const ang = thetaAt(u);
-        const forward = planeW * 0.18 + shift;
-        const px = ex + Math.cos(ang) * forward, py = ey - Math.sin(ang) * forward;
-        const ph = planeW * plane.naturalHeight / plane.naturalWidth;
-        context.save();
-        context.globalAlpha = planeAlpha;
-        context.translate(px, py);
-        context.rotate(-ang + PLANE_ROTATION_OFFSET);
-        context.drawImage(plane, -planeW / 2, -ph / 2, planeW, ph);
         context.restore();
       }
+      if (planeAlpha <= 0) return;
+      const useB = spin && Math.floor(now / PROP_FRAME_MS) % 2 === 1 && planeB.complete && planeB.naturalWidth > 0;
+      const img = useB ? planeB : planeA;
+      if (!img.complete || !img.naturalWidth) return;
+      const ang = thetaAt(u);
+      const forward = planeW * 0.18 + shift;
+      const px = ex + Math.cos(ang) * forward + slideX, py = ey - Math.sin(ang) * forward;
+      const ph = planeW * img.naturalHeight / img.naturalWidth;
+      context.save();
+      context.globalAlpha = planeAlpha;
+      context.shadowColor = 'rgba(0,0,0,.55)'; context.shadowBlur = 8; context.shadowOffsetY = 3;
+      context.translate(px, py);
+      context.rotate(-pitch + PLANE_ROTATION_OFFSET);
+      context.drawImage(img, -planeW / 2, -ph / 2, planeW, ph);
+      context.restore();
     };
 
     const tick = (now: number) => {
@@ -245,12 +288,17 @@ export const AviatorPage: React.FC = () => {
       if (st.phase !== prevPhase) {
         if (st.phase === 'crashed') crashAt = now;
         if (st.phase === 'flying') camScale = 0;
-        if (st.phase === 'waiting') last = null;
+        if (st.phase === 'waiting') { last = null; waitAt = now; }
         prevPhase = st.phase;
       }
+      const flying = st.phase === 'flying' && st.ts > 0 && width > 0 && height > 0;
+      // Background spins only while a round is actually flying; it freezes on crash/waiting and resumes
+      // from the same angle on the next round.
+      if (flying && !reduceMotion) rayPhase = (rayPhase + dt * RAY_SPEED) % RAY_PERIOD;
       context.clearRect(0, 0, width, height);
+      drawRays();
 
-      if (st.phase === 'flying' && st.ts > 0 && width > 0 && height > 0) {
+      if (flying) {
         const elapsed = Math.max(0, (aviatorServerNow() - st.ts) / 1000);
         const u = Math.min(LN_MAX, st.growth * elapsed);
         const multiplier = Math.exp(u);
@@ -262,13 +310,15 @@ export const AviatorPage: React.FC = () => {
         integrate(u);
         const { availW, availH } = metrics();
         const fit = 0.98 * Math.min(availW / Math.max(wx[PATH_STEPS], 1e-3), availH / Math.max(wy[PATH_STEPS], 1e-3));
-        const base = availH * 0.5;                    // pixels per ln-unit before any zoom-out
+        const base = availW * 0.3;                    // pixels per ln-unit before any zoom-out
         if (camScale <= 0 || camScale > base) camScale = base;
         // Camera eases (frame-rate independent) so zooming out as the plane climbs never jumps.
         camScale += (Math.min(base, fit) - camScale) * (1 - Math.exp(-dt * 6));
         const scale = Math.min(camScale, fit);        // hard guarantee the plane stays inside the stage
-        last = { u, scale };
-        draw(u, scale, 1, 1, 0);
+        // Plane levels in from its parked (flat) pose over the first 0.6s of flight, then follows the tangent exactly.
+        const pitch = thetaAt(u) * smoothstep(elapsed / 0.6);
+        last = { u, scale, pitch };
+        drawFlight(now, u, scale, 1, 1, 0, pitch, true, 0);
 
         for (const panel of [1, 2] as const) {
           const payout = potentialRefs.current[panel];
@@ -276,12 +326,13 @@ export const AviatorPage: React.FC = () => {
           if (payout && stake > 0) payout.textContent = inr(stake * multiplier);
         }
       } else if (st.phase === 'crashed' && last && width > 0) {
-        // Plane accelerates away along its last heading and fades; the curve stays faintly visible.
+        // Propeller stops; plane accelerates away along its last heading and fades; curve stays faintly visible.
         const t = Math.min(1, (now - crashAt) / 900);
         integrate(last.u);
-        draw(last.u, last.scale, 1 - 0.55 * t, 1 - t, t * t * Math.max(width, height) * 0.9);
+        drawFlight(now, last.u, last.scale, 1 - 0.55 * t, 1 - t, t * t * Math.max(width, height) * 0.9, last.pitch, false, 0);
         rootRef.current?.classList.remove('av-high');
       } else {
+        // Waiting / preparing: plane is parked on the "runway", propeller still, sliding in after a crash.
         if (multiplierTextRef.current) multiplierTextRef.current.textContent = '1.00x';
         if (st.phase === 'waiting' && countdownBarRef.current) {
           const remaining = Math.max(0, (st.ends_ts - aviatorServerNow()) / 1000);
@@ -290,6 +341,11 @@ export const AviatorPage: React.FC = () => {
         }
         rootRef.current?.classList.remove('av-high');
         rootRef.current?.classList.remove('av-low');
+        if (width > 0 && height > 0 && st.phase !== 'crashed') {
+          const e = smoothstep((now - waitAt) / 600);
+          integrate(0);
+          drawFlight(now, 0, 0, 0, e, 0, 0, false, -(1 - e) * metrics().planeW * 1.2);
+        }
       }
       frame = requestAnimationFrame(tick);
     };
@@ -300,7 +356,7 @@ export const AviatorPage: React.FC = () => {
   useEffect(() => { if (!toast) return; const id = setTimeout(() => setToast(''), 3500); return () => clearTimeout(id); }, [toast]);
   // Top / Previous refresh when opened and again whenever a round ends or restarts, so they never go stale.
   const crashed = s.phase === 'crashed';
-  useEffect(() => { if (tab === 'Top') void aviatorService.top('day').then(r => setS(v => ({ ...v, top: (r?.data || r)?.top || [] }))).catch(() => {}); if (tab === 'Previous') void aviatorService.history().then(r => { const rows = (r?.data || r)?.rounds || []; setS(v => ({ ...v, history: rows.map((x: AnyRow) => Number(x.crash)) })); }).catch(() => {}); }, [tab, crashed]);
+  useEffect(() => { if (tab === 'Top') { setTopLoading(true); void aviatorService.top('day').then(r => setS(v => ({ ...v, top: (r?.data || r)?.top || [] }))).catch(() => {}).finally(() => setTopLoading(false)); } if (tab === 'Previous') void aviatorService.history().then(r => { const rows = (r?.data || r)?.rounds || []; setS(v => ({ ...v, history: rows.map((x: AnyRow) => Number(x.crash)) })); }).catch(() => {}); }, [tab, crashed]);
 
   const balance = s.conn ? s.balance : Number(wallet?.cash ?? wallet?.balance ?? 0);
   const idle = s.phase === 'waiting';
@@ -324,7 +380,7 @@ export const AviatorPage: React.FC = () => {
     });
   }, []);
 
-  const onPanelAction = async (action: 'bet' | 'cancel' | 'cashout', panel: 1 | 2, amount: number, autoCashout: number | null) => {
+  const onPanelAction = useCallback(async (action: 'bet' | 'cancel' | 'cashout', panel: 1 | 2, amount: number, autoCashout: number | null) => {
     if (actionLocks.current.has(panel)) return;          // silently ignore double-clicks while a request is in flight
     actionLocks.current.add(panel);
     const st = sRef.current;
@@ -407,26 +463,25 @@ export const AviatorPage: React.FC = () => {
     } finally {
       actionLocks.current.delete(panel);
     }
-  };
-  const onAuto = async (panel: 1 | 2, payload: AnyRow) => { try { await aviatorService.setAuto({ slot: panel, amount: Number(payload.amount ?? 100), enabled: !!payload.enabled, auto_cashout: payload.auto_cashout ?? null, stop_on_win: payload.stop_on_win ?? null, stop_on_loss: payload.stop_on_loss ?? null, rounds: payload.rounds ?? null }); await resync(); } catch (e: any) { setToast(e?.message || 'Auto bet settings could not be saved.'); } };
+  }, [sendSocketAction, patchWin, resync]);
+  const onAuto = useCallback(async (panel: 1 | 2, payload: AnyRow) => { try { await aviatorService.setAuto({ slot: panel, amount: Number(payload.amount ?? 100), enabled: !!payload.enabled, auto_cashout: payload.auto_cashout ?? null, stop_on_win: payload.stop_on_win ?? null, stop_on_loss: payload.stop_on_loss ?? null, rounds: payload.rounds ?? null }); await resync(); } catch (e: any) { setToast(e?.message || 'Auto bet settings could not be saved.'); } }, [resync]);
   if (isLoading || !isAuthenticated) return <div className="min-h-[60vh]" />;
   const names = s.list.map(b => b.u).filter(Boolean);
   return <main ref={rootRef} className="aviator-page">
     <div className="aviator-shell">
       <header className="av-header"><div className="av-logo">Aviator</div><div className="av-balance"><span className="av-ping" title="WebSocket round-trip time">{ping} ms</span><b>{inr(balance)}</b><button aria-label={mute ? 'Enable sound' : 'Mute sound'} onClick={() => setMute(v => !v)}>{mute ? '♪̸' : '♪'}</button></div></header>
       <div className="av-history" aria-label="Recent multipliers">{s.history.slice(0, 8).map((m, i) => <span key={`${s.rid}-${i}`} className={multColor(m)}>{m.toFixed(2)}x</span>)}<button className="av-history-more" aria-label="Round history" onClick={() => setTab('Previous')}>···</button></div>
-      <section className={`av-stage ${running ? 'flying' : ''} ${s.phase === 'crashed' ? 'crashed' : ''}`}><div className="av-rays" />{running && <div className="av-glow" />}
+      <section className={`av-stage ${running ? 'flying' : ''} ${s.phase === 'crashed' ? 'crashed' : ''}`}>{running && <div className="av-glow" />}
         <canvas ref={stageCanvasRef} className="av-canvas" aria-label="Live Aviator flight curve" />
         {idle && <div className="av-center av-wait"><div className="av-wordmark">Aviator</div><div className="av-wait-text">WAITING FOR NEXT ROUND</div><div className="av-bar"><i ref={countdownBarRef} style={{ width: '0%' }} /></div></div>}
         {running && <div className="av-center av-mult"><span ref={multiplierTextRef}>1.00x</span></div>}{s.phase === 'crashed' && <div className="av-center av-away"><span>FLEW AWAY!</span><strong>{(s.crash || 1).toFixed(2)}x</strong></div>}
-        {idle && <div className="av-plane" aria-hidden="true"><img className="f1" src="/images/games/plane.png" alt="" draggable={false} /><img className="f2" src="/images/games/plane1.png" alt="" draggable={false} /></div>}
         <div className="av-online"><Avatars names={names} /><span>{s.online}</span></div>{connectionStatus !== 'connected' && <div className={`av-conn ${connectionStatus}`} role="status">{connectionStatus === 'connecting' ? 'Connecting…' : connectionStatus === 'reconnecting' ? 'Reconnecting…' : 'Connection rejected'}</div>}
       </section>
-      <div className="av-panels">{([1, 2] as const).map(panel => { const bets = s.mine.filter(b => b.panel === panel && b.round_id >= s.rid && b.status !== 'cancelled'); const bet = bets.find(b => b.round_id === s.rid && b.status === 'active') || bets.find(b => b.status === 'queued') || bets.find(b => b.round_id === s.rid && ['pending', 'active'].includes(b.status)) || bets[0]; return <BetPanel key={panel} panel={panel} state={s} potentialRef={node => { potentialRefs.current[panel] = node; }} bet={bet as PanelBet | undefined} onAction={onPanelAction} onAuto={onAuto} auto={s.auto_bets.find(b => b.slot === panel)} />; })}</div>
+      <div className="av-panels">{([1, 2] as const).map(panel => { const bets = s.mine.filter(b => b.panel === panel && b.round_id >= s.rid && b.status !== 'cancelled'); const bet = bets.find(b => b.round_id === s.rid && b.status === 'active') || bets.find(b => b.status === 'queued') || bets.find(b => b.round_id === s.rid && ['pending', 'active'].includes(b.status)) || bets[0]; return <BetPanel key={panel} panel={panel} phase={s.phase} rid={s.rid} wagering={s.wagering_enabled} potentialRef={potentialSetters[panel]} bet={bet as PanelBet | undefined} onAction={onPanelAction} onAuto={onAuto} auto={s.auto_bets.find(b => b.slot === panel)} />; })}</div>
       <section className="av-bets"><div className="av-seg av-seg-tabs">{['All Bets', 'Previous', 'Top'].map(x => <button key={x} className={tab === x ? 'on' : ''} onClick={() => setTab(x)}>{x}</button>)}</div>
-        {tab === 'All Bets' && <><div className="av-sum"><div><Avatars names={names} /><span className="av-count">{Math.min(s.count, s.target || s.count)}/{s.target || s.count} Bets</span></div><div className="av-total"><b>{inr(s.total)}</b><span>Total win INR</span></div></div><div className="av-progress"><i style={{ width: `${s.target ? Math.min(100, s.count / s.target * 100) : 0}%` }} /></div><div className="av-row av-row-head"><span>Player</span><span>Bet INR</span><span>X</span><span>Win INR</span></div>{s.list.map((b, i) => <div key={b.id != null ? b.id : `${b.u}-${i}`} className={`av-row ${b.m ? 'won' : ''} ${b.simulated ? 'simulated' : ''}`}><span className="u"><i style={{ background: avatarBg(b.u) }} />{b.u}{b.simulated ? ' · Simulated' : ''}</span><span>{inr(Number(b.a))}</span><span>{b.m ? `${Number(b.m).toFixed(2)}x` : '—'}</span><span>{b.m ? inr(Number(b.p)) : '—'}</span></div>)}</>}
+        {tab === 'All Bets' && <BetsTable list={s.list} count={s.count} target={s.target} total={s.total} rid={s.rid} connected={s.conn} />}
         {tab === 'Previous' && <div className="av-prev">{s.history.map((m, i) => <span key={i} className={multColor(m)}>{m.toFixed(2)}x</span>)}{s.mine.map((b, i) => <div className="av-row" key={b.id || i}><span className="u">You · Round {b.round_id}</span><span>{inr(b.amount)}</span><span>{b.cashout_multiplier ? `${Number(b.cashout_multiplier).toFixed(2)}x` : b.status}</span><span>{inr(b.payout)}</span></div>)}</div>}
-        {tab === 'Top' && (s.top.length ? s.top.map((w, i) => <div key={i} className="av-row"><span className="u"><i style={{ background: avatarBg(w.u) }} />{w.u}</span><span>{inr(w.amount)}</span><span>{Number(w.m).toFixed(2)}x</span><span>{inr(w.p)}</span></div>) : <div className="av-empty">No winners yet</div>)}
+        {tab === 'Top' && (s.top.length ? s.top.map((w, i) => <div key={i} className="av-row"><span className="u"><i style={{ background: avatarBg(w.u) }} />{w.u}</span><span>{inr(w.amount)}</span><span>{Number(w.m).toFixed(2)}x</span><span>{inr(w.p)}</span></div>) : <div className="av-empty">{topLoading ? 'Loading winners…' : 'No winners yet'}</div>)}
       </section><footer className="av-footer">Simulated player activity · <a href="/responsible-gambling">Responsible Gambling</a></footer>
     </div>{toast && <div role="status" className="av-toast">{toast}</div>}
   </main>;
