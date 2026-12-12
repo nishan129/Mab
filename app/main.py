@@ -44,7 +44,8 @@ from app.services.cricket_live_stream import (exchange_router as cricket_exchang
 from app.services.game_service import GameService
 from app.services.aviator_games import (router as aviator_router, ws_router as aviator_ws_router,
     start_game_loop, stop_game_loop, start_event_fanout, stop_event_fanout)
-from app.services.aviator_engine import engine_mode as aviator_engine_mode
+from app.services.aviator_engine import (engine_mode as aviator_engine_mode,
+    engine_status as aviator_engine_status, monitor_worker_leader)
 from app.core.websocket_manager import ws_manager
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
@@ -131,11 +132,17 @@ async def lifespan(app: FastAPI):
     aviator_mode = aviator_engine_mode()
     aviator_task = None
     aviator_fanout_task = None
+    aviator_leader_monitor_task = None
+    logger.info("startup.aviator_config engine_mode=%s wallet_mode=%s",
+        aviator_mode, settings.AVIATOR_WALLET_MODE)
     if not settings.TESTING:
         if aviator_mode == "api":
             aviator_task = start_game_loop()
         elif aviator_mode == "worker":
             aviator_fanout_task = start_event_fanout()
+            aviator_leader_monitor_task = asyncio.create_task(
+                monitor_worker_leader(lambda: ws_manager._redis),
+                name="aviator-worker-leader-monitor")
     try:
         yield
     finally:
@@ -156,6 +163,12 @@ async def lifespan(app: FastAPI):
             await stop_game_loop(aviator_task)
         if aviator_fanout_task:
             await stop_event_fanout(aviator_fanout_task)
+        if aviator_leader_monitor_task:
+            aviator_leader_monitor_task.cancel()
+            try:
+                await aviator_leader_monitor_task
+            except asyncio.CancelledError:
+                pass
         await ws_manager.stop()
         engine.dispose()
 
@@ -239,7 +252,8 @@ async def health_check():
     return {
         "status": "HEALTHY",
         "version": settings.VERSION,
-        "timestamp": int(time.time() * 1000)
+        "timestamp": int(time.time() * 1000),
+        "aviator": aviator_engine_status(),
     }
 
 

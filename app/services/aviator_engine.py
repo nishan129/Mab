@@ -12,6 +12,7 @@ from typing import Any
 
 from app.services import aviator_fair, aviator_redis
 from app.services.aviator_persistence import consume_stream, persist_engine_epoch
+from app.config import settings
 
 logger = logging.getLogger("sat_gaming.aviator.engine")
 BETTING_SECONDS = 5.0
@@ -23,11 +24,61 @@ EventHandler = Callable[[dict], Awaitable[None]]
 
 _RENEW_SCRIPT = "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('EXPIRE', KEYS[1], ARGV[2]) else return 0 end"
 _RELEASE_SCRIPT = "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end"
+_worker_leader_state = "not_monitored"
+
+
 def engine_mode() -> str:
-    mode = os.getenv("AVIATOR_ENGINE_MODE", "api").strip().lower()
-    if mode not in {"api", "worker", "off"}:
-        raise RuntimeError("AVIATOR_ENGINE_MODE must be api, worker, or off")
-    return mode
+    return settings.AVIATOR_ENGINE_MODE
+
+
+def engine_status() -> dict[str, str]:
+    mode = engine_mode()
+    leader = _worker_leader_state if mode == "worker" else "not_applicable"
+    return {"engine_mode": mode, "wallet_mode": settings.AVIATOR_WALLET_MODE,
+        "worker_leader": leader}
+
+
+def worker_leader_gauges(state: str) -> dict[str, float]:
+    return {
+        "aviator_engine_worker_leader_active": 1.0 if state == "active" else 0.0,
+        "aviator_engine_redis_reachable": 0.0 if state == "redis_unreachable" else 1.0,
+    }
+
+
+async def read_worker_leader_state(redis) -> str:
+    """Return a secret-free worker lease status suitable for health and metrics."""
+    if redis is None:
+        return "redis_unreachable"
+    try:
+        return "active" if await redis.get(aviator_redis.LEADER_KEY) else "missing"
+    except Exception:
+        return "redis_unreachable"
+
+
+async def check_worker_leader(redis_provider, prior: str | None = None) -> str:
+    """Refresh the safe leader gauge and emit a log only when its state changes."""
+    global _worker_leader_state
+    state = await read_worker_leader_state(redis_provider())
+    _worker_leader_state = state
+    try:
+        from app.workers.metrics import publish
+        await asyncio.to_thread(publish, "aviator_engine", worker_leader_gauges(state))
+    except Exception:
+        logger.exception("Could not publish Aviator worker leader status")
+    if state != prior:
+        if state == "active":
+            logger.info("Aviator worker leader status=active")
+        else:
+            logger.warning("Aviator worker leader status=%s; no scheduler authority is confirmed", state)
+    return state
+
+
+async def monitor_worker_leader(redis_provider, interval_seconds: float = 5.0) -> None:
+    """Warn and publish a gauge while API fan-out is configured for worker mode."""
+    prior = None
+    while True:
+        prior = await check_worker_leader(redis_provider, prior)
+        await asyncio.sleep(interval_seconds)
 
 
 def _bytes(value: Any) -> str:

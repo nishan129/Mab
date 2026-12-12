@@ -40,7 +40,8 @@ class Settings(BaseSettings):
     OUTBOX_LOTTERY_SETTLEMENT_ENABLED: bool | None = None
     OUTBOX_CRICKET_SETTLEMENT_ENABLED: bool = False
     OUTBOX_WALLET_STATUS_ENABLED: bool = False
-    AVIATOR_WALLET_MODE: str = "main"
+    AVIATOR_ENGINE_MODE: str = "api"
+    AVIATOR_WALLET_MODE: str = "legacy"
     EPOCH_ENFORCEMENT_ENABLED: bool = False
     IDEMPOTENCY_ENABLED: bool = False
     IDEMPOTENCY_RETENTION_HOURS: int = 24 * 7
@@ -55,12 +56,24 @@ class Settings(BaseSettings):
     LOTTERY_WORKER_INTERVAL_SECONDS: float = 1.0
     CRICKET_WORKER_INTERVAL_SECONDS: int = 1800
 
+    @field_validator("AVIATOR_ENGINE_MODE", mode="before")
+    @classmethod
+    def validate_aviator_engine_mode(cls, value):
+        mode = str(value).strip().lower()
+        if mode not in {"api", "worker", "off"}:
+            raise ValueError(
+                f"AVIATOR_ENGINE_MODE={value!r} is invalid; allowed values: api, worker, off"
+            )
+        return mode
+
     @field_validator("AVIATOR_WALLET_MODE", mode="before")
     @classmethod
     def validate_aviator_wallet_mode(cls, value):
         mode = str(value).strip().lower()
         if mode not in {"legacy", "main"}:
-            raise ValueError("AVIATOR_WALLET_MODE must be 'legacy' or 'main'")
+            raise ValueError(
+                f"AVIATOR_WALLET_MODE={value!r} is invalid; allowed values: legacy, main"
+            )
         return mode
     
     # CORS

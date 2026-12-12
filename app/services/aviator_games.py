@@ -44,6 +44,16 @@ ws_router = APIRouter(tags=["Aviator"])
 logger = logging.getLogger("sat_gaming.aviator")
 
 
+def _main_bet_unavailable_reason(engine_mode: str, leader_state: str | None = None) -> str | None:
+    if engine_mode == "off":
+        return "engine_mode_off"
+    if leader_state == "redis_unreachable":
+        return "redis_unreachable"
+    if leader_state is not None and leader_state != "active":
+        return "no_active_leader"
+    return None
+
+
 @router.get("/ws-ticket")
 def aviator_ws_ticket(user: User = Depends(get_current_user)):
     """Issue a brief-lived credential for browser WebSockets to the Render host."""
@@ -1252,12 +1262,20 @@ def _prepare_main_bet(user_id: int, data: dict, slot: int, key: str) -> dict:
         round_row = db.execute(select(aviator_persistence.AviatorRedisRound)
             .order_by(aviator_persistence.AviatorRedisRound.round_id.desc()).limit(1)).scalars().first()
         if round_row is None or round_row.state not in {"BETTING", "RUNNING", "CRASHED"}:
+            logger.warning("Aviator main bet unavailable user_id=%s reason=durable_round_missing_or_invalid",
+                user_id)
             return {"ok": False, "error": "Aviator round state is unavailable; bet was not placed."}
         target_round = round_row.round_id if round_row.state == "BETTING" else round_row.round_id + 1
         authority = db.execute(select(aviator_persistence.AviatorEngineEpoch)
             .where(aviator_persistence.AviatorEngineEpoch.id == 1)).scalars().first()
-        if authority is None or not authority.wallet_stream_anchor:
-            return {"ok": False, "error": "Aviator round authority is unavailable; bet was not placed."}
+        if authority is None:
+            logger.error("Aviator main bet unavailable user_id=%s reason=durable_epoch_row_missing",
+                user_id)
+            return {"ok": False, "error": "Aviator is temporarily unavailable. Please retry."}
+        if not authority.wallet_stream_anchor:
+            logger.error("Aviator main bet unavailable user_id=%s reason=wallet_stream_anchor_missing epoch=%s",
+                user_id, int(authority.epoch))
+            return {"ok": False, "error": "Aviator is temporarily unavailable. Please retry."}
         existing = db.execute(select(AviatorBet.id).where(AviatorBet.user_id == user_id,
             AviatorBet.round_id == target_round, AviatorBet.panel == slot)).scalar_one_or_none()
         if existing is not None:
@@ -1351,12 +1369,24 @@ async def _timed_aviator_lua(awaitable, action: str, mode: str):
             logger.exception("Could not record Aviator Redis Lua timing action=%s", action)
 
 
-async def _main_mode_bet(user_id: int, data: dict, slot: int, request_key: str) -> dict:
+async def _main_mode_bet(user_id: int, data: dict, slot: int, request_key: str,
+        *, allow_replay: bool = False) -> dict:
     if user_id <= 0:
         return {"ok": False, "error": "Sign in to bet with Main Balance."}
     redis = ws_manager._redis
-    if redis is None:
-        return {"ok": False, "error": "Aviator is reconnecting to Redis. Bet rejected; no Main Balance debit was made."}
+    if not allow_replay:
+        leader_state = (await aviator_engine.read_worker_leader_state(redis)
+            if redis is not None else "redis_unreachable")
+        reason = _main_bet_unavailable_reason(settings.AVIATOR_ENGINE_MODE, leader_state)
+        if reason:
+            logger.warning("Aviator main bet rejected user_id=%s engine_mode=%s reason=%s",
+                user_id, settings.AVIATOR_ENGINE_MODE, reason)
+            message = ("Aviator is reconnecting to Redis. Bet rejected; no Main Balance debit was made."
+                if reason == "redis_unreachable" else "Aviator is temporarily unavailable. Please retry.")
+            return {"ok": False, "error": message}
+    elif redis is None:
+        # An idempotent replay needs no Redis action; return its durable result.
+        redis = None
     try:
         prepared = await asyncio.to_thread(_prepare_main_bet, user_id, data, slot, request_key)
     except (ValueError, ArithmeticError) as exc:
@@ -1384,11 +1414,22 @@ async def _main_mode_bet(user_id: int, data: dict, slot: int, request_key: str) 
             expected_epoch=int(prepared["_expected_epoch"]), balance_minor=int(prepared["_balance_minor"]),
             balance_before_minor=int(prepared["_balance_before_minor"]),
             stream_anchor=prepared["_wallet_stream_anchor"]), "bet", "main")
-    except Exception:
-        logger.exception("Main-mode Aviator Redis registration failed user=%s", user_id)
+    except Exception as exc:
+        logger.warning("Main-mode Aviator Redis registration failed user_id=%s reason=redis_error error_type=%s",
+            user_id, type(exc).__name__)
         redis_result = {"ok": False, "error": "Aviator registration failed or timed out."}
     if not redis_result.get("ok"):
-        message = f"{redis_result.get('error', 'Redis rejected the bet')}. The stake was refunded."
+        redis_error = str(redis_result.get("error", ""))
+        if redis_error == "stale_epoch":
+            logger.warning("Aviator main bet registration rejected user_id=%s reason=stale_epoch",
+                user_id)
+        elif "event history" in redis_error.lower():
+            logger.error("Aviator main bet registration rejected user_id=%s reason=event_history_unavailable",
+                user_id)
+        else:
+            logger.warning("Aviator main bet registration rejected user_id=%s reason=redis_rejected",
+                user_id)
+        message = "Aviator bet was not accepted; the stake was refunded. Please retry."
         registration_state = "unknown" if "timed out" in str(redis_result.get("error", "")).lower() else "rejected"
         try:
             failed = await asyncio.to_thread(_refund_main_bet, user_id, request_key, prepared, message,
@@ -1680,7 +1721,8 @@ async def _redis_player_action(user_id: int, data: dict) -> dict:
     try:
         if action == "bet":
             if wallet_mode == "main" or prior_is_main:
-                return await _main_mode_bet(user_id, data, slot, request_key)
+                return await _main_mode_bet(user_id, data, slot, request_key,
+                    allow_replay=prior_is_main)
             if user_id > 0 and await asyncio.to_thread(_current_main_bet, user_id, slot):
                 return {"ok": False, "error": "This slot has an unsettled Main Balance bet."}
         elif action == "cancel":

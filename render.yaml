@@ -322,8 +322,12 @@ envVarGroups:
         value: "false"
       - key: IDEMPOTENCY_RETENTION_HOURS
         value: "168"
+      # Aviator scheduler accepts api|worker|off; API instances fan out while the worker owns rounds.
       - key: AVIATOR_ENGINE_MODE
         value: worker
+      # Aviator wallet accepts legacy|main; main is staging-only until its production gate is approved.
+      - key: AVIATOR_WALLET_MODE
+        value: legacy
       - key: AVIATOR_IDEMPOTENCY_ENABLED
         value: "false"
 
@@ -416,8 +420,12 @@ envVarGroups:
     envVars:
       - key: ENVIRONMENT
         value: production
+      # Aviator scheduler accepts api|worker|off; this service runs the worker contender.
       - key: AVIATOR_ENGINE_MODE
         value: worker
+      # Aviator wallet accepts legacy|main; main is staging-only until its production gate is approved.
+      - key: AVIATOR_WALLET_MODE
+        value: legacy
       - key: DB_POOL_SIZE
         value: "1"
       - key: DB_MAX_OVERFLOW

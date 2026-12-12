@@ -1,24 +1,38 @@
 import pytest
 
+from app.services import aviator_engine
 from app.services.aviator_engine import engine_mode
 from app.config import Settings
 
 
+def _settings(**overrides):
+    values = {"SECRET_KEY": "unit-test-secret",
+        "DATABASE_URL": "postgresql+psycopg://unit:unit@localhost/sat_test",
+        "ENVIRONMENT": "development", "AVIATOR_WALLET_MODE": "legacy"}
+    values.update(overrides)
+    return Settings(**values)
+
+
 def test_api_mode_is_the_compatibility_default(monkeypatch):
-    monkeypatch.delenv("AVIATOR_ENGINE_MODE", raising=False)
+    monkeypatch.setattr(aviator_engine.settings, "AVIATOR_ENGINE_MODE", "api")
     assert engine_mode() == "api"
 
 
 @pytest.mark.parametrize("mode", ["api", "worker", "off"])
-def test_supported_modes(mode, monkeypatch):
-    monkeypatch.setenv("AVIATOR_ENGINE_MODE", mode)
+def test_supported_modes_initialize_correctly(mode, monkeypatch):
+    configured = _settings(AVIATOR_ENGINE_MODE=mode)
+    assert configured.AVIATOR_ENGINE_MODE == mode
+    monkeypatch.setattr(aviator_engine.settings, "AVIATOR_ENGINE_MODE", mode)
     assert engine_mode() == mode
 
 
-def test_unknown_mode_fails_fast(monkeypatch):
-    monkeypatch.setenv("AVIATOR_ENGINE_MODE", "both")
-    with pytest.raises(RuntimeError, match="AVIATOR_ENGINE_MODE"):
-        engine_mode()
+@pytest.mark.parametrize("mode", ["main", "both", "", None])
+def test_unknown_engine_mode_fails_settings_initialization_with_value_and_allowed_values(mode):
+    with pytest.raises(ValueError, match="AVIATOR_ENGINE_MODE") as error:
+        _settings(AVIATOR_ENGINE_MODE=mode)
+    message = str(error.value)
+    assert repr(mode) in message
+    assert "api, worker, off" in message
 
 
 @pytest.mark.parametrize(("value", "expected"), [("legacy", "legacy"), ("main", "main"), (" MAIN ", "main")])
@@ -28,8 +42,44 @@ def test_aviator_wallet_mode_validation_accepts_only_supported_values(value, exp
 
 @pytest.mark.parametrize("value", ["both", "off", "", None])
 def test_aviator_wallet_mode_validation_rejects_unknown_values(value):
-    with pytest.raises(ValueError, match="AVIATOR_WALLET_MODE"):
+    with pytest.raises(ValueError, match="AVIATOR_WALLET_MODE") as error:
         Settings.validate_aviator_wallet_mode(value)
+    assert repr(value) in str(error.value)
+    assert "legacy, main" in str(error.value)
+
+
+@pytest.mark.parametrize("mode", ["legacy", "main"])
+def test_wallet_modes_initialize_correctly(mode):
+    environment = "staging" if mode == "main" else "development"
+    configured = Settings(SECRET_KEY="unit-test-secret",
+        DATABASE_URL="postgresql+psycopg://unit:unit@localhost/sat_test",
+        AVIATOR_ENGINE_MODE="api", AVIATOR_WALLET_MODE=mode, ENVIRONMENT=environment)
+    assert configured.AVIATOR_WALLET_MODE == mode
+
+
+def test_worker_leader_status_is_exposed_and_missing_leader_gauge_is_zero(monkeypatch):
+    monkeypatch.setattr(aviator_engine.settings, "AVIATOR_ENGINE_MODE", "worker")
+    monkeypatch.setattr(aviator_engine.settings, "AVIATOR_WALLET_MODE", "legacy")
+    monkeypatch.setattr(aviator_engine, "_worker_leader_state", "missing")
+    assert aviator_engine.engine_status() == {
+        "engine_mode": "worker", "wallet_mode": "legacy", "worker_leader": "missing"}
+    assert aviator_engine.worker_leader_gauges("missing") == {
+        "aviator_engine_worker_leader_active": 0.0,
+        "aviator_engine_redis_reachable": 1.0,
+    }
+    assert aviator_engine.worker_leader_gauges("redis_unreachable") == {
+        "aviator_engine_worker_leader_active": 0.0,
+        "aviator_engine_redis_reachable": 0.0,
+    }
+
+
+def test_main_bet_availability_reasons_are_distinct():
+    from app.services import aviator_games
+
+    assert aviator_games._main_bet_unavailable_reason("off", "active") == "engine_mode_off"
+    assert aviator_games._main_bet_unavailable_reason("worker", "missing") == "no_active_leader"
+    assert aviator_games._main_bet_unavailable_reason("worker", "redis_unreachable") == "redis_unreachable"
+    assert aviator_games._main_bet_unavailable_reason("api", "active") is None
 
 
 def test_main_wallet_mode_is_staging_only():

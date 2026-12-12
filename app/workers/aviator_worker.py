@@ -22,6 +22,8 @@ async def main() -> None:
     stopping = install_shutdown_handlers()
     health_task = asyncio.create_task(heartbeat("aviator", stopping))
     mode = engine_mode()
+    logger.info("startup.aviator_config engine_mode=%s wallet_mode=%s",
+        mode, settings.AVIATOR_WALLET_MODE)
     if mode != "worker":
         logger.info("Aviator worker is standby because AVIATOR_ENGINE_MODE=%s", mode)
         await stopping.wait()
