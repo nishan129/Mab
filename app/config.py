@@ -40,7 +40,7 @@ class Settings(BaseSettings):
     OUTBOX_LOTTERY_SETTLEMENT_ENABLED: bool | None = None
     OUTBOX_CRICKET_SETTLEMENT_ENABLED: bool = False
     OUTBOX_WALLET_STATUS_ENABLED: bool = False
-    AVIATOR_WALLET_MODE: str = "legacy"
+    AVIATOR_WALLET_MODE: str = "main"
     EPOCH_ENFORCEMENT_ENABLED: bool = False
     IDEMPOTENCY_ENABLED: bool = False
     IDEMPOTENCY_RETENTION_HOURS: int = 24 * 7
