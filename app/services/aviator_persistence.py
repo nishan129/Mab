@@ -52,7 +52,9 @@ async def verify_wallet_stream_anchor(redis, anchor: str | None = None) -> bool:
         if isinstance(raw, bytes):
             raw = raw.decode()
         event = json.loads(raw or "{}")
-        return str(event.get("event_id")) == event_id
+        # Legacy stream records may not carry an event_id; the Redis stream ID
+        # is their stable unique identifier throughout Aviator projection.
+        return str(event.get("event_id") or stream_id) == event_id
     except Exception:
         logger.exception("Aviator wallet decision stream anchor validation failed")
         return False

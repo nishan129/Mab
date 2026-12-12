@@ -81,9 +81,9 @@ async def bootstrap_stream_anchor(redis: Redis) -> str:
         if isinstance(raw, bytes):
             raw = raw.decode()
         event = json.loads(raw)
-        event_id = str(event.get("event_id") or "")
-        if not event_id:
-            raise RuntimeError("First Aviator stream event has no unique event id")
+        # Older Aviator round-history records predate event_id. Redis stream IDs
+        # are unique and are already the projection/repair fallback for those rows.
+        event_id = str(event.get("event_id") or stream_id)
         anchor = f"{stream_id}|{event_id}"
         created = await redis.set(aviator_redis.WALLET_STREAM_ANCHOR_KEY, anchor, nx=True)
         if not created:

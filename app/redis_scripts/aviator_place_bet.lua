@@ -15,7 +15,7 @@ if wallet_mode == 'main' then
   local anchor_raw
   for i=1,#anchor_fields,2 do if anchor_fields[i] == 'event' then anchor_raw = anchor_fields[i+1] end end
   local anchor_ok, anchor_record = pcall(cjson.decode, anchor_raw or '')
-  if not anchor_ok or anchor_record.event_id ~= anchor_event then
+  if not anchor_ok or (anchor_record.event_id or anchor_rows[1][1]) ~= anchor_event then
     return cjson.encode({ok=false, error='Main-wallet event history is unavailable'})
   end
 end

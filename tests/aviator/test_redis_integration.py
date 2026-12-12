@@ -32,6 +32,36 @@ async def _main_stream_anchor(redis) -> str:
 
 
 @pytest.mark.asyncio
+async def test_main_mode_bootstrap_and_lua_accept_legacy_stream_record_without_event_id(monkeypatch):
+    from redis.asyncio import Redis
+    from app.services.aviator_persistence import verify_wallet_stream_anchor
+    from app.workers import aviator_wallet_repair
+
+    redis = Redis.from_url(_test_redis_url(), decode_responses=True)
+    try:
+        await redis.flushdb()
+        await ar.preload_scripts(redis)
+        await redis.set(ar.PROJECTION_LAG_KEY, 0, ex=10)
+        monkeypatch.setattr(aviator_wallet_repair, "_anchor_from_db", lambda: None)
+        monkeypatch.setattr(aviator_wallet_repair, "_save_bootstrap_anchor", lambda anchor: anchor)
+        stream_id = await redis.xadd(f"{ar.PREFIX}stream:events", {"event": '{"op":"crash"}'})
+        anchor = await aviator_wallet_repair.bootstrap_stream_anchor(redis)
+        assert anchor == f"{stream_id}|{stream_id}"
+        assert await verify_wallet_stream_anchor(redis, anchor)
+
+        await redis.set(ar.LEADER_KEY, "integration-leader:1", ex=30)
+        await redis.set(ar.LEADER_EPOCH_KEY, 1)
+        await redis.hset(ar.ROUND_KEY, mapping={"round_id": 77002, "state": "BETTING",
+            "start_ts": 0, "ends_ts": 9999999999999, "crash_point": "50", "epoch": 1})
+        await ar.set_wallet_balance(redis, 88002, 5000)
+        result = await ar.place_bet(redis, user_id=88002, panel=1, amount_minor=1000,
+            request_key="integration-legacy-stream-anchor")
+        assert result["ok"] is True
+    finally:
+        await redis.aclose()
+
+
+@pytest.mark.asyncio
 async def test_lua_wallet_idempotency_cancel_and_cashout_races():
     from redis.asyncio import Redis
 
