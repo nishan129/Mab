@@ -46,7 +46,7 @@ class Settings(BaseSettings):
     IDEMPOTENCY_RETENTION_HOURS: int = 24 * 7
     DB_ECHO: bool = False
     TESTING: bool = False
-    ENVIRONMENT: str = "development"
+    ENVIRONMENT: str = "staging"
     DB_POOL_SIZE: int = 3
     DB_MAX_OVERFLOW: int = 2
     DB_POOL_TIMEOUT: int = 10
