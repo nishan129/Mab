@@ -46,6 +46,11 @@ def _anchor_parts(anchor: str) -> tuple[str, str]:
     return stream_id, event_id
 
 
+def _stream_event_id(event: dict, stream_id: str) -> str:
+    """Use the Redis stream ID for older records without an embedded event ID."""
+    return str(event.get("event_id") or stream_id)
+
+
 def _save_bootstrap_anchor(anchor: str) -> str:
     with SessionLocal() as db:
         authority = db.execute(select(AviatorEngineEpoch).where(AviatorEngineEpoch.id == 1)
@@ -83,7 +88,7 @@ async def bootstrap_stream_anchor(redis: Redis) -> str:
         event = json.loads(raw)
         # Older Aviator round-history records predate event_id. Redis stream IDs
         # are unique and are already the projection/repair fallback for those rows.
-        event_id = str(event.get("event_id") or stream_id)
+        event_id = _stream_event_id(event, stream_id)
         anchor = f"{stream_id}|{event_id}"
         created = await redis.set(aviator_redis.WALLET_STREAM_ANCHOR_KEY, anchor, nx=True)
         if not created:
