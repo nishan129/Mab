@@ -1215,8 +1215,7 @@ def _current_main_bet(user_id: int, panel: int, round_id: int | None = None) -> 
         return db.execute(select(AviatorBet).where(AviatorBet.user_id == user_id,
             AviatorBet.panel == panel, AviatorBet.round_id.in_(round_ids),
             AviatorBet.wallet_mode == "main",
-            ((AviatorBet.status.in_(("pending", "queued", "active")))
-                | (AviatorBet.redis_registration_state == "unknown")))
+            AviatorBet.status.in_(("pending", "queued", "active")))
             .order_by(AviatorBet.round_id.desc()).limit(1)).scalars().first()
 
 
@@ -1298,9 +1297,28 @@ def _prepare_main_bet(user_id: int, data: dict, slot: int, key: str) -> dict:
             logger.error("Aviator main bet unavailable user_id=%s reason=wallet_stream_anchor_missing epoch=%s",
                 user_id, int(authority.epoch))
             return {"ok": False, "error": "Aviator is temporarily unavailable. Please retry."}
-        existing = db.execute(select(AviatorBet.id).where(AviatorBet.user_id == user_id,
-            AviatorBet.round_id == target_round, AviatorBet.panel == slot)).scalar_one_or_none()
-        if existing is not None:
+        existing_rows = db.execute(select(AviatorBet).where(AviatorBet.user_id == user_id,
+            AviatorBet.round_id == target_round, AviatorBet.panel == slot,
+            AviatorBet.status.in_(("pending", "queued", "active")))
+            .with_for_update()).scalars().all()
+        for existing in existing_rows:
+            if (existing.wallet_mode == "main"
+                    and existing.redis_registration_state in {"pending", "unknown"}):
+                return {"ok": False,
+                    "error": "A previous Aviator bet is still being verified. Please retry shortly."}
+            if existing.redis_registration_state == "rejected":
+                refunded = db.execute(select(WalletLedger.id).where(
+                    WalletLedger.reference_type == "AVIATOR_BET",
+                    WalletLedger.reference_id == str(existing.id),
+                    WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_REFUND.value)
+                    .limit(1)).scalar_one_or_none()
+                if refunded:
+                    existing.status = "cancelled"
+                    db.flush()
+                    continue
+                logger.error("Aviator rejected bet has no refund user_id=%s bet_id=%s",
+                    user_id, existing.id)
+                return {"ok": False, "error": "A previous Aviator bet is being repaired. Please retry shortly."}
             return {"ok": False, "error": "A bet already exists in this slot for that round."}
 
         bet_id = -(secrets.randbelow((1 << 62) - 1) + 1)
@@ -1378,6 +1396,33 @@ def _refund_main_bet(user_id: int, key: str, result: dict, error: str,
         return failure
 
 
+def _mark_main_bet_registration_unknown(user_id: int, key: str, result: dict,
+        error: str) -> dict:
+    """Keep a debited bet pending until repair resolves an ambiguous Redis timeout."""
+    bet_id = int(result["bet"]["id"])
+    with SessionLocal() as db:
+        wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)
+            .with_for_update()).scalars().first()
+        bet = db.execute(select(AviatorBet).where(AviatorBet.id == bet_id)
+            .with_for_update()).scalars().first()
+        action_row = db.execute(select(AviatorAction).where(AviatorAction.user_id == user_id,
+            AviatorAction.idempotency_key == key).with_for_update()).scalars().first()
+        if not wallet or not bet or not action_row or bet.wallet_mode != "main":
+            raise RuntimeError("Main-mode pending registration records are missing")
+        debit = db.execute(select(WalletLedger.id).where(WalletLedger.reference_type == "AVIATOR_BET",
+            WalletLedger.reference_id == str(bet_id),
+            WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_DEBIT.value).limit(1)).scalar_one_or_none()
+        if not debit:
+            raise RuntimeError("Main-mode pending registration has no wallet debit")
+        bet.redis_registration_state = "unknown"
+        pending = {**result, "ok": True, "state": "registration_pending",
+            "error": error, "balance": float(Decimal(wallet.cash_balance).quantize(CENT)),
+            "_main_state": "registration_pending"}
+        action_row.result = pending
+        db.commit()
+        return pending
+
+
 async def _timed_aviator_lua(awaitable, action: str, mode: str):
     started = time.perf_counter()
     try:
@@ -1406,6 +1451,12 @@ async def _main_mode_bet(user_id: int, data: dict, slot: int, request_key: str,
             message = ("Aviator is reconnecting to Redis. Bet rejected; no Main Balance debit was made."
                 if reason == "redis_unreachable" else "Aviator is temporarily unavailable. Please retry.")
             return {"ok": False, "error": message}
+        try:
+            from app.workers.aviator_wallet_repair import repair_stale_registration_for_slot
+            await repair_stale_registration_for_slot(redis, user_id, slot)
+        except Exception:
+            logger.exception("Aviator stale registration cleanup failed user_id=%s slot=%s",
+                user_id, slot)
     elif redis is None:
         # An idempotent replay needs no Redis action; return its durable result.
         redis = None
@@ -1425,6 +1476,7 @@ async def _main_mode_bet(user_id: int, data: dict, slot: int, request_key: str,
     if prepared.get("_main_state") == "registration_failed":
         balance = await asyncio.to_thread(_main_wallet_balance, user_id)
         return _public_main_result({**prepared, "balance": float(balance or 0)})
+    registration_unknown = False
     try:
         if len(aviator_redis._SHAS) != len(aviator_redis.ACTION_SCRIPTS):
             await aviator_redis.preload_scripts(redis)
@@ -1439,8 +1491,20 @@ async def _main_mode_bet(user_id: int, data: dict, slot: int, request_key: str,
     except Exception as exc:
         logger.warning("Main-mode Aviator Redis registration failed user_id=%s reason=redis_error error_type=%s",
             user_id, type(exc).__name__)
+        registration_unknown = True
         redis_result = {"ok": False, "error": "Aviator registration failed or timed out."}
     if not redis_result.get("ok"):
+        if registration_unknown:
+            try:
+                pending = await asyncio.to_thread(_mark_main_bet_registration_unknown, user_id,
+                    request_key, prepared,
+                    "Bet registration is being verified. Your stake is reserved until confirmation.")
+                await _push_wallet_updates([user_id], main_mode=True)
+                return _public_main_result(pending)
+            except Exception:
+                logger.exception("Could not persist pending Aviator registration user_id=%s", user_id)
+                return {"ok": False,
+                    "error": "Bet registration is being verified. Check your main balance before retrying."}
         redis_error = str(redis_result.get("error", ""))
         reason = _main_bet_registration_reason(redis_error)
         logger.log(logging.ERROR if reason == "event_history_unavailable" else logging.WARNING,
@@ -1460,7 +1524,9 @@ async def _main_mode_bet(user_id: int, data: dict, slot: int, request_key: str,
         result = await asyncio.to_thread(_complete_main_bet, user_id, request_key, prepared, redis_result)
     except Exception:
         logger.exception("Main-mode Aviator registration completion is pending user=%s", user_id)
-        result = {**prepared, "_main_state": "registration_pending"}
+        result = {**prepared, "state": "registration_pending",
+            "error": "Bet registration is being verified. Your stake is reserved until confirmation.",
+            "_main_state": "registration_pending"}
     balance = await asyncio.to_thread(_main_wallet_balance, user_id)
     result = {**result, "balance": float(balance or 0)}
     await _push_wallet_updates([user_id], main_mode=True)

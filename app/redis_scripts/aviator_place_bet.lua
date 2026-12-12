@@ -77,7 +77,12 @@ if old then
   if wallet_mode == 'main' and bet.wallet_mode == 'main' and tostring(bet.bet_id) == tostring(ARGV[13]) then
     return cjson.encode({ok=true, bet=bet, balance_minor=tonumber(ARGV[16]), replay=true})
   end
-  return cjson.encode({ok=false, error='Bet slot has already been used for this round'})
+  if wallet_mode == 'main' and
+     (bet.status == 'cancelled' or bet.status == 'won' or bet.status == 'lost') then
+    redis.call('HDEL', bets, field)
+  else
+    return cjson.encode({ok=false, error='Bet slot has already been used for this round'})
+  end
 end
 if wallet_mode == 'main' and redis.call('SISMEMBER', 'aviator:wallet:refunded_bets', tostring(ARGV[13])) == 1 then
   return cjson.encode({ok=false, error='This Main Balance bet was already refunded'})

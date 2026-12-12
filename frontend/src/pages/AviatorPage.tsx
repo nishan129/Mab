@@ -468,8 +468,10 @@ export const AviatorPage: React.FC = () => {
       }
       const disposition = actionState(result);
       if (disposition === 'pending') {
-        pendingCashoutVersion.current = mainWalletRef.current?.version ?? 0;
-        setCashoutCreditPending(true);
+        if (action === 'cashout') {
+          pendingCashoutVersion.current = mainWalletRef.current?.version ?? 0;
+          setCashoutCreditPending(true);
+        }
         setToast(actionMessage(result, action));
         void resync();
         void refreshMainWallet().catch(() => {});

@@ -39,6 +39,12 @@ test('cashout decided credit pending is distinct from completed and rejected act
   assert.equal(actionState({ ok: true }), 'completed');
 });
 
+test('ambiguous Main Balance bet registration stays pending instead of showing a false refund', () => {
+  const pending = { ok: true, state: 'registration_pending' };
+  assert.equal(actionState(pending), 'pending');
+  assert.match(actionMessage(pending, 'bet'), /stake is reserved/);
+});
+
 test('guest sees the sign-in prompt and no wager interface condition', () => {
   assert.equal(showLoginPrompt(false, false), true);
   assert.equal(showLoginPrompt(true, false), false);

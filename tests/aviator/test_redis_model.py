@@ -28,7 +28,7 @@ def test_preloads_aviator_scripts_for_evalsha():
     redis = RedisScriptFake()
     loaded = run_immediate(ar.preload_scripts(redis))
     assert set(loaded) == {"place_bet", "cashout", "cancel_bet", "promote_bets", "crash_round",
-        "acquire_leader", "open_round", "reconcile_leader_epoch"}
+        "acquire_leader", "open_round", "reconcile_leader_epoch", "claim_missing_registration"}
     assert len(redis.loaded) == len(ar.ACTION_SCRIPTS)
     assert all("redis.call" in script for script in redis.loaded)
 

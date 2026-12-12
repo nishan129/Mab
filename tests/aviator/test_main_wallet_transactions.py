@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
 from app.models.aviator import AviatorAction, AviatorBet
-from app.models.aviator_redis import AviatorEngineEpoch, AviatorRedisRound
+from app.models.aviator_redis import AviatorEngineEpoch, AviatorRedisRound, AviatorRedisWallet
 from app.models.user import User
 from app.models.wallet import Wallet, WalletEntryType, WalletLedger
 from app.services import aviator_games
@@ -87,6 +87,23 @@ def test_main_bet_debits_once_and_same_key_replay_returns_prior(main_wallet_play
         bet = db.get(AviatorBet, first["bet"]["id"])
         assert wallet.cash_balance == Decimal("9900.00")
         assert len(debits) == 1 and bet.wallet_mode == "main" and bet.status == "pending"
+        assert db.get(AviatorRedisWallet, user_id) is None
+
+
+def test_concurrent_same_key_main_bet_replay_debits_once(main_wallet_player):
+    factory, user_id, _rid = main_wallet_player
+    key = _key()
+    request = {"t": "bet", "slot": 1, "amount": "100.00", "idempotency_key": key}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: aviator_games._prepare_main_bet(
+            user_id, request, 1, key), range(2)))
+    assert all(result.get("ok") for result in results)
+    assert results[0]["bet"]["id"] == results[1]["bet"]["id"]
+    with factory() as db:
+        wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()
+        assert wallet.cash_balance == Decimal("9900.00")
+        assert db.query(WalletLedger).filter(WalletLedger.user_id == user_id,
+            WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_DEBIT.value).count() == 1
 
 
 def test_main_insufficient_balance_writes_no_ledger_or_bet(main_wallet_player):
@@ -157,6 +174,36 @@ def test_main_registration_rejection_refunds_once(main_wallet_player):
         refunds = db.execute(select(WalletLedger).where(WalletLedger.user_id == user_id,
             WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_REFUND.value)).scalars().all()
         assert wallet.cash_balance == Decimal("10000.00") and len(refunds) == 1
+    retry_key = _key()
+    retry = aviator_games._prepare_main_bet(user_id,
+        {"t": "bet", "slot": 1, "amount": "100.00", "idempotency_key": retry_key},
+        1, retry_key)
+    assert retry["ok"] is True
+    with factory() as db:
+        wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()
+        assert wallet.cash_balance == Decimal("9900.00")
+        assert db.query(WalletLedger).filter(WalletLedger.user_id == user_id,
+            WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_REFUND.value).count() == 1
+
+
+def test_unknown_registration_remains_pending_until_repair_resolution(main_wallet_player):
+    factory, user_id, _rid = main_wallet_player
+    key = _key()
+    request = {"t": "bet", "slot": 1, "amount": "100.00", "idempotency_key": key}
+    prepared = aviator_games._prepare_main_bet(user_id, request, 1, key)
+    pending = aviator_games._mark_main_bet_registration_unknown(user_id, key, prepared,
+        "Bet registration is being verified.")
+    replay = aviator_games._prepare_main_bet(user_id, request, 1, key)
+    with factory() as db:
+        wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()
+        bet = db.get(AviatorBet, prepared["bet"]["id"])
+        refunds = db.query(WalletLedger).filter(WalletLedger.user_id == user_id,
+            WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_REFUND.value).count()
+        assert pending["state"] == "registration_pending"
+        assert replay["_main_state"] == "registration_pending"
+        assert wallet.cash_balance == Decimal("9900.00")
+        assert bet.redis_registration_state == "unknown" and bet.status == "pending"
+        assert refunds == 0
 
 
 def test_main_cancel_refunds_once_and_persists_cancelled_bet(main_wallet_player):
@@ -179,6 +226,11 @@ def test_main_cancel_refunds_once_and_persists_cancelled_bet(main_wallet_player)
             WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_REFUND.value)).scalars().all()
         assert wallet.cash_balance == Decimal("10000.00")
         assert bet_row.status == "cancelled" and len(refunds) == 1
+    retry_key = _key()
+    retry = aviator_games._prepare_main_bet(user_id,
+        {"t": "bet", "slot": 1, "amount": "100.00", "idempotency_key": retry_key},
+        1, retry_key)
+    assert retry["ok"] is True
 
 
 def test_main_cashout_credits_once_and_replay_does_not_double_credit(main_wallet_player):

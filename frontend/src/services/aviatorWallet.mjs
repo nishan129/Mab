@@ -27,13 +27,14 @@ export function applyWalletSnapshot(current, incoming) {
 }
 
 export function actionState(result) {
-  if (result?.state === 'credit_pending') return 'pending';
+  if (result?.state === 'credit_pending' || result?.state === 'registration_pending') return 'pending';
   if (result?.ok === false) return 'rejected';
   return 'completed';
 }
 
 export function actionMessage(result, action) {
   const state = actionState(result);
+  if (result?.state === 'registration_pending') return 'Bet registration is being verified. Your stake is reserved until confirmation.';
   if (state === 'pending') return 'Cashout decided; wallet credit pending. Your balance will update when confirmed.';
   if (state === 'rejected') return result?.error || `${action} was rejected. Check your balance before retrying.`;
   return action === 'cashout' ? 'You have cashed out!' : `${action[0].toUpperCase()}${action.slice(1)} completed.`;

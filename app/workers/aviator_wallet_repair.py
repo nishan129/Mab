@@ -205,7 +205,8 @@ async def _find_bet_event(redis: Redis, bet_id: int) -> tuple[str, str] | None:
             return None
 
 
-def _mark_registration(bet_id: int, event_id: str | None = None) -> None:
+def _mark_registration(bet_id: int, event_id: str | None = None,
+        redis_status: str | None = None) -> None:
     with SessionLocal() as db:
         bet = db.execute(select(AviatorBet).where(AviatorBet.id == bet_id)
             .with_for_update()).scalars().first()
@@ -217,6 +218,8 @@ def _mark_registration(bet_id: int, event_id: str | None = None) -> None:
         if refund:
             raise RuntimeError("Redis registration exists after an earlier refund; report-only mismatch")
         bet.redis_registration_state = "registered"
+        if redis_status in {"pending", "queued", "active"}:
+            bet.status = redis_status
         db.commit()
 
 
@@ -257,7 +260,7 @@ async def _repair_registration(redis: Redis, bet_id: int, user_id: int, panel: i
             value = json.loads(raw)
             if str(value.get("bet_id")) != str(bet_id):
                 raise RuntimeError("Redis bet hash contains a different bet id")
-            await asyncio.to_thread(_mark_registration, bet_id)
+            await asyncio.to_thread(_mark_registration, bet_id, None, value.get("status"))
             _complete_attempt("registration", bet_id)
             await _publish_repair(redis, user_id, bet_id, "registration")
             return True
@@ -443,6 +446,35 @@ def _pending_registration_candidates(limit: int = 50) -> list[tuple[int, int, in
                 AviatorBet.redis_registration_state.in_(("pending", "unknown")),
                 AviatorBet.created_at < before).order_by(AviatorBet.created_at)
                 .with_for_update(skip_locked=True).limit(limit)).scalars().all()]
+
+
+def _stale_registration_candidates_for_slot(user_id: int, panel: int) -> list[tuple[int, int, int, int]]:
+    before = datetime.utcnow() - timedelta(seconds=GRACE_SECONDS)
+    with SessionLocal() as db:
+        return [(int(row.id), int(row.user_id), int(row.panel), int(row.round_id))
+            for row in db.execute(select(AviatorBet).where(AviatorBet.wallet_mode == "main",
+                AviatorBet.user_id == int(user_id), AviatorBet.panel == int(panel),
+                AviatorBet.status.in_(("pending", "queued", "active")),
+                AviatorBet.redis_registration_state.in_(("pending", "unknown")),
+                AviatorBet.created_at < before).order_by(AviatorBet.created_at)
+                .with_for_update(skip_locked=True)).scalars().all()]
+
+
+async def repair_stale_registration_for_slot(redis: Redis, user_id: int, panel: int) -> int:
+    """Resolve aged registration ambiguity before another wager can use the slot."""
+    rows = await asyncio.to_thread(_stale_registration_candidates_for_slot, user_id, panel)
+    if not rows:
+        return 0
+    anchor = await asyncio.to_thread(_anchor_from_db)
+    if not await verify_wallet_stream_anchor(redis, anchor):
+        logger.error("Aviator stale slot cleanup paused reason=wallet_stream_anchor_unavailable")
+        return 0
+    repaired = 0
+    for bet_id, candidate_user_id, candidate_panel, round_id in rows:
+        if await _repair_registration(redis, bet_id, candidate_user_id, candidate_panel,
+                round_id, anchor):
+            repaired += 1
+    return repaired
 
 
 async def _repair_registration_candidates(redis: Redis, anchor: str) -> None:

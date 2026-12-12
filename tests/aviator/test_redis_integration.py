@@ -62,6 +62,40 @@ async def test_main_mode_bootstrap_and_lua_accept_legacy_stream_record_without_e
 
 
 @pytest.mark.asyncio
+async def test_main_mode_reuses_slot_after_terminal_redis_bet_without_virtual_debit():
+    import json
+    from redis.asyncio import Redis
+
+    redis = Redis.from_url(_test_redis_url(), decode_responses=True)
+    try:
+        await redis.flushdb()
+        await ar.preload_scripts(redis)
+        await redis.set(ar.PROJECTION_LAG_KEY, 0, ex=10)
+        anchor = await _main_stream_anchor(redis)
+        await redis.set(ar.LEADER_KEY, "integration-leader:1", ex=30)
+        await redis.set(ar.LEADER_EPOCH_KEY, 1)
+        rid, uid, bet_id = 77003, 88004, -77003
+        await redis.hset(ar.ROUND_KEY, mapping={"round_id": rid, "state": "BETTING",
+            "start_ts": 0, "ends_ts": 9999999999999, "crash_point": "50", "epoch": 1})
+        bets_key = ar.bets_key(rid)
+        await redis.hset(bets_key, f"{uid}:1", json.dumps({"bet_id": "old-terminal",
+            "user_id": uid, "panel": 1, "round_id": rid, "status": "cancelled",
+            "amount_minor": 1000, "wallet_mode": "main"}))
+        await redis.set(ar.wallet_key(uid), 123456)
+
+        result = await ar.place_bet(redis, user_id=uid, panel=1, amount_minor=500,
+            request_key="integration-main-terminal-slot", wallet_mode="main", bet_id=bet_id,
+            target_round=rid, expected_epoch=1, balance_minor=12300,
+            balance_before_minor=12800, stream_anchor=anchor)
+
+        assert result["ok"] is True
+        assert result["bet"]["bet_id"] == str(bet_id)
+        assert await redis.get(ar.wallet_key(uid)) == "123456"
+    finally:
+        await redis.aclose()
+
+
+@pytest.mark.asyncio
 async def test_lua_wallet_idempotency_cancel_and_cashout_races():
     from redis.asyncio import Redis
 

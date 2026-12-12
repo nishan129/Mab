@@ -1,7 +1,7 @@
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, BigInteger, JSON, Numeric, SmallInteger, String, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, BigInteger, JSON, Numeric, SmallInteger, String, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -66,7 +66,9 @@ class AviatorBet(Base):
         Index("ix_aviator_bets_status", "status"),
         Index("ix_aviator_bets_round_status", "round_id", "status"),
         Index("ix_aviator_bets_user_created", "user_id", "created_at"),
-        UniqueConstraint("round_id", "user_id", "panel", name="uq_aviator_bet_round_user_panel"),
+        Index("uq_aviator_bet_round_user_panel", "round_id", "user_id", "panel", unique=True,
+            postgresql_where=text("status IN ('pending', 'queued', 'active')"),
+            sqlite_where=text("status IN ('pending', 'queued', 'active')")),
         CheckConstraint("panel IN (1, 2)", name="ck_aviator_bet_panel"),
         CheckConstraint("amount >= 1 AND amount <= 5000", name="ck_aviator_bet_amount"),
         CheckConstraint("auto_cashout IS NULL OR (auto_cashout >= 1.01 AND auto_cashout <= 5000)", name="ck_aviator_bet_auto_cashout"),
