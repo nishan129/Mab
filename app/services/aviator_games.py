@@ -1775,7 +1775,8 @@ def _main_bet_uses_redis_money(bet_id: int) -> bool:
             return False
         actions = db.execute(select(AviatorAction).where(AviatorAction.user_id == bet.user_id,
             AviatorAction.action == "bet", AviatorAction.round_id == bet.round_id,
-            AviatorAction.panel == bet.panel)).scalars().all()
+            AviatorAction.panel == bet.panel,
+            AviatorAction.created_at >= bet.created_at)).scalars().all()
         return any(isinstance(row.result, dict) and row.result.get("_main_state")
             for row in actions)
 
