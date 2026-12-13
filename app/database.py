@@ -2,7 +2,7 @@ import logging
 import time
 from pathlib import Path
 from typing import Generator
-
+from app.db_url import normalize_database_url 
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, event, inspect, text
@@ -14,13 +14,7 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 
-database_url = settings.DATABASE_URL.get_secret_value().strip()
-if database_url.startswith("postgres://"):
-    database_url = "postgresql+psycopg://" + database_url[len("postgres://"):]
-elif database_url.startswith("postgresql://"):
-    database_url = "postgresql+psycopg://" + database_url[len("postgresql://"):]
-elif database_url.startswith("postgresql+psycopg2://"):
-    database_url = "postgresql+psycopg://" + database_url[len("postgresql+psycopg2://"):]
+database_url = normalize_database_url(settings.DATABASE_URL.get_secret_value())
 
 engine: Engine = create_engine(
     database_url,

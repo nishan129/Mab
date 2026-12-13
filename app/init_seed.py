@@ -2,6 +2,7 @@ import logging
 from datetime import datetime, timedelta
 from sqlalchemy.orm import Session
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.models.user import User, UserCredential
 from app.models.wallet import Wallet
@@ -13,6 +14,36 @@ from app.core.security import get_password_hash
 from app.services.game_service import GameService
 
 logger = logging.getLogger(__name__)
+
+
+def _seed_games(session: Session) -> int:
+    """Insert missing catalog rows without replacing or duplicating existing games."""
+    games = [
+        Game(id="spribe_aviator", name="Aviator", provider="SPRIBE", category="CRASH", is_hot=True, rtp=97.0),
+        Game(id="wingo_30s", name="Win Go 30s", provider="INTERNAL", category="LOTTERY", is_hot=True, rtp=98.0, icon_url="/images/games/wingo.webp"),
+        Game(id="wingo_1min", name="Win Go 1Min", provider="INTERNAL", category="LOTTERY", is_hot=True, rtp=98.0, icon_url="/images/games/wingo.webp"),
+        Game(id="wingo_3min", name="Win Go 3Min", provider="INTERNAL", category="LOTTERY", is_hot=False, rtp=98.0, icon_url="/images/games/wingo.webp"),
+        Game(id="wingo_5min", name="Win Go 5Min", provider="INTERNAL", category="LOTTERY", is_hot=False, rtp=98.0, icon_url="/images/games/wingo.webp"),
+        Game(id="k3_1min", name="K3 1Min", provider="INTERNAL", category="LOTTERY", is_hot=False, rtp=98.0, icon_url="/images/games/k3.webp"),
+        Game(id="5d_1min", name="5D 1Min", provider="INTERNAL", category="LOTTERY", is_hot=False, rtp=98.0, icon_url="/images/games/5d.webp"),
+    ]
+    inserted = 0
+    for game in games:
+        if session.get(Game, game.id) is not None:
+            continue
+        try:
+            with session.begin_nested():
+                session.add(game)
+                session.flush()
+            inserted += 1
+        except IntegrityError:
+            # A concurrent seed may have inserted the same key. Preserve it.
+            session.expire_all()
+            if session.get(Game, game.id) is None:
+                raise
+    if inserted:
+        logger.info("Seeded %s missing default game catalog entries", inserted)
+    return inserted
 
 
 def seed_database(session: Session):
@@ -31,23 +62,8 @@ def seed_database(session: Session):
         session.flush()
         logger.info("Seeded VIP levels 0 to 5")
 
-    # 2. Seed Games
-    game_stmt = select(Game).where(Game.id == "spribe_aviator")
-    if not session.execute(game_stmt).scalars().first():
-        games = [
-            Game(id="spribe_aviator", name="Aviator", provider="SPRIBE", category="CRASH", is_hot=True, rtp=97.0),
-
-            # BDG Game Lottery Suite
-            Game(id="wingo_30s", name="Win Go 30s", provider="INTERNAL", category="LOTTERY", is_hot=True, rtp=98.0, icon_url="/images/games/wingo.webp"),
-            Game(id="wingo_1min", name="Win Go 1Min", provider="INTERNAL", category="LOTTERY", is_hot=True, rtp=98.0, icon_url="/images/games/wingo.webp"),
-            Game(id="wingo_3min", name="Win Go 3Min", provider="INTERNAL", category="LOTTERY", is_hot=False, rtp=98.0, icon_url="/images/games/wingo.webp"),
-            Game(id="wingo_5min", name="Win Go 5Min", provider="INTERNAL", category="LOTTERY", is_hot=False, rtp=98.0, icon_url="/images/games/wingo.webp"),
-            Game(id="k3_1min", name="K3 1Min", provider="INTERNAL", category="LOTTERY", is_hot=False, rtp=98.0, icon_url="/images/games/k3.webp"),
-            Game(id="5d_1min", name="5D 1Min", provider="INTERNAL", category="LOTTERY", is_hot=False, rtp=98.0, icon_url="/images/games/5d.webp"),
-        ]
-        session.add_all(games)
-        session.flush()
-        logger.info("Seeded catalog of default games")
+    # 2. Seed missing games independently; a partial catalog is valid.
+    _seed_games(session)
 
     # 3. Seed Fantasy Cricket Matches
     match_stmt = select(FantasyMatch).where(FantasyMatch.match_id == "cricket_ind_aus_2026")
