@@ -52,7 +52,7 @@ local current_round = tonumber(redis.call('HGET', KEYS[1], 'round_id') or '0')
 local target, status, bets
 if phase == 'BETTING' then
   target, status = current_round, 'pending'
-elseif phase == 'RUNNING' or phase == 'CRASHED' then
+elseif phase == 'WAITING' or phase == 'RUNNING' or phase == 'CRASHED' then
   target, status = current_round + 1, 'queued'
 else
   return cjson.encode({ok=false, error='Betting is not open'})

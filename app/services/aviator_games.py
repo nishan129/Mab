@@ -1280,13 +1280,19 @@ def _prepare_main_bet(user_id: int, data: dict, slot: int, key: str) -> dict:
             return dict(prior.result)
         if Decimal(wallet.cash_balance) < amount:
             return {"ok": False, "error": "Insufficient Main Balance."}
-        round_row = db.execute(select(aviator_persistence.AviatorRedisRound)
-            .order_by(aviator_persistence.AviatorRedisRound.round_id.desc()).limit(1)).scalars().first()
-        if round_row is None or round_row.state not in {"BETTING", "RUNNING", "CRASHED"}:
-            logger.warning("Aviator main bet unavailable user_id=%s reason=durable_round_missing_or_invalid",
-                user_id)
+        redis = ws_manager._redis
+        if redis is None:
+            return {"ok": False, "error": "Aviator is reconnecting to Redis. Please retry."}
+        live = {str(k): str(v) for k, v in redis.hgetall(aviator_redis.ROUND_KEY).items()}
+        live_state = live.get("state", "")
+        try:
+            live_round = int(live["round_id"])
+            live_epoch = int(live["epoch"])
+        except (KeyError, TypeError, ValueError):
             return {"ok": False, "error": "Aviator round state is unavailable; bet was not placed."}
-        target_round = round_row.round_id if round_row.state == "BETTING" else round_row.round_id + 1
+        if live_state not in {"BETTING", "WAITING", "RUNNING", "CRASHED"}:
+            return {"ok": False, "error": "Aviator round state is unavailable; bet was not placed."}
+        target_round = live_round if live_state == "BETTING" else live_round + 1
         authority = db.execute(select(aviator_persistence.AviatorEngineEpoch)
             .where(aviator_persistence.AviatorEngineEpoch.id == 1)).scalars().first()
         if authority is None:
@@ -1343,7 +1349,7 @@ def _prepare_main_bet(user_id: int, data: dict, slot: int, key: str) -> dict:
             "_amount_minor": amount_minor, "_auto_cashout_minor": auto_minor,
             "_balance_minor": main_amount_to_minor(balance),
             "_balance_before_minor": main_amount_to_minor(balance + amount),
-            "_target_round": target_round, "_expected_epoch": int(authority.epoch),
+            "_target_round": target_round, "_expected_epoch": live_epoch,
             "_wallet_stream_anchor": authority.wallet_stream_anchor}
         _save_action(db, user_id, key, fingerprint, "bet", target_round, slot, result)
         db.commit()
@@ -1506,10 +1512,11 @@ async def _main_mode_bet(user_id: int, data: dict, slot: int, request_key: str,
                 return {"ok": False,
                     "error": "Bet registration is being verified. Check your main balance before retrying."}
         redis_error = str(redis_result.get("error", ""))
-        reason = _main_bet_registration_reason(redis_error)
+        reason = redis_error or "registration_rejected"
         logger.log(logging.ERROR if reason == "event_history_unavailable" else logging.WARNING,
-            "Aviator main bet registration rejected user_id=%s reason=%s target_round=%s epoch=%s",
-            user_id, reason, prepared.get("_target_round"), prepared.get("_expected_epoch"))
+            "Aviator main bet registration rejected user_id=%s reason=%s target_round=%s epoch=%s phase=%s slot=%s amount_minor=%s",
+            user_id, reason, prepared.get("_target_round"), prepared.get("_expected_epoch"),
+            live_state if "live_state" in locals() else None, slot, prepared.get("_amount_minor"))
         message = "Aviator bet was not accepted; the stake was refunded. Please retry."
         registration_state = "unknown" if "timed out" in str(redis_result.get("error", "")).lower() else "rejected"
         try:
@@ -1519,7 +1526,7 @@ async def _main_mode_bet(user_id: int, data: dict, slot: int, request_key: str,
             logger.exception("Main-mode Aviator bet refund is pending user=%s", user_id)
             return {"ok": False, "error": "Aviator registration failed; wallet refund is pending. Retry this action."}
         balance = await asyncio.to_thread(_main_wallet_balance, user_id)
-        return _public_main_result({**failed, "balance": float(balance or 0)})
+        return _public_main_result({**failed, "balance": float(balance or 0), "reason_code": reason})
     try:
         result = await asyncio.to_thread(_complete_main_bet, user_id, request_key, prepared, redis_result)
     except Exception:
