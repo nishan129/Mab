@@ -36,8 +36,9 @@ def test_bet_amount_is_server_bounded_and_rounded():
 
 
 def test_bet_table_enforces_one_panel_per_user_per_round():
-    constraints = {constraint.name: constraint for constraint in AviatorBet.__table__.constraints}
-    unique = constraints["uq_aviator_bet_round_user_panel"]
+    indexes = {index.name: index for index in AviatorBet.__table__.indexes}
+    unique = indexes["uq_aviator_bet_round_user_panel"]
+    assert unique.unique
     assert [column.name for column in unique.columns] == ["round_id", "user_id", "panel"]
 
 
@@ -46,12 +47,12 @@ def test_stale_running_round_multiplier_does_not_overflow():
     assert _multiplier(10_000) >= 1000.0
 
 
-def test_waiting_bet_targets_current_round_and_flight_bet_queues_next():
+def test_waiting_and_flight_bets_queue_for_next_round():
     now = datetime.utcnow()
     current, current_status = _bet_round_target("WAITING", 42, now + timedelta(seconds=2), now)
     queued, queued_status = _bet_round_target("FLYING", 42, now, now)
     crashed, crashed_status = _bet_round_target("CRASHED", 42, now, now)
-    assert (current, current_status) == (42, "pending")
+    assert (current, current_status) == (43, "queued")
     assert (queued, queued_status) == (43, "queued")
     assert (crashed, crashed_status) == (43, "queued")
 
