@@ -5,6 +5,7 @@ from starlette.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, Session
 from sqlalchemy.pool import StaticPool
+from sqlalchemy.engine import make_url
 
 # The application engine is unused in this suite; request dependencies below
 # are overridden with an isolated in-memory SQLite database. DATABASE_URL and
@@ -15,7 +16,30 @@ from app.main import app
 from app.database import Base, get_db
 from app.init_seed import seed_database
 
-test_database_url = os.environ.get("TEST_DATABASE_URL")
+def _validated_test_database_url() -> str | None:
+    value = os.environ.get("TEST_DATABASE_URL")
+    if not value:
+        return None
+    try:
+        test_url = make_url(value)
+        app_url_value = os.environ.get("DATABASE_URL")
+        app_url = make_url(app_url_value) if app_url_value else None
+    except Exception as exc:
+        raise RuntimeError("TEST_DATABASE_URL is not a valid SQLAlchemy URL") from exc
+    if test_url.get_backend_name() != "postgresql":
+        raise RuntimeError("TEST_DATABASE_URL must point to a disposable PostgreSQL database")
+    if (test_url.host or "").lower() not in {"localhost", "127.0.0.1", "::1"}:
+        raise RuntimeError("Refusing TEST_DATABASE_URL with a non-local host; use a disposable local database")
+    database_name = (test_url.database or "").lower()
+    if "sat" not in database_name:
+        raise RuntimeError("Refusing TEST_DATABASE_URL unless the database name contains 'sat' (for example sat_test)")
+    if app_url and (test_url.host, test_url.port, test_url.database, test_url.username) == (
+            app_url.host, app_url.port, app_url.database, app_url.username):
+        raise RuntimeError("TEST_DATABASE_URL must be isolated from DATABASE_URL")
+    return value
+
+
+test_database_url = _validated_test_database_url()
 if test_database_url:
     test_engine = create_engine(test_database_url, pool_pre_ping=True)
 else:

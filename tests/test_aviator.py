@@ -10,12 +10,14 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy import create_engine
 
 from app.models.aviator import AviatorAction, AviatorBet, AviatorGameState, AviatorRound
 from app.models.user import User
 from app.models.wallet import Wallet, WalletLedger
 from app.services import aviator_games
-from app.services.aviator_games import MIN_BET, MAX_BET, _bet_round_target, _crash_point, _money, _multiplier, _state_msg
+from app.services.aviator_games import MIN_BET, MAX_BET, _bet_round_target, _crash_point, _money, _multiplier, _public_crash_point, _state_msg
+from app.init_seed import _seed_games
 
 
 def test_round_result_and_state_are_server_generated():
@@ -24,6 +26,29 @@ def test_round_result_and_state_are_server_generated():
     state = _state_msg()
     assert state["wagering_enabled"] is True
     assert state["event"] in {"round_waiting", "round_start", "round_crash"}
+
+
+def test_crash_point_is_hidden_until_round_crashed():
+    assert _public_crash_point(Decimal("2.50"), "FLYING") is None
+    assert _public_crash_point(Decimal("2.50"), "WAITING") is None
+    assert _public_crash_point(Decimal("2.50"), "CRASHED") == 2.5
+
+
+def test_partial_game_catalog_seed_is_idempotent_and_preserves_existing_row():
+    engine = create_engine("sqlite:///:memory:")
+    from app.models.game import Game
+    Game.__table__.create(engine)
+    factory = sessionmaker(bind=engine)
+    with factory() as session:
+        existing = Game(id="wingo_30s", name="Existing local catalog row",
+            provider="INTERNAL", category="LOTTERY", is_hot=False, rtp=98.0)
+        session.add(existing)
+        session.commit()
+        assert _seed_games(session) == 6
+        assert _seed_games(session) == 0
+        assert session.query(Game).filter_by(id="wingo_30s").one().name == "Existing local catalog row"
+        assert session.query(Game).count() == 7
+    engine.dispose()
 
 
 def test_bet_amount_is_server_bounded_and_rounded():

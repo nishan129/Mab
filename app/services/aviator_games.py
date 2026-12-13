@@ -402,6 +402,10 @@ def _state_msg(now: float | None = None) -> dict:
     return message
 
 
+def _public_crash_point(value, round_state: str | None):
+    return float(value) if value is not None and round_state == "CRASHED" else None
+
+
 async def _cache_round_state(snapshot: dict) -> None:
     """Cache the shared round snapshot; PostgreSQL remains authoritative for bets."""
     redis = ws_manager._redis
@@ -1031,6 +1035,8 @@ def _update_bots(bots: list[dict], multiplier: float, crash: float) -> bool:
 
 
 def _crash_locked(db, row: AviatorGameState, record: AviatorRound, now: datetime) -> list[int]:
+    if row.phase != "FLYING" or row.round_id != record.id:
+        return []
     if db.get(AviatorRound, row.round_id) is None:
         db.add(record)
     record.state, record.crashed_at = "CRASHED", now
@@ -2212,7 +2218,7 @@ def my_bets(user: User = Depends(get_current_user)):
     with SessionLocal() as db:
         Bet = aviator_persistence.AviatorRedisBet
         Round = aviator_persistence.AviatorRedisRound
-        rows = db.execute(select(Bet, Round.crash_point).outerjoin(Round,
+        rows = db.execute(select(Bet, Round.crash_point, Round.state).outerjoin(Round,
             Round.round_id == Bet.round_id).where(Bet.user_id == user.id)
             .order_by(Bet.created_at_ms.desc(), Bet.bet_id.desc()).limit(50)).all()
         return {"bets": [{"id": b.bet_id, "round_id": b.round_id, "slot": b.panel,
@@ -2220,9 +2226,9 @@ def my_bets(user: User = Depends(get_current_user)):
             "auto_cashout": b.auto_cashout_minor / 100 if b.auto_cashout_minor is not None else None,
             "cashout_multiplier": float(b.cashout_multiplier) if b.cashout_multiplier is not None else None,
             "payout": b.payout_minor / 100, "status": b.status,
-            "crash_multiplier": float(crash) if crash is not None else None,
+            "crash_multiplier": _public_crash_point(crash, round_state),
             "created_at": datetime.fromtimestamp(b.created_at_ms / 1000, timezone.utc).isoformat()}
-            for b, crash in rows]}
+            for b, crash, round_state in rows]}
 
 
 @router.get("/top")
