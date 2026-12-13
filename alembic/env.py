@@ -4,6 +4,7 @@ from logging.config import fileConfig
 
 from sqlalchemy import engine_from_config
 from sqlalchemy import pool
+from app.db_url import normalize_database_url
 
 from alembic import context
 
@@ -20,9 +21,7 @@ if config.config_file_name is not None:
 
 target_metadata = Base.metadata
 
-db_url = settings.DATABASE_URL.get_secret_value()
-if db_url.startswith("postgresql://"):
-    db_url = "postgresql+psycopg://" + db_url[len("postgresql://"):]
+db_url =  normalize_database_url(settings.DATABASE_URL.get_secret_value())
 config.set_main_option("sqlalchemy.url", db_url.replace("%", "%%"))
 
 

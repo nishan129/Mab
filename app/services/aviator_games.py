@@ -406,6 +406,12 @@ def _public_crash_point(value, round_state: str | None):
     return float(value) if value is not None and round_state == "CRASHED" else None
 
 
+def _public_round_reveal(state: str, snapshot: dict) -> dict:
+    crashed = state == "CRASHED"
+    return {"crash": snapshot.get("crash_point") if crashed else None,
+        "server_seed": snapshot.get("server_seed") if crashed else None}
+
+
 async def _cache_round_state(snapshot: dict) -> None:
     """Cache the shared round snapshot; PostgreSQL remains authoritative for bets."""
     redis = ws_manager._redis
@@ -528,8 +534,7 @@ async def _redis_personal_state(redis, user_id: int, *, include_wallet_balance: 
         "wagering_enabled": True, "history": snapshot.get("history", []),
         "server_seed_hash": snapshot.get("server_seed_hash"), "client_seed": snapshot.get("client_seed"),
         "nonce": snapshot.get("nonce"),
-        "crash": snapshot.get("crash_point") if state == "CRASHED" else None,
-        "server_seed": snapshot.get("server_seed") if state == "CRASHED" else None,
+        **_public_round_reveal(state, snapshot),
         "mine": mine, "auto_bets": [],
         "balance": int(snapshot.get("balance_minor", 0)) / 100, "list": [], "count": 0,
         "target": 0, "total": 0, "bots": [], "bot_count": 0, "bots_label": "Simulated players"}
@@ -624,6 +629,8 @@ def _action_fingerprint(action: str, slot: int, data: dict) -> str:
     payload = {"action": action, "slot": slot}
     if action == "bet":
         payload.update(amount=str(data.get("amount")), auto_cashout=str(data.get("auto_cashout")))
+    elif action == "cashout":
+        payload["round_id"] = data.get("rid")
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -764,6 +771,8 @@ def _cashout_locked(db, state: AviatorGameState, bet: AviatorBet, wallet: Wallet
         return {"ok": False, "error": "Too late — the round has already crashed."}
     multiplier = min(current, requested_multiplier) if requested_multiplier is not None else current
     multiplier = multiplier.quantize(CENT, rounding=ROUND_HALF_UP)
+    if multiplier >= crash_point:
+        return {"ok": False, "error": "Too late — the round has already crashed."}
     payout = (Decimal(bet.amount) * multiplier).quantize(CENT, rounding=ROUND_HALF_UP)
     bet.status, bet.cashout_multiplier, bet.payout = "won", multiplier, payout
     ledger_key = f"aviator-bet:{bet.id}:payout"
@@ -804,6 +813,8 @@ def _main_cashout_transaction(user_id: int, data: dict) -> dict:
                 .with_for_update()).scalars().first()
             if bet is None:
                 return {"ok": False, "error": "No active bet was found for this round."}
+            if bet.wallet_mode != "main":
+                return {"ok": False, "error": "This wager is not backed by the Main Balance."}
             wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)
                 .with_for_update()).scalars().first()
             if wallet is None:
@@ -825,7 +836,7 @@ def _main_cashout_transaction(user_id: int, data: dict) -> dict:
 
 
 def _settle_crashed_round_locked(db, state: AviatorGameState, now: datetime) -> list[int]:
-    """Caller holds the game-state lock; active bets are locked before wallets."""
+    """Legacy crash settlement retained until the old Redis money path is removed."""
     record = db.get(AviatorRound, state.round_id)
     if record is None or state.phase != "FLYING":
         return []
@@ -2047,6 +2058,30 @@ async def _redis_player_action(user_id: int, data: dict) -> dict:
     if request_key and not 16 <= len(request_key) <= 80:
         return {"ok": False, "error": "A valid action idempotency key is required."}
     wallet_mode = settings.AVIATOR_WALLET_MODE
+    if wallet_mode == "main":
+        if user_id <= 0:
+            return {"ok": False, "error": "Sign in to place Aviator bets."}
+        if action in {"bet", "cancel"}:
+            result = await asyncio.to_thread(_main_bet_cancel_transaction, user_id, data)
+        elif action == "cashout":
+            result = await asyncio.to_thread(_main_cashout_transaction, user_id, data)
+        else:
+            return {"ok": False, "error": "Invalid Aviator action."}
+        if result.get("ok"):
+            try:
+                await _push_wallet_updates([user_id], main_mode=True)
+                await _push_all()
+                if ws_manager._redis is not None:
+                    await ws_manager._redis.publish(aviator_redis.EVENTS_CHANNEL, json.dumps({
+                        "t": action, "u": user_id, "p": slot,
+                        "rid": int(result.get("round_id", 0)),
+                        "status": result.get("bet", {}).get("status"),
+                        "display_only": True,
+                    }, separators=(",", ":")))
+            except Exception:
+                logger.exception("Aviator main-mode post-commit display publish failed user_id=%s action=%s",
+                    user_id, action)
+        return result
     try:
         prior = await asyncio.to_thread(_main_action_record, user_id, request_key) if user_id > 0 else None
     except Exception:

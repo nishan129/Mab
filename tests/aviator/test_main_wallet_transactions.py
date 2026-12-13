@@ -29,7 +29,14 @@ def main_wallet_player(monkeypatch):
     monkeypatch.setattr(aviator_games, "SessionLocal", factory)
     monkeypatch.setattr(aviator_games, "_check_rate_limit", lambda *_args: None)
     monkeypatch.setattr(aviator_games.settings, "AVIATOR_WALLET_MODE", "main")
-    rid = int(time.time()) * 100 + uuid.uuid4().int % 90
+    # Aviator round IDs map to PostgreSQL INTEGER, not BIGINT.
+    rid = 1 + (uuid.uuid4().int % 2_000_000_000)
+    class RedisRoundSnapshot:
+        """Keep legacy registration-helper tests isolated from a real Redis service."""
+        def hgetall(self, _key):
+            return {"state": "BETTING", "round_id": str(rid), "epoch": "0"}
+
+    monkeypatch.setattr(aviator_games.ws_manager, "_redis", RedisRoundSnapshot())
     now = datetime.utcnow()
     original_anchor = None
     epoch_created = False
@@ -250,7 +257,7 @@ def test_main_cashout_credits_once_and_replay_does_not_double_credit(main_wallet
         wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()
         payout = db.execute(select(WalletLedger).where(WalletLedger.user_id == user_id,
             WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_PAYOUT.value)).scalars().all()
-        assert wallet.cash_balance == Decimal("10123.45")
+        assert wallet.cash_balance == Decimal("10023.45")
         assert len(payout) == 1 and payout[0].amount == Decimal("123.45")
 
 
@@ -271,7 +278,7 @@ def test_main_cashout_credit_pending_response_then_worker_style_repair(main_wall
         wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()
         payout = db.execute(select(WalletLedger).where(WalletLedger.user_id == user_id,
             WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_PAYOUT.value)).scalars().all()
-        assert wallet.cash_balance == Decimal("10123.45")
+        assert wallet.cash_balance == Decimal("10023.45")
         assert len(payout) == 1
 
 
@@ -294,7 +301,7 @@ def test_two_repair_transactions_for_same_cashout_have_one_effect(main_wallet_pl
         wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()
         payout = db.execute(select(WalletLedger).where(WalletLedger.user_id == user_id,
             WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_PAYOUT.value)).scalars().all()
-        assert wallet.cash_balance == Decimal("10123.45")
+        assert wallet.cash_balance == Decimal("10023.45")
         assert len(payout) == 1
 
 

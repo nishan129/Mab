@@ -20,44 +20,49 @@ def test_main_mode_rejects_guest_before_wallet_or_redis(monkeypatch):
     assert "Sign in" in result["error"]
 
 
-def test_main_mode_redis_outage_rejects_bet_before_database_debit(monkeypatch):
+def test_main_mode_bet_uses_postgres_when_redis_is_unavailable(monkeypatch):
     async def immediate_to_thread(function, *args, **kwargs):
         return function(*args, **kwargs)
 
-    def unexpected_debit(*_args, **_kwargs):
-        raise AssertionError("database debit must not run during a Redis outage")
-
+    calls = []
+    def postgres_bet(*args):
+        calls.append(args)
+        return {"ok": True, "action": "bet", "round_id": 12, "balance": 90,
+            "bet": {"id": 1, "status": "queued"}}
     monkeypatch.setattr(aviator_games.settings, "AVIATOR_WALLET_MODE", "main")
     monkeypatch.setattr(aviator_games.asyncio, "to_thread", immediate_to_thread)
-    monkeypatch.setattr(aviator_games, "_main_action_record", lambda *_: None)
-    monkeypatch.setattr(aviator_games, "_prepare_main_bet", unexpected_debit)
+    monkeypatch.setattr(aviator_games, "_main_bet_cancel_transaction", postgres_bet)
+    async def no_publish(*_args, **_kwargs):
+        return None
+    monkeypatch.setattr(aviator_games, "_push_wallet_updates", no_publish)
+    monkeypatch.setattr(aviator_games, "_push_all", no_publish)
     monkeypatch.setattr(aviator_games.ws_manager, "_redis", None)
     result = _complete_without_event_loop(aviator_games._redis_player_action(55, {
         "t": "bet", "slot": 1, "amount": 10, "idempotency_key": "redis-outage-key-1234"}))
-    assert result["ok"] is False
-    assert "no Main Balance debit" in result["error"]
+    assert result["ok"] is True and result["balance"] == 90
+    assert len(calls) == 1
 
 
-def test_main_mode_cashout_uses_main_flow_without_legacy_fallback(monkeypatch):
+def test_main_mode_cashout_uses_postgres_transaction(monkeypatch):
     async def immediate_to_thread(function, *args, **kwargs):
         return function(*args, **kwargs)
 
     monkeypatch.setattr(aviator_games.settings, "AVIATOR_WALLET_MODE", "main")
     monkeypatch.setattr(aviator_games.asyncio, "to_thread", immediate_to_thread)
-    monkeypatch.setattr(aviator_games, "_main_action_record", lambda *_: None)
-    main_bet = SimpleNamespace(wallet_mode="main")
-    monkeypatch.setattr(aviator_games, "_main_bet_for_cashout", lambda *_: main_bet)
     called = []
-    async def main_cashout(*args):
+    def main_cashout(*args):
         called.append(args)
-        return {"ok": False, "state": "credit_pending",
-            "error": "Cashout decided; Main Balance credit is pending."}
-    monkeypatch.setattr(aviator_games, "_main_mode_cashout", main_cashout)
+        return {"ok": True, "action": "cashout", "round_id": 10, "balance": 100,
+            "bet": {"id": 1, "status": "won"}, "payout": 10}
+    monkeypatch.setattr(aviator_games, "_main_cashout_transaction", main_cashout)
+    async def no_publish(*_args, **_kwargs):
+        return None
+    monkeypatch.setattr(aviator_games, "_push_wallet_updates", no_publish)
+    monkeypatch.setattr(aviator_games, "_push_all", no_publish)
     monkeypatch.setattr(aviator_games.ws_manager, "_redis", None)
     result = _complete_without_event_loop(aviator_games._redis_player_action(55, {
         "t": "cashout", "slot": 1, "rid": 10, "idempotency_key": "cashout-key-123456"}))
-    assert result["state"] == "credit_pending"
-    assert "pending" in result["error"]
+    assert result["ok"] and result["payout"] == 10
     assert len(called) == 1
 
 
