@@ -28,7 +28,7 @@ from app.schemas.lottery import (
     LotteryPeriodResponse,
 )
 from app.services.lottery_rng import SeededStream, uniform_int, new_seed, commitment
-from app.services.runtime_cache import cache_json, delete_prefix
+from app.services.runtime_cache import delete_prefix
 from app.services.wallet_ledger_service import WalletLedgerService
 from app.repositories.outbox import add_outbox_event
 
@@ -242,7 +242,9 @@ class LotteryService:
         for period_id in period_ids:
             try:
                 period = session.get(LotteryPeriod, period_id)
-                result = cls._settle_period(session, period, leadership=leadership) if period else None
+                result = (cls._settle_period(session, period, leadership=leadership)
+                          if period and leadership is not None else
+                          cls._settle_period(session, period) if period else None)
                 if result:
                     results.append(result)
             except Exception as exc:
@@ -623,7 +625,16 @@ class LotteryService:
     @classmethod
     def get_period_response(cls, session: Session, game_type: str) -> LotteryPeriodResponse:
         game_type = game_type.strip().lower()
-        period = cls.get_or_create_current_period(session, game_type)
+        cls.get_duration(game_type)
+        _, _, _, issue_number = cls._period_window(game_type)
+        period = session.execute(select(LotteryPeriod).where(
+            LotteryPeriod.game_type == game_type,
+            LotteryPeriod.issue_number == issue_number,
+        )).scalars().first()
+        if period is None:
+            period = cls._new_period(session, game_type)
+        else:
+            cls._ensure_period_seed(session, period)
         now = datetime.now(timezone.utc)
         period_end = _as_utc(period.end_time)
         server_now = datetime.now(timezone.utc)
@@ -634,7 +645,8 @@ class LotteryService:
             issueNumber=period.issue_number,
             remainingSeconds=max(0, int((period_end - now).total_seconds())),
             totalSeconds=cls.get_duration(game_type),
-            status=period.status,
+            status=("SETTLING" if period.status in {"OPEN", "SEALED"} and period_end <= now
+                    else period.status),
             serverTime=_utc_epoch_ms(server_now),
             periodEnd=_utc_epoch_ms(period_end),
             seedCommitment=period.seed_commitment,
@@ -695,7 +707,10 @@ class LotteryService:
                 serverSeed=p.server_seed,
                 time=p.end_time.strftime("%H:%M:%S"),
             ).model_dump() for p in periods]
-        rows = cache_json(f"lottery:history:{game_type}:{limit}", 3, load)
+        # History is read by clients immediately after settlement. A short process
+        # cache can hide newly settled periods, especially when another worker or
+        # administrative task performed the write.
+        rows = load()
         return [LotteryHistoryItem.model_validate(row) for row in rows]
 
     @classmethod

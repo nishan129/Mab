@@ -104,7 +104,7 @@ if request_key ~= '' then
     redis.call('SET', KEYS[3], result, 'EX', 86400)
   end
 end
-local event = cjson.encode({t='cash', u=uid, m=m, w=payout, bal=tonumber(balance), rid=rid, p=panel})
+local event = cjson.encode({t='cash', u=uid, m=m, w=payout, rid=rid, p=panel})
 redis.call('PUBLISH', KEYS[4], event)
 local epoch = tonumber(redis.call('HGET', KEYS[1], 'epoch') or '0')
 local persisted = cjson.encode({op='cashout', event_id=event_id, epoch=epoch,

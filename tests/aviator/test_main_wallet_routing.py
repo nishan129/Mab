@@ -84,6 +84,7 @@ def test_existing_legacy_bets_keep_redis_settlement(monkeypatch, action):
         monkeypatch.setattr(aviator_games, "_legacy_bet_for_cancel", lambda *_: legacy)
     else:
         monkeypatch.setattr(aviator_games, "_main_bet_for_cashout", lambda *_: None)
+        monkeypatch.setattr(aviator_games, "_legacy_bet_for_cashout", lambda *_: legacy)
     monkeypatch.setattr(aviator_games, "_legacy_redis_settlement", settle)
 
     result = _complete_without_event_loop(aviator_games._route_player_money_action(71, request))

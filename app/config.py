@@ -190,8 +190,6 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_settings(self):
-        if self.AVIATOR_WALLET_MODE == "main" and self.ENVIRONMENT != "staging":
-            raise ValueError("AVIATOR_WALLET_MODE=main is allowed only when ENVIRONMENT=staging")
         if self.WS_ALLOWED_ORIGINS:
             if set(self.WS_ALLOWED_ORIGINS) != set(self.BACKEND_CORS_ORIGINS):
                 raise ValueError("WS_ALLOWED_ORIGINS must match BACKEND_CORS_ORIGINS")

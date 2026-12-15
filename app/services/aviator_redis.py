@@ -256,12 +256,11 @@ async def publish_event(redis: Any, event: dict) -> None:
     await redis.xadd(f"{PREFIX}stream:events", {"event": payload})
 
 
-async def round_snapshot(redis: Any, user_id: int, *, include_wallet_balance: bool = True) -> dict:
+async def round_snapshot(redis: Any, user_id: int) -> dict:
     current = await redis.hgetall(ROUND_KEY)
     if not current:
         return {"round_id": 0, "state": "BOOTING", "start_ts": 0, "bets": [],
-            "ends_ts": 0, "balance_minor": (await get_wallet_balance(redis, user_id) or 0)
-                if include_wallet_balance else 0,
+            "ends_ts": 0,
             "history": []}
     current = {key.decode() if isinstance(key, bytes) else key:
         value.decode() if isinstance(value, bytes) else value for key, value in current.items()}
@@ -281,8 +280,6 @@ async def round_snapshot(redis: Any, user_id: int, *, include_wallet_balance: bo
         "crashed_ts": int(current.get("crashed_ts", 0)),
         "crash_ts": int(current.get("crash_ts", 0)),
         "server_seed_hash": current.get("server_seed_hash"), "bets": mine,
-        "balance_minor": (await get_wallet_balance(redis, user_id) or 0)
-            if include_wallet_balance else 0,
         "history": [float(value) for value in await redis.lrange(f"{PREFIX}rounds:recent", 0, 19)]}
     if current["state"] == "CRASHED":
         snapshot.update(crash_point=float(current.get("crash_point", 1)),

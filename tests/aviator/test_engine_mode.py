@@ -95,14 +95,10 @@ def test_main_bet_registration_errors_have_distinct_safe_reasons(error, reason):
     assert aviator_games._main_bet_registration_reason(error) == reason
 
 
-def test_main_wallet_mode_is_staging_only():
+def test_main_wallet_mode_is_allowed_outside_staging():
     production = Settings.model_construct(AVIATOR_WALLET_MODE="main", ENVIRONMENT="production",
         WS_ALLOWED_ORIGINS=[], BACKEND_CORS_ORIGINS=[])
-    with pytest.raises(ValueError, match="only when ENVIRONMENT=staging"):
-        production.validate_production_settings()
-    staging = Settings.model_construct(AVIATOR_WALLET_MODE="main", ENVIRONMENT="staging",
-        WS_ALLOWED_ORIGINS=[], BACKEND_CORS_ORIGINS=[])
-    assert staging.validate_production_settings().AVIATOR_WALLET_MODE == "main"
+    assert production.validate_production_settings().AVIATOR_WALLET_MODE == "main"
 
 
 def test_main_wallet_mode_does_not_queue_legacy_auto_bets(monkeypatch):
