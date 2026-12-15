@@ -38,9 +38,43 @@ class WalletLedgerService:
                 if (existing.amount, existing.entry_type) != (delta, entry_type):
                     raise BadRequestException("Wallet ledger idempotency key conflict")
                 return existing
+        # transaction_id + field is the database's durable idempotency boundary.
+        # It also protects retries from older callers that did not pass a separate
+        # idempotency_key (and retries after a process restart).
+        existing = session.execute(select(WalletLedger).where(
+            WalletLedger.transaction_id == transaction_id,
+            WalletLedger.field == field,
+        )).scalars().first()
+        if existing:
+            if (existing.wallet_id != wallet_id or existing.amount != delta
+                    or existing.entry_type != entry_type):
+                raise BadRequestException("Wallet ledger transaction conflict")
+            return existing
         wallet = session.execute(select(Wallet).where(Wallet.id == wallet_id).with_for_update()).scalars().first()
         if not wallet:
             raise BadRequestException("Wallet not found")
+        # Another request can pass the first lookup while its transaction is in
+        # flight, then commit while this request waits on the wallet row lock.
+        # Recheck under that lock before applying the balance delta.
+        if idempotency_key:
+            existing = session.execute(select(WalletLedger).where(
+                WalletLedger.wallet_id == wallet_id,
+                WalletLedger.idempotency_key == idempotency_key,
+                WalletLedger.field == field,
+            )).scalars().first()
+            if existing:
+                if (existing.amount, existing.entry_type) != (delta, entry_type):
+                    raise BadRequestException("Wallet ledger idempotency key conflict")
+                return existing
+        existing = session.execute(select(WalletLedger).where(
+            WalletLedger.transaction_id == transaction_id,
+            WalletLedger.field == field,
+        )).scalars().first()
+        if existing:
+            if (existing.wallet_id != wallet_id or existing.amount != delta
+                    or existing.entry_type != entry_type):
+                raise BadRequestException("Wallet ledger transaction conflict")
+            return existing
         before = Decimal(getattr(wallet, field)).quantize(Decimal("0.01"))
         after = (before + delta).quantize(Decimal("0.01"))
         if after < 0:

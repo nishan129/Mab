@@ -15,6 +15,7 @@ os.environ["TESTING"] = "true"
 from app.main import app
 from app.database import Base, get_db
 from app.init_seed import seed_database
+from app.models.payment import PaymentMethod
 
 def _validated_test_database_url() -> str | None:
     value = os.environ.get("TEST_DATABASE_URL")
@@ -32,7 +33,7 @@ def _validated_test_database_url() -> str | None:
         raise RuntimeError("Refusing TEST_DATABASE_URL with a non-local host; use a disposable local database")
     database_name = (test_url.database or "").lower()
     if "sat" not in database_name:
-        raise RuntimeError("Refusing TEST_DATABASE_URL unless the database name contains 'sat' (for example sat_test)")
+        raise RuntimeError("Refusing TEST_DATABASE_URL unless the database name contains 'sat'")
     if app_url and (test_url.host, test_url.port, test_url.database, test_url.username) == (
             app_url.host, app_url.port, app_url.database, app_url.username):
         raise RuntimeError("TEST_DATABASE_URL must be isolated from DATABASE_URL")
@@ -56,16 +57,29 @@ TestSessionLocal = sessionmaker(
 )
 
 
-@pytest.fixture(scope="session", autouse=True)
+@pytest.fixture(scope="function", autouse=True)
 def setup_test_db():
     # The shared unit-test fallback is SQLite. Aviator is PostgreSQL-backed,
     # so never create its production tables in that fallback database.
     tables = None
     if test_engine.dialect.name == "sqlite":
         tables = [table for table in Base.metadata.sorted_tables if not table.name.startswith("aviator_")]
+    # Rebuild the schema per test so metadata changes (including indexes) take
+    # effect on a persistent disposable PostgreSQL test database.
+    Base.metadata.drop_all(bind=test_engine, tables=tables)
     Base.metadata.create_all(bind=test_engine, tables=tables)
     with TestSessionLocal() as session:
         seed_database(session)
+        if not session.query(PaymentMethod).filter_by(code="UPI_PAYTM").first():
+            from decimal import Decimal
+            session.add_all([
+                PaymentMethod(code=code, name=name, type="UPI", upi_id=f"{code.lower()}@test",
+                    instructions="Pytest fixture only", min_amount=Decimal("100.00"),
+                    max_amount=Decimal("50000.00"), is_active=True)
+                for code, name in (("UPI_PAYTM", "Test Paytm"), ("UPI_PHONEPE", "Test PhonePe"),
+                    ("UPI_GPAY", "Test Google Pay"))
+            ])
+            session.commit()
     yield
     if not test_database_url:
         Base.metadata.drop_all(bind=test_engine, tables=tables)

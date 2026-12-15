@@ -4,12 +4,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select, text, update
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 
@@ -21,7 +20,6 @@ from app.models.aviator import AviatorBet
 from app.services import aviator_redis
 
 logger = logging.getLogger("sat_gaming.aviator.persistence")
-STARTING_BALANCE_MINOR = int(os.getenv("AVIATOR_STARTING_BALANCE_MINOR", "1000000"))
 STREAM_KEY = f"{aviator_redis.PREFIX}stream:events"
 STREAM_GROUP = f"{aviator_redis.PREFIX}postgres-projection"
 STREAM_BATCH_SIZE = 100
@@ -72,27 +70,21 @@ def persist_engine_epoch(redis_epoch: int) -> int:
         return int(row.epoch)
 
 
-def _get_or_create_wallet_minor(user_id: int) -> int:
-    """Fetch or create a virtual balance using a single short DB transaction."""
-    now = datetime.utcnow()
-    with SessionLocal() as db:
-        db.execute(text("""
-            INSERT INTO aviator_wallets (user_id, balance_minor, created_at, updated_at)
-            VALUES (:user_id, :balance, :now, :now)
-            ON CONFLICT (user_id) DO NOTHING
-        """), {"user_id": int(user_id), "balance": STARTING_BALANCE_MINOR, "now": now})
-        balance = db.execute(text("SELECT balance_minor FROM aviator_wallets WHERE user_id=:user_id"),
-            {"user_id": int(user_id)}).scalar_one()
-        db.commit()
-        return int(balance)
-
-
 async def ensure_redis_wallet(redis, user_id: int) -> int:
-    """Warm Redis once for an authenticated user's Aviator virtual wallet."""
+    """Warm Redis from an existing legacy row for settlement of an old bet only.
+
+    Never create a legacy wallet or assign a starting balance to a new user.
+    Callers must first establish that an old legacy bet is being settled.
+    """
     balance = await aviator_redis.get_wallet_balance(redis, user_id)
     if balance is not None:
         return balance
-    durable = _get_or_create_wallet_minor(user_id)
+    with SessionLocal() as db:
+        durable = db.execute(select(AviatorRedisWallet.balance_minor).where(
+            AviatorRedisWallet.user_id == int(user_id))).scalar_one_or_none()
+    if durable is None:
+        raise RuntimeError("Legacy Aviator wallet is missing for settlement")
+    durable = int(durable)
     await aviator_redis.set_wallet_balance(redis, user_id, durable)
     # Resolve a concurrent first-login initializer without overwriting its value.
     return await aviator_redis.get_wallet_balance(redis, user_id) or durable

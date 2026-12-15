@@ -17,7 +17,10 @@ def _test_redis_url() -> str:
     url = os.getenv("AVIATOR_TEST_REDIS_URL", "")
     if not url:
         pytest.skip("Set AVIATOR_TEST_REDIS_URL to an isolated disposable Redis DB 15")
-    if urlparse(url).path not in {"/15", "/15/"}:
+    parsed = urlparse(url)
+    if (parsed.hostname or "").lower() not in {"localhost", "127.0.0.1", "::1"}:
+        pytest.fail("Refusing Redis integration tests against a non-local host")
+    if parsed.path not in {"/15", "/15/"}:
         pytest.fail("Refusing to flush Redis: AVIATOR_TEST_REDIS_URL must select database 15")
     return url
 

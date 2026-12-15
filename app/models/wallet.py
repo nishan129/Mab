@@ -1,6 +1,6 @@
 from datetime import datetime
 from enum import StrEnum
-from sqlalchemy import Column, BigInteger, Numeric, Integer, DateTime, ForeignKey, Index, String, Text, UniqueConstraint, CheckConstraint
+from sqlalchemy import Column, BigInteger, Numeric, Integer, DateTime, ForeignKey, Index, String, Text, UniqueConstraint, CheckConstraint, text
 from sqlalchemy.orm import relationship
 from app.database import Base
 
@@ -92,6 +92,10 @@ class WalletLedger(Base):
     __table_args__ = (
         UniqueConstraint("wallet_id", "idempotency_key", "field", name="uq_wallet_ledger_idempotency_field"),
         UniqueConstraint("transaction_id", "field", name="uq_wallet_ledger_transaction_field"),
+        Index("uq_wallet_ledger_reference_entry_kind", "reference_type", "reference_id", "entry_type", "field",
+            unique=True,
+            postgresql_where=text("reference_type IS NOT NULL AND reference_id IS NOT NULL"),
+            sqlite_where=text("reference_type IS NOT NULL AND reference_id IS NOT NULL")),
         CheckConstraint("entry_type IN (" + ",".join(repr(item.value) for item in WalletEntryType) + ")", name="ck_wallet_ledger_entry_type"),
     )
 
