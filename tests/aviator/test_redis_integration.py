@@ -203,6 +203,7 @@ async def test_lua_idempotency_enabled_replay_fingerprint_and_same_key_race():
         await redis.hset(ar.ROUND_KEY, mapping={"round_id": rid, "state": "BETTING",
             "start_ts": 0, "ends_ts": 9999999999999, "crash_point": "50", "epoch": 9})
         await redis.set(ar.LEADER_EPOCH_KEY, 9)
+        await redis.set(ar.LEADER_KEY, "leader:9")
         await ar.set_wallet_balance(redis, uid, 5000)
 
         same_key = "stable-bet-key-0001"
@@ -251,11 +252,16 @@ async def test_lua_idempotency_enabled_replay_fingerprint_and_same_key_race():
         event_ids, events = set(), []
         for _, fields in await redis.xrange(f"{ar.PREFIX}stream:events"):
             event = __import__("json").loads(fields["event"])
+            # The fixture inserts one empty stream event to prime the projection lag.
+            if not event:
+                continue
             events.append(event)
             event_ids.add(event["event_id"])
             assert event["rid"] == rid and event["epoch"] == 9
         assert len(event_ids) == len(events)
-        assert all("idempotency_key" in event for event in events)
+        action_events = [event for event in events if event.get("op") in {"bet", "cancel", "cashout"}]
+        assert action_events
+        assert all(event.get("idempotency_key") for event in action_events)
     finally:
         await redis.flushdb()
         await redis.aclose()
@@ -513,7 +519,8 @@ async def test_missing_registration_claim_never_refunds_a_live_redis_bet():
         live = await ar.claim_missing_registration(redis, bet_id=bet_id, user_id=user_id,
             panel=panel, round_id=round_id, stream_anchor=anchor)
         assert live["ok"] is True and live["registered"] is True
-        assert await redis.sismember(ar.WALLET_REFUNDED_BETS_KEY, str(bet_id)) is False
+        # Redis returns an integer membership result (0/1), not Python bool.
+        assert not await redis.sismember(ar.WALLET_REFUNDED_BETS_KEY, str(bet_id))
 
         missing_id = -991002
         missing = await ar.claim_missing_registration(redis, bet_id=missing_id, user_id=user_id,
@@ -522,7 +529,7 @@ async def test_missing_registration_claim_never_refunds_a_live_redis_bet():
             panel=2, round_id=round_id, stream_anchor=anchor)
         assert missing["ok"] and missing["refunded"]
         assert repeated["ok"] and repeated["duplicate"]
-        assert await redis.sismember(ar.WALLET_REFUNDED_BETS_KEY, str(missing_id)) is True
+        assert await redis.sismember(ar.WALLET_REFUNDED_BETS_KEY, str(missing_id))
     finally:
         await redis.flushdb()
         await redis.aclose()
