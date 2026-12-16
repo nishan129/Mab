@@ -67,6 +67,7 @@ class WalletEntryType(StrEnum):
     AVIATOR_BET_DEBIT = "AVIATOR_BET_DEBIT"
     AVIATOR_BET_REFUND = "AVIATOR_BET_REFUND"
     AVIATOR_BET_PAYOUT = "AVIATOR_BET_PAYOUT"
+    FANTASY_PRIZE = "FANTASY_PRIZE"
 
 
 class WalletLedger(Base):
@@ -85,6 +86,7 @@ class WalletLedger(Base):
     reference_type = Column(String(50), nullable=True)
     reference_id = Column(String(100), nullable=True)
     idempotency_key = Column(String(160), nullable=True)
+    request_hash = Column(String(64), nullable=True)
     txn_uuid = Column(String(64), nullable=True, unique=True, index=True)
     txn_type = Column(String(40), nullable=True, index=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
@@ -97,6 +99,27 @@ class WalletLedger(Base):
             postgresql_where=text("reference_type IS NOT NULL AND reference_id IS NOT NULL"),
             sqlite_where=text("reference_type IS NOT NULL AND reference_id IS NOT NULL")),
         CheckConstraint("entry_type IN (" + ",".join(repr(item.value) for item in WalletEntryType) + ")", name="ck_wallet_ledger_entry_type"),
+    )
+
+
+class WalletHold(Base):
+    __tablename__ = "wallet_holds"
+    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    wallet_id = Column(Integer, ForeignKey("wallets.id", ondelete="RESTRICT"), nullable=False, index=True)
+    user_id = Column(BigInteger, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
+    amount = Column(Numeric(18, 2), nullable=False)
+    field = Column(String(40), nullable=False)
+    status = Column(String(12), nullable=False, default="ACTIVE")
+    idempotency_key = Column(String(160), nullable=False)
+    request_hash = Column(String(64), nullable=False)
+    reference_type = Column(String(50), nullable=True)
+    reference_id = Column(String(100), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    __table_args__ = (
+        UniqueConstraint("wallet_id", "idempotency_key", name="uq_wallet_holds_idempotency"),
+        CheckConstraint("amount > 0", name="ck_wallet_holds_positive_amount"),
+        CheckConstraint("status IN ('ACTIVE','SETTLED','RELEASED')", name="ck_wallet_holds_status"),
     )
 
 
