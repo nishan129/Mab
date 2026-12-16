@@ -22,7 +22,7 @@ from app.models.wallet import Wallet, WalletEntryType, WalletLedger, WalletHold
 
 BALANCE_FIELDS = {
     "cash_balance", "deposit_balance", "withdrawable_balance", "bonus_balance",
-    "gullak_balance", "frozen_withdrawal",
+    "gullak_balance", "frozen_withdrawal", "frozen_game",
 }
 ENTRY_TYPES = {item.value for item in WalletEntryType}
 logger = logging.getLogger("sat_gaming.wallet")
@@ -153,10 +153,10 @@ class WalletLedgerService:
 
         | Operation | Ledger movements | Terminal rule |
         |---|---|---|
-        | hold(S) | field -S; frozen +S | available reduced by S |
-        | release | frozen -S; field +S | once; only ACTIVE |
-        | settle loss | frozen -S | consumes hold; no payout |
-        | settle win(P) | frozen -S; cash +P | consumes hold and credits P |
+        | hold(S) | field -S; frozen_game +S | available reduced by S |
+        | release | frozen_game -S; field +S | once; only ACTIVE |
+        | settle loss | frozen_game -S | consumes hold; no payout |
+        | settle win(P) | frozen_game -S; cash +P | consumes hold and credits P |
         """
         amount = money(amount)
         wallet = session.execute(select(Wallet).where(Wallet.id == wallet_id).with_for_update()).scalars().one()
@@ -170,7 +170,7 @@ class WalletLedgerService:
             return {"hold_id": existing.id, "status": existing.status, "amount": Decimal(existing.amount), "replayed": True}
         WalletLedgerService.debit(session, wallet_id, field, amount, WalletEntryType.WITHDRAW_RESERVE.value,
             idempotency_key + ":debit", reference_type, reference_id)
-        WalletLedgerService.credit(session, wallet_id, "frozen_withdrawal", amount,
+        WalletLedgerService.credit(session, wallet_id, "frozen_game", amount,
             WalletEntryType.WITHDRAW_RESERVE.value, idempotency_key + ":lock", reference_type, reference_id)
         hold = WalletHold(wallet_id=wallet_id, user_id=wallet.user_id, amount=amount, field=field,
             status="ACTIVE", idempotency_key=idempotency_key, request_hash=digest,
@@ -194,12 +194,12 @@ class WalletLedgerService:
         if hold.status != "ACTIVE":
             raise BadRequestException(f"Cannot {desired.lower()} a {hold.status.lower()} hold")
         if settle_as is None:
-            WalletLedgerService.debit(session, hold.wallet_id, "frozen_withdrawal", hold.amount,
+            WalletLedgerService.debit(session, hold.wallet_id, "frozen_game", hold.amount,
                 WalletEntryType.WITHDRAW_RELEASE.value, key + ":unlock", hold.reference_type, hold.reference_id)
             WalletLedgerService.credit(session, hold.wallet_id, hold.field, hold.amount,
                 WalletEntryType.WITHDRAW_RELEASE.value, key + ":return", hold.reference_type, hold.reference_id)
         else:
-            WalletLedgerService.debit(session, hold.wallet_id, "frozen_withdrawal", hold.amount,
+            WalletLedgerService.debit(session, hold.wallet_id, "frozen_game", hold.amount,
                 entry_type or WalletEntryType.WITHDRAW_FINALIZE.value, key + ":consume", hold.reference_type, hold.reference_id)
             if settle_as == "payout":
                 WalletLedgerService.credit(session, hold.wallet_id, payout_field, payout,

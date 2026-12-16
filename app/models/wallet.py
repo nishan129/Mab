@@ -19,6 +19,7 @@ class Wallet(Base):
     wager_requirement = Column(Numeric(18, 2), default=0.00, nullable=False)
     gullak_balance = Column(Numeric(18, 2), default=0.00, nullable=False)
     frozen_withdrawal = Column(Numeric(18, 2), default=0.00, nullable=False)
+    frozen_game = Column(Numeric(18, 2), default=0.00, nullable=False)
     
     # Financial statistics
     total_deposited = Column(Numeric(18, 2), default=0.00, nullable=False)

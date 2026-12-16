@@ -8,6 +8,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
 from app.models.wallet import Wallet, WalletLedger, WalletEntryType
+from app.models.user import User
 from app.services.wallet_ledger_service import WalletLedgerService as W, assert_lock_order
 
 pytestmark = pytest.mark.skipif(not os.getenv("TEST_DATABASE_URL"), reason="TEST_DATABASE_URL required")
@@ -20,12 +21,12 @@ def player():
     if url.host not in {"localhost", "127.0.0.1", "::1"} or "test" not in (url.database or "").lower():
         pytest.fail("Refusing non-local/test database")
     with Session(test_engine) as s:
-        user_id = s.execute(select(Wallet.user_id).limit(1)).scalar_one_or_none()
-        if user_id is None:
-            pytest.skip("No seeded test user wallet")
-        wallet = s.execute(select(Wallet).where(Wallet.user_id == user_id)).scalar_one()
-        wallet.cash_balance = Decimal("100.00")
-        wallet.frozen_withdrawal = Decimal("0.00")
+        user = User(mobile="wc"+uuid.uuid4().hex[:16], nickname="Wallet Core Test", role="PLAYER",
+            status="ACTIVE", age_verified=True)
+        s.add(user)
+        s.flush()
+        wallet = Wallet(user_id=user.id, cash_balance=Decimal("100.00"))
+        s.add(wallet)
         s.commit()
         yield wallet.id
 
@@ -60,6 +61,18 @@ def test_hold_release_and_settle_once(player):
         s.commit()
         again=W.release(s, h["hold_id"], key+"-release")
         assert rel["status"] == again["status"] == "RELEASED" and again["replayed"]
+
+
+def test_hold_uses_game_bucket_not_withdrawal_bucket(player):
+    from conftest import test_engine
+    with Session(test_engine) as s:
+        wallet=s.get(Wallet, player)
+        key="core-hold-bucket-"+uuid.uuid4().hex
+        h=W.hold(s, player, "10.00", key)
+        assert wallet.frozen_game == Decimal("10.00")
+        assert wallet.frozen_withdrawal == Decimal("0.00")
+        W.release(s,h["hold_id"],key+"-release")
+        s.commit()
 
 
 def test_lock_order_guard():
