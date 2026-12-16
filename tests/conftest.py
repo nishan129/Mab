@@ -4,51 +4,57 @@ from typing import Generator
 from starlette.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, Session
-from sqlalchemy.pool import StaticPool
 from sqlalchemy.engine import make_url
 
-# The application engine is unused in this suite; request dependencies below
-# are overridden with an isolated in-memory SQLite database. DATABASE_URL and
-# SECRET_KEY must come from the developer's environment or ignored .env file.
+def _validated_test_database_url() -> str:
+    """Require an explicit local test target before app imports or DB setup."""
+    value = os.environ.get("TEST_DATABASE_URL")
+    app_value = os.environ.get("DATABASE_URL")
+    if not value:
+        raise RuntimeError("Test setup requires TEST_DATABASE_URL for a local PostgreSQL database whose name contains 'test'.")
+    if not app_value:
+        raise RuntimeError("Test setup requires DATABASE_URL to be set equal to TEST_DATABASE_URL.")
+    if not os.environ.get("SECRET_KEY", "").strip():
+        raise RuntimeError("Test setup requires SECRET_KEY; use a harmless local-only test value.")
+    try:
+        test_url = make_url(value)
+        app_url = make_url(app_value)
+    except Exception as exc:
+        raise RuntimeError("Test setup requires valid TEST_DATABASE_URL and DATABASE_URL values.") from exc
+    if test_url.get_backend_name() != "postgresql":
+        raise RuntimeError("TEST_DATABASE_URL must point to PostgreSQL.")
+    if (test_url.host or "").lower() not in {"localhost", "127.0.0.1", "::1"}:
+        raise RuntimeError("Refusing TEST_DATABASE_URL with a non-local host; use localhost.")
+    if "test" not in (test_url.database or "").lower():
+        raise RuntimeError("Refusing TEST_DATABASE_URL unless the database name contains 'test'.")
+    target = lambda url: ((url.host or "").lower(), url.port or 5432, url.database, url.username)
+    if target(test_url) != target(app_url):
+        raise RuntimeError("DATABASE_URL must target the same local test database as TEST_DATABASE_URL.")
+    for variable in ("REDIS_URL", "AVIATOR_TEST_REDIS_URL"):
+        redis_value = os.environ.get(variable)
+        if redis_value:
+            from urllib.parse import urlsplit
+            redis_url = urlsplit(redis_value)
+            if (redis_url.scheme not in {"redis", "rediss"}
+                    or (redis_url.hostname or "").lower() not in {"localhost", "127.0.0.1", "::1"}
+                    or redis_url.path.rstrip("/") != "/15"):
+                raise RuntimeError(f"{variable} must point only to local Redis DB 15 during tests.")
+    # Fixtures use synchronous SQLAlchemy DDL. The app's own DB engine passes
+    # DATABASE_URL through normalize_database_url; mirror that behavior here.
+    test_url = test_url.set(drivername="postgresql+psycopg")
+    return test_url.render_as_string(hide_password=False)
+
+
+# Fail with an actionable message before Settings or the application are imported.
+test_database_url = _validated_test_database_url()
 os.environ["TESTING"] = "true"
+os.environ["ENVIRONMENT"] = "testing"
 
 from app.main import app
 from app.database import Base, get_db
 from app.init_seed import seed_database
 from app.models.payment import PaymentMethod
-
-def _validated_test_database_url() -> str | None:
-    value = os.environ.get("TEST_DATABASE_URL")
-    if not value:
-        return None
-    try:
-        test_url = make_url(value)
-        app_url_value = os.environ.get("DATABASE_URL")
-        app_url = make_url(app_url_value) if app_url_value else None
-    except Exception as exc:
-        raise RuntimeError("TEST_DATABASE_URL is not a valid SQLAlchemy URL") from exc
-    if test_url.get_backend_name() != "postgresql":
-        raise RuntimeError("TEST_DATABASE_URL must point to a disposable PostgreSQL database")
-    if (test_url.host or "").lower() not in {"localhost", "127.0.0.1", "::1"}:
-        raise RuntimeError("Refusing TEST_DATABASE_URL with a non-local host; use a disposable local database")
-    database_name = (test_url.database or "").lower()
-    if "sat" not in database_name:
-        raise RuntimeError("Refusing TEST_DATABASE_URL unless the database name contains 'sat'")
-    if app_url and (test_url.host, test_url.port, test_url.database, test_url.username) == (
-            app_url.host, app_url.port, app_url.database, app_url.username):
-        raise RuntimeError("TEST_DATABASE_URL must be isolated from DATABASE_URL")
-    return value
-
-
-test_database_url = _validated_test_database_url()
-if test_database_url:
-    test_engine = create_engine(test_database_url, pool_pre_ping=True)
-else:
-    test_engine = create_engine(
-        "sqlite:///:memory:",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool
-    )
+test_engine = create_engine(test_database_url, pool_pre_ping=True)
 
 TestSessionLocal = sessionmaker(
     bind=test_engine,
@@ -59,15 +65,10 @@ TestSessionLocal = sessionmaker(
 
 @pytest.fixture(scope="function", autouse=True)
 def setup_test_db():
-    # The shared unit-test fallback is SQLite. Aviator is PostgreSQL-backed,
-    # so never create its production tables in that fallback database.
-    tables = None
-    if test_engine.dialect.name == "sqlite":
-        tables = [table for table in Base.metadata.sorted_tables if not table.name.startswith("aviator_")]
     # Rebuild the schema per test so metadata changes (including indexes) take
     # effect on a persistent disposable PostgreSQL test database.
-    Base.metadata.drop_all(bind=test_engine, tables=tables)
-    Base.metadata.create_all(bind=test_engine, tables=tables)
+    Base.metadata.drop_all(bind=test_engine)
+    Base.metadata.create_all(bind=test_engine)
     with TestSessionLocal() as session:
         seed_database(session)
         if not session.query(PaymentMethod).filter_by(code="UPI_PAYTM").first():
@@ -81,8 +82,6 @@ def setup_test_db():
             ])
             session.commit()
     yield
-    if not test_database_url:
-        Base.metadata.drop_all(bind=test_engine, tables=tables)
     test_engine.dispose()
 
 
