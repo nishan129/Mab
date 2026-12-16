@@ -88,10 +88,10 @@ def test_stuck_queued_bet_recovery_refunds_once_with_reason(recovery_player, mon
         assert bet.status == "cancelled"
         assert wallet.cash_balance == Decimal("10000.00")
         assert len(refunds) == 1 and refunds[0].amount == -debit.amount
-        assert action.result["reason"] == "round_never_started"
+        assert action.result["reason"] == "queued_bet_removed"
         assert action.result["outcome"] == "refunded"
     assert f"bet_id={bet_id}" in caplog.text
-    assert "reason=round_never_started" in caplog.text
+    assert "reason=queued_bet_removed" in caplog.text
 
 
 def test_finished_active_bet_recovery_marks_lost_without_credit(recovery_player, monkeypatch):
@@ -101,7 +101,9 @@ def test_finished_active_bet_recovery_marks_lost_without_credit(recovery_player,
     factory, user_id, round_id = recovery_player
     monkeypatch.setattr(aviator_persistence, "SessionLocal", factory)
     with factory.begin() as db:
-        db.get(AviatorRedisRound, round_id).state = "CRASHED"
+        round_row = db.get(AviatorRedisRound, round_id)
+        round_row.state = "CRASHED"
+        round_row.started_at_ms = int(datetime.utcnow().timestamp() * 1000) - 10_000
         bet = AviatorBet(user_id=user_id, round_id=round_id, panel=1,
             amount=Decimal("100.00"), payout=Decimal("0.00"), auto_bet=False,
             status="active", wallet_mode="main", created_at=datetime.utcnow())
@@ -122,3 +124,32 @@ def test_finished_active_bet_recovery_marks_lost_without_credit(recovery_player,
             WalletLedger.reference_type == "AVIATOR_BET",
             WalletLedger.reference_id == str(bet_id),
             WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_PAYOUT.value)).first() is None
+
+
+def test_active_bet_on_round_cancelled_before_takeoff_is_refunded_once(recovery_player, monkeypatch):
+    factory, user_id, round_id = recovery_player
+    monkeypatch.setattr(aviator_persistence, "SessionLocal", factory)
+    with factory.begin() as db:
+        db.get(AviatorRedisRound, round_id).state = "CRASHED"
+        bet = AviatorBet(user_id=user_id, round_id=round_id, panel=1,
+            amount=Decimal("100.00"), payout=Decimal("0.00"), auto_bet=False,
+            status="active", wallet_mode="main", created_at=datetime.utcnow())
+        db.add(bet)
+        db.flush()
+        bet_id = bet.id
+        wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()
+        WalletLedgerService.debit(db, wallet.id, "cash_balance", bet.amount,
+            WalletEntryType.AVIATOR_BET_DEBIT.value, f"void-recovery-debit-{bet.id}",
+            "AVIATOR_BET", str(bet.id))
+    assert aviator_persistence.recover_stuck_bets()["refunded"] == 1
+    assert aviator_persistence.recover_stuck_bets()["refunded"] == 0
+    with factory() as db:
+        bet = db.get(AviatorBet, bet_id)
+        wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()
+        refund_rows = db.execute(select(WalletLedger).where(
+            WalletLedger.reference_type == "AVIATOR_BET",
+            WalletLedger.reference_id == str(bet_id),
+            WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_REFUND.value)).scalars().all()
+        assert bet.status == "cancelled"
+        assert wallet.cash_balance == Decimal("10000.00")
+        assert len(refund_rows) == 1

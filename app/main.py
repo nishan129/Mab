@@ -135,7 +135,7 @@ async def lifespan(app: FastAPI):
     aviator_leader_monitor_task = None
     logger.info("startup.aviator_runtime commit=%s engine_mode=%s wallet_mode=%s projector_started=%s",
         git_commit_hash(), aviator_mode, settings.AVIATOR_WALLET_MODE,
-        aviator_mode == "api")
+        False)
     if not settings.TESTING:
         if aviator_mode == "api":
             aviator_task = start_game_loop()

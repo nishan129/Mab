@@ -25,19 +25,16 @@ def test_new_bet_always_uses_postgres_for_both_wallet_mode_values(monkeypatch, w
     def postgres_bet(user_id, data):
         calls.append((user_id, data))
         return {"ok": True, "action": "bet", "wallet_mode": "main", "round_id": 12,
-            "balance": 50, "bet": {"id": 1, "status": "queued"}}
+            "balance": 50, "bet": {"id": 1, "status": "active"}}
 
     monkeypatch.setattr(aviator_games.settings, "AVIATOR_WALLET_MODE", wallet_mode)
     monkeypatch.setattr(aviator_games.asyncio, "to_thread", _immediate_to_thread)
-    monkeypatch.setattr(aviator_games, "_main_action_record", lambda *_: None)
     monkeypatch.setattr(aviator_games, "_main_bet_cancel_transaction", postgres_bet)
     monkeypatch.setattr(aviator_games.ws_manager, "_redis", None)
-    async def projection_ready():
-        return True, "ready"
-    monkeypatch.setattr(aviator_games, "_main_projection_ready_for_bet", projection_ready)
 
     result = _complete_without_event_loop(aviator_games._route_player_money_action(71, request))
     assert result["ok"] and result["wallet_mode"] == "main"
+    assert result["bet"]["status"] == "active"
     assert calls == [(71, request)]
 
 
@@ -51,12 +48,10 @@ def test_new_main_bet_settlement_uses_postgres_for_both_modes(monkeypatch, walle
     def postgres_action(user_id, data):
         calls.append((user_id, data))
         return {"ok": True, "action": action, "wallet_mode": "main", "round_id": 12,
-            "balance": 75, "bet": {"id": 8, "status": "queued"}}
+            "balance": 75, "bet": {"id": 8, "status": "won" if action == "cashout" else "cancelled"}}
 
     monkeypatch.setattr(aviator_games.settings, "AVIATOR_WALLET_MODE", wallet_mode)
     monkeypatch.setattr(aviator_games.asyncio, "to_thread", _immediate_to_thread)
-    monkeypatch.setattr(aviator_games, "_main_action_record", lambda *_: None)
-    monkeypatch.setattr(aviator_games, "_main_bet_uses_redis_money", lambda *_: False)
     if action == "cancel":
         monkeypatch.setattr(aviator_games, "_current_main_bet", lambda *_: existing)
         monkeypatch.setattr(aviator_games, "_main_bet_cancel_transaction", postgres_action)
@@ -81,7 +76,6 @@ def test_existing_legacy_bets_keep_redis_settlement(monkeypatch, action):
 
     monkeypatch.setattr(aviator_games.settings, "AVIATOR_WALLET_MODE", "main")
     monkeypatch.setattr(aviator_games.asyncio, "to_thread", _immediate_to_thread)
-    monkeypatch.setattr(aviator_games, "_main_action_record", lambda *_: None)
     if action == "cancel":
         monkeypatch.setattr(aviator_games, "_current_main_bet", lambda *_: None)
         monkeypatch.setattr(aviator_games, "_legacy_bet_for_cancel", lambda *_: legacy)
@@ -95,27 +89,26 @@ def test_existing_legacy_bets_keep_redis_settlement(monkeypatch, action):
     assert calls and calls[0][2:4] == (action, 2)
 
 
-def test_pending_main_registration_still_uses_repair_aware_cancel(monkeypatch):
-    request = {"t": "cancel", "slot": 1, "idempotency_key": "pending-registration-123"}
-    existing = SimpleNamespace(id=10, wallet_mode="main", redis_registration_state="unknown")
+def test_main_cancel_never_uses_redis_registration_repair(monkeypatch):
+    request = {"t": "cancel", "slot": 1, "idempotency_key": "no-redis-cancel-key-123"}
+    existing = SimpleNamespace(id=10, wallet_mode="main", status="active")
     calls = []
-    async def repair_cancel(*args):
-        calls.append(args)
+    def postgres_cancel(user_id, data):
+        calls.append((user_id, data))
         return {"ok": True, "wallet_mode": "main"}
 
     monkeypatch.setattr(aviator_games.asyncio, "to_thread", _immediate_to_thread)
-    monkeypatch.setattr(aviator_games, "_main_action_record", lambda *_: None)
     monkeypatch.setattr(aviator_games, "_current_main_bet", lambda *_: existing)
-    monkeypatch.setattr(aviator_games, "_main_mode_cancel", repair_cancel)
+    monkeypatch.setattr(aviator_games, "_main_bet_cancel_transaction", postgres_cancel)
 
     result = _complete_without_event_loop(aviator_games._route_player_money_action(71, request))
-    assert result["ok"] and len(calls) == 1
+    assert result["ok"] and calls == [(71, request)]
 
 
 @pytest.mark.parametrize("wallet_mode", ["main", "legacy"])
 def test_auto_bets_cannot_create_a_legacy_wager(monkeypatch, wallet_mode):
     setting = SimpleNamespace(enabled=True)
     monkeypatch.setattr(aviator_games.settings, "AVIATOR_WALLET_MODE", wallet_mode)
-    assert "paused" in aviator_games._update_auto_bet(71, {"enabled": True})
+    assert "unavailable" in aviator_games._update_auto_bet(71, {"enabled": True})
     assert aviator_games._queue_one_auto_bet(None, setting, 12, None) is None
     assert setting.enabled is False

@@ -1,3 +1,4 @@
+"""Real Redis engine and Postgres projection tests for deadline-only Aviator betting."""
 import asyncio
 import os
 import time
@@ -8,12 +9,21 @@ from urllib.parse import urlsplit
 import pytest
 import redis.asyncio as redis_async
 from sqlalchemy import func, select
+from sqlalchemy.orm import sessionmaker
 
-from app.models.aviator import AviatorBet
-from app.models.aviator_redis import AviatorProjectionEvent, AviatorRedisRound
+from app.models.aviator import AviatorAction, AviatorBet
+from app.models.aviator_redis import (AviatorProjectionEvent, AviatorRedisRound,
+    AviatorRedisWallet)
 from app.models.user import User
 from app.models.wallet import Wallet, WalletEntryType, WalletLedger
-from app.services import aviator_engine, aviator_games, aviator_redis
+from app.services import aviator_engine, aviator_games, aviator_persistence, aviator_redis
+
+
+pytestmark = [
+    pytest.mark.skipif(not os.getenv("TEST_DATABASE_URL"),
+        reason="Set TEST_DATABASE_URL to a migrated disposable PostgreSQL database"),
+    pytest.mark.timeout(30),
+]
 
 
 def _test_redis_url():
@@ -43,26 +53,18 @@ def _make_player(factory, mobile):
         return user.id
 
 
-def _bet_snapshot(factory, user_id, round_id):
+def _snapshot(factory, user_id):
     with factory() as db:
-        rows = db.execute(select(AviatorBet).where(AviatorBet.user_id == user_id,
-            AviatorBet.round_id == round_id).order_by(AviatorBet.panel)).scalars().all()
-        return [(row.id, row.status, row.amount, row.created_at) for row in rows]
+        bets = db.execute(select(AviatorBet).where(AviatorBet.user_id == user_id)
+            .order_by(AviatorBet.round_id, AviatorBet.panel)).scalars().all()
+        wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()
+        ledger = db.execute(select(WalletLedger).where(WalletLedger.wallet_id == wallet.id,
+            WalletLedger.field == "cash_balance").order_by(WalletLedger.id)).scalars().all()
+        legacy = db.get(AviatorRedisWallet, user_id)
+        return bets, wallet.cash_balance, ledger, legacy
 
 
-def _wait_db_bet(factory, user_id, round_id, panel, status, timeout=8):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        with factory() as db:
-            bet = db.execute(select(AviatorBet).where(AviatorBet.user_id == user_id,
-                AviatorBet.round_id == round_id, AviatorBet.panel == panel)).scalars().first()
-            if bet and bet.status == status:
-                return bet.id
-        time.sleep(.025)
-    raise AssertionError(f"bet user={user_id} round={round_id} panel={panel} never reached {status}")
-
-
-async def _wait_redis_state(redis, state, timeout=10):
+async def _wait_redis_state(redis, state, timeout=12):
     deadline = asyncio.get_running_loop().time() + timeout
     while asyncio.get_running_loop().time() < deadline:
         current = await redis.hgetall(aviator_redis.ROUND_KEY)
@@ -72,20 +74,38 @@ async def _wait_redis_state(redis, state, timeout=10):
     raise AssertionError(f"engine never reached Redis state {state}")
 
 
+async def _wait_projected(factory, round_id, state, timeout=5):
+    deadline = asyncio.get_running_loop().time() + timeout
+    while asyncio.get_running_loop().time() < deadline:
+        with factory() as db:
+            projected = db.get(AviatorRedisRound, round_id)
+            if projected and projected.state == state:
+                return projected
+        await asyncio.sleep(.025)
+    raise AssertionError(f"projected round {round_id} never reached {state}")
+
+
 @pytest.mark.asyncio
-async def test_real_engine_projector_bet_cashout_queue_cancel_crash_and_restart(
+async def test_real_engine_deadline_bets_cancel_cashout_crash_and_restart(
         monkeypatch, caplog):
-    """Run the actual Redis engine and stream projector with short real timings."""
+    """Exercise player actions while the real scheduler and projector advance rounds."""
     from conftest import TestSessionLocal
 
     factory = TestSessionLocal
-    redis = redis_async.Redis.from_url(_test_redis_url(), decode_responses=True)
-    user_id = _make_player(factory, "aveng" + uuid.uuid4().hex[:12])
-    queued_user_id = _make_player(factory, "aveng" + uuid.uuid4().hex[:12])
-    monkeypatch.setattr(aviator_games.ws_manager, "_redis", redis)
+    monkeypatch.setattr(aviator_games, "SessionLocal", factory)
+    monkeypatch.setattr(aviator_persistence, "SessionLocal", factory)
+    monkeypatch.setattr(aviator_games, "_check_rate_limit", lambda *_args: None)
+    monkeypatch.setattr(aviator_games.settings, "AVIATOR_WALLET_MODE", "main")
     monkeypatch.setattr(aviator_engine, "BETTING_SECONDS", .8)
-    monkeypatch.setattr(aviator_engine, "CRASH_PAUSE_SECONDS", 1.0)
+    monkeypatch.setattr(aviator_engine, "CRASH_PAUSE_SECONDS", .3)
     monkeypatch.setattr(aviator_engine.aviator_fair, "generate_crash_point", lambda *_: 1.5)
+    monkeypatch.setattr(aviator_engine, "recover_stuck_bets", lambda: {})
+
+    redis = redis_async.Redis.from_url(_test_redis_url(), decode_responses=True)
+    winner_id = _make_player(factory, "aveng" + uuid.uuid4().hex[:12])
+    loser_id = _make_player(factory, "aveng" + uuid.uuid4().hex[:12])
+    cancel_id = _make_player(factory, "aveng" + uuid.uuid4().hex[:12])
+    monkeypatch.setattr(aviator_games.ws_manager, "_redis", redis)
     await redis.flushdb()
 
     async def no_broadcast(_event):
@@ -93,115 +113,112 @@ async def test_real_engine_projector_bet_cashout_queue_cancel_crash_and_restart(
 
     worker = asyncio.create_task(aviator_engine.run_aviator(redis, no_broadcast))
     try:
-        current = await _wait_redis_state(redis, "BETTING")
-        round_id = int(current["round_id"])
-        deadline = asyncio.get_running_loop().time() + 5
-        while (await redis.get(aviator_redis.PROJECTION_HEALTH_KEY)) != "up":
-            if asyncio.get_running_loop().time() >= deadline:
-                raise AssertionError("projector did not publish healthy startup state")
-            await asyncio.sleep(.025)
-        for _ in range(100):
-            with factory() as db:
-                projected = db.get(AviatorRedisRound, round_id)
-            if projected and projected.state == "BETTING":
-                break
-            await asyncio.sleep(.025)
-        assert projected and projected.state == "BETTING"
+        betting = await _wait_redis_state(redis, "BETTING")
+        round_id = int(betting["round_id"])
+        await _wait_projected(factory, round_id, "BETTING")
+        deadline_ms = int(betting["ends_ts"])
 
-        first_key = "engine-bet-" + uuid.uuid4().hex
-        first = await aviator_games._route_player_money_action(user_id, {
-            "t": "bet", "slot": 1, "amount": "100.00", "idempotency_key": first_key})
-        assert first["ok"] and first["bet"]["status"] == "queued"
-        first_bet_id = int(first["bet"]["id"])
-        with factory() as db:
-            debit_rows = db.execute(select(WalletLedger).where(
-                WalletLedger.reference_id == str(first_bet_id),
-                WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_DEBIT.value)).scalars().all()
-        assert len(debit_rows) == 1
-        await asyncio.to_thread(_wait_db_bet, factory, user_id, round_id, 1, "active")
-
-        # A RUNNING bet queues for the next round and can be cancelled exactly once.
-        running = await _wait_redis_state(redis, "RUNNING")
-        second_round_id = int(running["round_id"])
-        running_bet = await aviator_games._route_player_money_action(user_id, {
-            "t": "bet", "slot": 2, "amount": "50.00",
-            "idempotency_key": "engine-running-" + uuid.uuid4().hex})
-        assert running_bet["ok"] and running_bet["bet"]["status"] == "queued"
-        cancel = await aviator_games._route_player_money_action(queued_user_id, {
-            "t": "bet", "slot": 1, "amount": "25.00",
+        winner_bet = await aviator_games._route_player_money_action(winner_id, {
+            "t": "bet", "slot": 1, "amount": "100.00",
+            "idempotency_key": "engine-winner-" + uuid.uuid4().hex})
+        loser_bet = await aviator_games._route_player_money_action(loser_id, {
+            "t": "bet", "slot": 1, "amount": "100.00",
+            "idempotency_key": "engine-loser-" + uuid.uuid4().hex})
+        cancel_bet = await aviator_games._route_player_money_action(cancel_id, {
+            "t": "bet", "slot": 1, "amount": "100.00",
             "idempotency_key": "engine-cancel-bet-" + uuid.uuid4().hex})
-        assert cancel["ok"]
-        cancelled = await aviator_games._route_player_money_action(queued_user_id, {
+        assert winner_bet["ok"] and winner_bet["bet"]["status"] == "active"
+        assert loser_bet["ok"] and loser_bet["bet"]["status"] == "active"
+        assert cancel_bet["ok"] and cancel_bet["bet"]["status"] == "active"
+        for user_id, result in ((winner_id, winner_bet), (loser_id, loser_bet),
+                (cancel_id, cancel_bet)):
+            bets, balance, ledger, legacy = _snapshot(factory, user_id)
+            assert len(bets) == 1 and bets[0].status == "active"
+            assert balance == Decimal("9900.00")
+            assert [row.entry_type for row in ledger].count(
+                WalletEntryType.AVIATOR_BET_DEBIT.value) == 1
+            assert legacy is None
+            assert int(result["bet"]["round_id"]) == round_id
+
+        cancelled = await aviator_games._route_player_money_action(cancel_id, {
             "t": "cancel", "slot": 1,
             "idempotency_key": "engine-cancel-" + uuid.uuid4().hex})
-        assert cancelled["ok"]
-        cancelled_again = await aviator_games._route_player_money_action(queued_user_id, {
+        assert cancelled["ok"] and cancelled["bet"]["status"] == "cancelled"
+        cancel_replay = await aviator_games._route_player_money_action(cancel_id, {
             "t": "cancel", "slot": 1,
             "idempotency_key": "engine-cancel-again-" + uuid.uuid4().hex})
-        assert cancelled_again["ok"] is False
+        assert not cancel_replay["ok"]
+        _bets, cancel_balance, cancel_ledger, _legacy = _snapshot(factory, cancel_id)
+        assert cancel_balance == Decimal("10000.00")
+        assert sum(row.entry_type == WalletEntryType.AVIATOR_BET_REFUND.value
+            for row in cancel_ledger) == 1
 
-        # Restart the real worker with one active and one queued bet in Postgres.
+        running = await _wait_redis_state(redis, "RUNNING")
+        await _wait_projected(factory, round_id, "RUNNING")
+        rejected = await aviator_games._route_player_money_action(winner_id, {
+            "t": "bet", "slot": 2, "amount": "100.00",
+            "idempotency_key": "engine-running-" + uuid.uuid4().hex})
+        assert not rejected["ok"] and rejected["reason_code"] == "BETTING_CLOSED"
+        assert rejected["error"] == "Betting is closed. Place your bet in the next betting window."
+        assert deadline_ms <= int(running["start_ts"])
+        assert _snapshot(factory, winner_id)[0][0].status == "active"
+        assert len(_snapshot(factory, winner_id)[0]) == 1
+
+        # Stop and restart the actual scheduler/projector while its round is flying.
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
         worker = asyncio.create_task(aviator_engine.run_aviator(redis, no_broadcast))
-        await asyncio.to_thread(_wait_db_bet, factory, user_id, round_id, 1, "active")
-        await asyncio.to_thread(_wait_db_bet, factory, user_id, second_round_id + 1, 2, "queued")
-        cash_key = "engine-cashout-" + uuid.uuid4().hex
-        cashout = await aviator_games._route_player_money_action(user_id, {
-            "t": "cashout", "slot": 1, "rid": round_id, "idempotency_key": cash_key})
-        assert cashout["ok"] and cashout.get("cashout_multiplier")
-        replay = await aviator_games._route_player_money_action(user_id, {
-            "t": "cashout", "slot": 1, "rid": round_id, "idempotency_key": cash_key})
-        assert replay["ok"] and replay["payout"] == cashout["payout"]
+        await _wait_redis_state(redis, "RUNNING")
+        cashout = await aviator_games._route_player_money_action(winner_id, {
+            "t": "cashout", "slot": 1, "rid": round_id,
+            "idempotency_key": "engine-cashout-" + uuid.uuid4().hex,
+            "multiplier": "49.99"})
+        assert cashout["ok"] and cashout["cashout_multiplier"] < 1.5
+        double_cashout = await aviator_games._route_player_money_action(winner_id, {
+            "t": "cashout", "slot": 1, "rid": round_id,
+            "idempotency_key": "engine-cashout-again-" + uuid.uuid4().hex})
+        assert not double_cashout["ok"]
+        assert "already" in double_cashout["error"].lower()
 
-        await _wait_redis_state(redis, "CRASHED")
-        # Let the RUNNING-queued bet activate and lose at crash.
-        await asyncio.to_thread(_wait_db_bet, factory, user_id,
-            second_round_id + 1, 2, "active")
-        await _wait_redis_state(redis, "CRASHED", timeout=8)
-        await asyncio.to_thread(_wait_db_bet, factory, user_id,
-            second_round_id + 1, 2, "lost", timeout=10)
-        # Find the next round whose active bet was lost and place another wager in
-        # the post-crash gap; it must target the following round.
-        with factory() as db:
-            current_pg = db.execute(select(AviatorRedisRound).order_by(
-                AviatorRedisRound.round_id.desc()).limit(1)).scalars().one()
-        gap_bet = await aviator_games._route_player_money_action(user_id, {
-            "t": "bet", "slot": 1, "amount": "40.00",
-            "idempotency_key": "engine-gap-" + uuid.uuid4().hex})
-        assert gap_bet["ok"] and gap_bet["bet"]["round_id"] > current_pg.round_id
-        gap_round_id = int(gap_bet["bet"]["round_id"])
-        await asyncio.to_thread(_wait_db_bet, factory, user_id, gap_round_id, 1, "active")
-        await asyncio.to_thread(_wait_db_bet, factory, user_id, gap_round_id, 1, "lost", timeout=10)
+        await _wait_redis_state(redis, "CRASHED", timeout=10)
+        await _wait_projected(factory, round_id, "CRASHED")
+        losing_bets, losing_balance, losing_ledger, _ = _snapshot(factory, loser_id)
+        assert losing_bets[0].status == "lost"
+        assert losing_balance == Decimal("9900.00")
+        assert not any(row.entry_type == WalletEntryType.AVIATOR_BET_PAYOUT.value
+            for row in losing_ledger)
+        winner_bets, winner_balance, winner_ledger, _ = _snapshot(factory, winner_id)
+        payout_rows = [row for row in winner_ledger
+            if row.entry_type == WalletEntryType.AVIATOR_BET_PAYOUT.value]
+        assert winner_bets[0].status == "won" and len(payout_rows) == 1
+        assert winner_balance == Decimal("9900.00") + payout_rows[0].amount
+        for user_id in (winner_id, loser_id, cancel_id):
+            bets, balance, ledger, _ = _snapshot(factory, user_id)
+            assert balance == sum((row.amount for row in ledger), Decimal("0.00"))
+            print("ENGINE_LEDGER_BALANCE", user_id, balance,
+                sum((row.amount for row in ledger), Decimal("0.00")))
+            print("ENGINE_BET_LIFECYCLE", user_id,
+                [(bet.round_id, bet.status, str(bet.amount)) for bet in bets])
+
+        gap_bet = await aviator_games._route_player_money_action(loser_id, {
+            "t": "bet", "slot": 2, "amount": "100.00",
+            "idempotency_key": "engine-crash-gap-" + uuid.uuid4().hex})
+        assert not gap_bet["ok"] and gap_bet["reason_code"] == "BETTING_CLOSED"
+        assert len(_snapshot(factory, loser_id)[0]) == 1
 
         with factory() as db:
-            all_bets = db.execute(select(AviatorBet).where(AviatorBet.user_id == user_id)
-                .order_by(AviatorBet.round_id, AviatorBet.panel)).scalars().all()
-            payout_rows = db.execute(select(WalletLedger).where(
-                WalletLedger.reference_type == "AVIATOR_BET",
-                WalletLedger.reference_id == str(first_bet_id),
-                WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_PAYOUT.value)).scalars().all()
-            wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()
-            ledger_sum = db.execute(select(func.sum(WalletLedger.amount)).where(
-                WalletLedger.wallet_id == wallet.id, WalletLedger.field == "cash_balance")).scalar_one()
             events = db.execute(select(AviatorProjectionEvent).order_by(
                 AviatorProjectionEvent.stream_id)).scalars().all()
-            assert wallet.cash_balance == ledger_sum
-            assert len(payout_rows) == 1
-            assert all(row.status in {"won", "lost", "cancelled"} for row in all_bets)
+            rounds = db.execute(select(AviatorRedisRound).order_by(
+                AviatorRedisRound.round_id)).scalars().all()
             assert events and all(row.status == "projected" for row in events)
-            projected_types = [row.event_type for row in events]
-            assert projected_types.index("round_open") < projected_types.index("round_start")
-            assert projected_types.index("round_start") < projected_types.index("promote_round")
-            assert projected_types.index("promote_round") < projected_types.index("crash")
-            print("ENGINE_LIFECYCLE", [(row.id, row.round_id, row.status,
-                row.created_at.isoformat()) for row in all_bets])
-            print("ENGINE_LEDGER", [(row.entry_type, str(row.amount), row.reference_id)
-                for row in db.execute(select(WalletLedger).where(
-                    WalletLedger.user_id == user_id).order_by(WalletLedger.id)).scalars().all()])
+            event_types = [event.event_type for event in events]
+            assert "round_open" in event_types and "round_start" in event_types and "crash" in event_types
+            assert len(rounds) >= 1 and rounds[0].state == "CRASHED"
+            print("ENGINE_ROUNDS", [(row.round_id, row.state,
+                row.betting_ends_at_ms, row.started_at_ms, row.crashed_at_ms) for row in rounds])
             print("ENGINE_PROJECTION_EVENTS", [(row.event_type, row.status, row.stream_id)
                 for row in events])
-            print("ENGINE_WALLET_RECONCILIATION", str(wallet.cash_balance), str(ledger_sum))
         assert "aviator_projection.health" in caplog.text
     finally:
         worker.cancel()

@@ -254,7 +254,7 @@ async def _lead_until_lost(redis: Any, token: str, epoch: int, lost: asyncio.Eve
     renewer = asyncio.create_task(_renew_leader(redis, token, lost), name="aviator-leader-lease")
     writer = asyncio.create_task(consume_stream(redis, f"writer-{token[:12]}"),
         name="aviator-history-writer")
-    logger.info("aviator.projector.started commit=%s wallet_mode=%s leader_epoch=%s",
+    logger.info("startup.aviator_runtime commit=%s engine_mode=worker wallet_mode=%s projector_started=true engine_leader=true leader_epoch=%s",
         git_commit_hash(), settings.AVIATOR_WALLET_MODE, epoch)
     try:
         await asyncio.to_thread(recover_stuck_bets)

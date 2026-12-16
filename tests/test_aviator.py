@@ -1,6 +1,7 @@
 import math
 import asyncio
 import os
+import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -13,10 +14,11 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy import create_engine
 
 from app.models.aviator import AviatorAction, AviatorBet, AviatorGameState, AviatorRound
+from app.models.aviator_redis import AviatorRedisRound
 from app.models.user import User
 from app.models.wallet import Wallet, WalletEntryType, WalletLedger
 from app.services import aviator_games
-from app.services.aviator_games import MIN_BET, MAX_BET, _bet_round_target, _crash_point, _money, _multiplier, _public_crash_point, _public_round_reveal, _state_msg
+from app.services.aviator_games import MIN_BET, MAX_BET, _crash_point, _money, _multiplier, _public_crash_point, _public_round_reveal, _state_msg
 from app.init_seed import _seed_games
 
 
@@ -78,14 +80,8 @@ def test_stale_running_round_multiplier_does_not_overflow():
     assert _multiplier(10_000) >= 1000.0
 
 
-def test_waiting_and_flight_bets_queue_for_next_round():
-    now = datetime.utcnow()
-    current, current_status = _bet_round_target("WAITING", 42, now + timedelta(seconds=2), now)
-    queued, queued_status = _bet_round_target("FLYING", 42, now, now)
-    crashed, crashed_status = _bet_round_target("CRASHED", 42, now, now)
-    assert (current, current_status) == (43, "queued")
-    assert (queued, queued_status) == (43, "queued")
-    assert (crashed, crashed_status) == (43, "queued")
+def test_server_has_no_queued_bet_targeting_path():
+    assert not hasattr(aviator_games, "_bet_round_target")
 
 
 def test_aviator_action_and_hot_path_indexes_are_declared():
@@ -123,6 +119,9 @@ def aviator_action_db(monkeypatch):
         db.add(AviatorRound(id=rid, crash_multiplier=Decimal("100.00"), state="WAITING",
             server_seed="test-seed", server_seed_hash="a" * 64, client_seed="test", nonce=rid,
             started_at=None, crashed_at=None, created_at=now))
+        db.add(AviatorRedisRound(round_id=rid, server_seed_hash="a" * 64,
+            client_seed="test", nonce=rid, crash_point=Decimal("100.00"),
+            state="BETTING", betting_ends_at_ms=int(time.time() * 1000) + 30_000))
         db.add(AviatorGameState(id=1, round_id=rid, phase="WAITING", crash=Decimal("100.00"),
             phase_started_at=now, phase_ends_at=now + timedelta(seconds=30), flight_started_at=None,
             bot_bets=[], updated_at=now))
@@ -134,6 +133,7 @@ def aviator_action_db(monkeypatch):
         db.query(WalletLedger).filter(WalletLedger.user_id == user_id).delete(synchronize_session=False)
         db.query(Wallet).filter(Wallet.user_id == user_id).delete(synchronize_session=False)
         db.query(AviatorGameState).filter(AviatorGameState.id == 1).delete(synchronize_session=False)
+        db.query(AviatorRedisRound).filter(AviatorRedisRound.round_id == rid).delete(synchronize_session=False)
         db.query(AviatorRound).filter(AviatorRound.id.in_([rid, rid + 1])).delete(synchronize_session=False)
         db.query(User).filter(User.id == user_id).delete(synchronize_session=False)
         db.commit()
@@ -152,6 +152,10 @@ def _seed_main_active_bet(factory, user_id, rid, *, panel=1, crash=Decimal("10.0
         state.phase, state.crash, state.flight_started_at = "FLYING", crash, started_at
         round_row = db.get(AviatorRound, rid)
         round_row.state, round_row.crash_multiplier, round_row.started_at = "FLYING", crash, started_at
+        projection = db.get(AviatorRedisRound, rid)
+        projection.state = "RUNNING"
+        projection.started_at_ms = int(time.time() * 1000) - 1000
+        projection.crash_point = crash
         wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()
         wallet.cash_balance = Decimal("9900.00")
         bet = AviatorBet(user_id=user_id, round_id=rid, panel=panel, amount=Decimal("100.00"),
@@ -179,111 +183,94 @@ def _assert_cash_wallet_ledger_balanced(db, user_id):
         assert Decimal(wallet.cash_balance) == expected
 
 
-def test_waiting_bet_queues_for_next_round(aviator_action_db):
-    _factory, user_id, rid = aviator_action_db
-    result = aviator_games._act(user_id, {"t": "bet", "slot": 1, "amount": "100",
-        "idempotency_key": _key()})
-    assert result["ok"] and result["round_id"] == rid + 1
-    assert result["bet"]["status"] == "queued"
-
-
-def test_flight_bet_queues_and_promotes_without_second_debit(aviator_action_db):
+def test_bet_in_betting_window_is_active_immediately(aviator_action_db):
     factory, user_id, rid = aviator_action_db
-    with factory() as db:
-        state = db.get(AviatorGameState, 1)
-        state.phase = "FLYING"
-        state.flight_started_at = datetime.utcnow()
-        db.commit()
     result = aviator_games._act(user_id, {"t": "bet", "slot": 1, "amount": "100",
         "idempotency_key": _key()})
-    assert result["ok"] and result["round_id"] == rid + 1
-    assert result["bet"]["status"] == "queued"
+    assert result["ok"] and result["round_id"] == rid
+    assert result["bet"]["status"] == "active"
     with factory() as db:
-        wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()
-        assert wallet.cash_balance == Decimal("9900.00")
-        state = db.get(AviatorGameState, 1)
-        state.round_id = rid + 1
-        state.phase = "WAITING"
-        state.phase_ends_at = datetime.utcnow() + timedelta(seconds=30)
-        db.add(AviatorRound(id=rid + 1, crash_multiplier=Decimal("100.00"), state="WAITING",
-            server_seed="next-seed", server_seed_hash="b" * 64, client_seed="test", nonce=rid + 1,
-            started_at=None, crashed_at=None, created_at=datetime.utcnow()))
-        db.flush()
-        aviator_games._start_flight(db, state, datetime.utcnow())
-        db.commit()
         bet = db.execute(select(AviatorBet).where(AviatorBet.user_id == user_id)).scalars().one()
-        assert bet.status == "active"
-        assert db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one().cash_balance == Decimal("9900.00")
+        wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()
+        debit = db.execute(select(WalletLedger).where(WalletLedger.user_id == user_id,
+            WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_DEBIT.value)).scalars().all()
+        assert bet.status == "active" and bet.round_id == rid
+        assert wallet.cash_balance == Decimal("9900.00") and len(debit) == 1
 
 
-def test_cancel_queued_refunds_once_and_loses_to_round_start(aviator_action_db):
+def test_flight_bet_is_rejected_without_debit_or_bet_row(aviator_action_db):
     factory, user_id, rid = aviator_action_db
-    with factory() as db:
-        state = db.get(AviatorGameState, 1)
-        state.phase = "FLYING"
-        state.flight_started_at = datetime.utcnow()
-        db.commit()
-    bet = aviator_games._act(user_id, {"t": "bet", "slot": 1, "amount": "100", "idempotency_key": _key()})
-    cancel_key = _key()
-    cancelled = aviator_games._act(user_id, {"t": "cancel", "slot": 1, "idempotency_key": cancel_key})
-    assert cancelled["ok"] and cancelled["refunded"] == 100.0
-    assert aviator_games._act(user_id, {"t": "cancel", "slot": 1, "idempotency_key": cancel_key}) == cancelled
+    with factory.begin() as db:
+        row = db.get(AviatorRedisRound, rid)
+        row.state = "RUNNING"
+        row.started_at_ms = int(time.time() * 1000)
+    result = aviator_games._act(user_id, {"t": "bet", "slot": 1, "amount": "100",
+        "idempotency_key": _key()})
+    assert result["ok"] is False and result["reason_code"] == "BETTING_CLOSED"
     with factory() as db:
         wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()
-        refunds = db.execute(select(WalletLedger).where(WalletLedger.user_id == user_id,
-            WalletLedger.entry_type == "BET_REFUND")).scalars().all()
-        assert wallet.cash_balance == Decimal("10000.00") and len(refunds) == 1
-        queued = db.execute(select(AviatorBet).where(AviatorBet.user_id == user_id)).scalars().one()
-        queued.status = "active"
-        db.commit()
-    rejected = aviator_games._act(user_id, {"t": "cancel", "slot": 1, "idempotency_key": _key()})
-    assert not rejected["ok"] and "Too late" in rejected["error"]
+        assert wallet.cash_balance == Decimal("10000.00")
+        assert db.query(AviatorBet).filter_by(user_id=user_id).count() == 0
+        assert db.query(WalletLedger).filter_by(user_id=user_id).count() == 0
 
 
-def test_cancel_and_round_start_race_has_one_consistent_outcome(aviator_action_db):
+def test_cancel_before_deadline_refunds_once_and_after_takeoff_is_rejected(aviator_action_db):
     factory, user_id, rid = aviator_action_db
-    with factory() as db:
-        state = db.get(AviatorGameState, 1)
-        state.phase = "FLYING"
-        state.flight_started_at = datetime.utcnow()
-        db.commit()
-    queued = aviator_games._act(user_id, {"t": "bet", "slot": 1, "amount": "100",
+    bet = aviator_games._act(user_id, {"t": "bet", "slot": 1, "amount": "100",
         "idempotency_key": _key()})
+    cancel_key = _key()
+    request = {"t": "cancel", "slot": 1, "idempotency_key": cancel_key}
+    first = aviator_games._act(user_id, request)
+    replay = aviator_games._act(user_id, request)
+    assert first["ok"] and first == replay and first["refunded"] == 100.0
+    with factory.begin() as db:
+        row = db.get(AviatorRedisRound, rid)
+        row.state, row.started_at_ms = "RUNNING", int(time.time() * 1000)
+    late = aviator_games._act(user_id, {"t": "cancel", "slot": 1, "idempotency_key": _key()})
+    assert late["ok"] is False and late["reason_code"] == "BETTING_CLOSED"
+    with factory() as db:
+        wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()
+        refunds = db.query(WalletLedger).filter_by(user_id=user_id,
+            entry_type=WalletEntryType.AVIATOR_BET_REFUND.value).all()
+        row = db.get(AviatorBet, bet["bet"]["id"])
+        assert wallet.cash_balance == Decimal("10000.00")
+        assert row.status == "cancelled" and len(refunds) == 1
 
-    def start_next_round():
-        with factory() as db:
-            state = db.execute(select(AviatorGameState).where(AviatorGameState.id == 1)
-                .with_for_update()).scalars().one()
-            next_id = rid + 1
-            state.round_id = next_id
-            state.phase = "WAITING"
-            state.phase_ends_at = datetime.utcnow() + timedelta(seconds=30)
-            db.add(AviatorRound(id=next_id, crash_multiplier=Decimal("100.00"), state="WAITING",
-                server_seed="race-seed", server_seed_hash="c" * 64, client_seed="test", nonce=next_id,
-                started_at=None, crashed_at=None, created_at=datetime.utcnow()))
-            db.flush()
-            aviator_games._start_flight(db, state, datetime.utcnow())
-            db.commit()
+
+def test_cancel_and_engine_takeoff_race_never_refunds_after_deadline(aviator_action_db):
+    factory, user_id, rid = aviator_action_db
+    bet = aviator_games._act(user_id, {"t": "bet", "slot": 1, "amount": "100",
+        "idempotency_key": _key()})
+    with factory.begin() as db:
+        row = db.get(AviatorRedisRound, rid)
+        row.betting_ends_at_ms = int(time.time() * 1000) + 100
+    barrier = threading.Barrier(2)
+
+    def start_flight():
+        barrier.wait()
+        time.sleep(0.2)
+        return aviator_games.aviator_persistence.start_round_if_due(rid)
+
+    def cancel_bet():
+        barrier.wait()
+        time.sleep(0.2)
+        return aviator_games._act(user_id, {"t": "cancel", "slot": 1, "idempotency_key": _key()})
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        cancel_future = pool.submit(aviator_games._act, user_id,
-            {"t": "cancel", "slot": 1, "idempotency_key": _key()})
-        start_future = pool.submit(start_next_round)
+        start_future = pool.submit(start_flight)
+        cancel_future = pool.submit(cancel_bet)
+        started = start_future.result()
         cancelled = cancel_future.result()
-        start_future.result()
+    assert started["ok"] is True
+    assert cancelled["ok"] is False and cancelled["reason_code"] == "BETTING_CLOSED"
     with factory() as db:
-        bet = db.execute(select(AviatorBet).where(AviatorBet.user_id == user_id)).scalars().one()
+        row = db.get(AviatorRedisRound, rid)
+        saved_bet = db.get(AviatorBet, bet["bet"]["id"])
         wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()
-        refunds = db.execute(select(WalletLedger).where(WalletLedger.user_id == user_id,
-            WalletLedger.entry_type == "BET_REFUND")).scalars().all()
-        if cancelled["ok"]:
-            assert bet.status == "cancelled" and wallet.cash_balance == Decimal("10000.00")
-            assert len(refunds) == 1
-        else:
-            assert "Too late" in cancelled["error"]
-            assert bet.status == "active" and wallet.cash_balance == Decimal("9900.00")
-            assert len(refunds) == 0
-
+        refunds = db.query(WalletLedger).filter_by(user_id=user_id,
+            entry_type=WalletEntryType.AVIATOR_BET_REFUND.value).count()
+        assert row.state == "RUNNING" and saved_bet.status == "active"
+        assert wallet.cash_balance == Decimal("9900.00") and refunds == 0
 
 def test_parallel_duplicate_bets_return_same_idempotent_result(aviator_action_db):
     _factory, user_id, _rid = aviator_action_db
@@ -294,7 +281,7 @@ def test_parallel_duplicate_bets_return_same_idempotent_result(aviator_action_db
     with _factory() as db:
         bets = db.execute(select(AviatorBet).where(AviatorBet.user_id == user_id)).scalars().all()
         debits = db.execute(select(WalletLedger).where(WalletLedger.user_id == user_id,
-            WalletLedger.entry_type == "BET_DEBIT")).scalars().all()
+            WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_DEBIT.value)).scalars().all()
         assert len(bets) == len(debits) == 1
 
 
@@ -306,6 +293,10 @@ def test_cashout_pays_once_and_rejects_after_crash(aviator_action_db):
         state.phase, state.flight_started_at = "FLYING", now - timedelta(seconds=1)
         round_row = db.get(AviatorRound, rid)
         round_row.state, round_row.started_at = "FLYING", now - timedelta(seconds=1)
+        projection = db.get(AviatorRedisRound, rid)
+        projection.state = "RUNNING"
+        projection.started_at_ms = int(time.time() * 1000) - 1000
+        projection.crash_point = Decimal("100.00")
         wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()
         wallet.cash_balance = Decimal("9900.00")
         db.add(AviatorBet(user_id=user_id, round_id=rid, panel=1, amount=Decimal("100.00"),
@@ -323,6 +314,7 @@ def test_cashout_pays_once_and_rejects_after_crash(aviator_action_db):
         assert len(payouts) == 1
         state = db.get(AviatorGameState, 1)
         state.phase = "CRASHED"
+        db.get(AviatorRedisRound, rid).state = "CRASHED"
         round_row = db.get(AviatorRound, rid)
         round_row.state = "CRASHED"
         db.commit()
@@ -367,6 +359,7 @@ def test_main_cashout_rejects_at_crash_boundary_without_credit(aviator_action_db
     if phase == "CRASHED":
         with factory() as db:
             db.get(AviatorGameState, 1).phase = "CRASHED"
+            db.get(AviatorRedisRound, rid).state = "CRASHED"
             db.commit()
     result = aviator_games._main_cashout_transaction(user_id,
         {"t": "cashout", "slot": 1, "rid": rid, "idempotency_key": _key()})
@@ -377,6 +370,25 @@ def test_main_cashout_rejects_at_crash_boundary_without_credit(aviator_action_db
         payouts = db.execute(select(WalletLedger).where(WalletLedger.reference_id == str(bet_id),
             WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_PAYOUT.value)).scalars().all()
         assert bet.status == "active" and wallet.cash_balance == Decimal("9900.00") and not payouts
+
+
+def test_main_cashout_after_crash_returns_specific_reason_without_credit(aviator_action_db):
+    factory, user_id, rid = aviator_action_db
+    bet_id = _seed_main_active_bet(factory, user_id, rid, crash=Decimal("2.00"))
+    with factory.begin() as db:
+        row = db.get(AviatorRedisRound, rid)
+        row.state = "CRASHED"
+        bet = db.get(AviatorBet, bet_id)
+        bet.status = "lost"
+    result = aviator_games._main_cashout_transaction(user_id,
+        {"t": "cashout", "slot": 1, "rid": rid, "idempotency_key": _key()})
+    assert result["ok"] is False and result["reason_code"] == "ROUND_CRASHED"
+    with factory() as db:
+        wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()
+        assert wallet.cash_balance == Decimal("9900.00")
+        assert db.execute(select(WalletLedger.id).where(
+            WalletLedger.reference_id == str(bet_id),
+            WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_PAYOUT.value)).first() is None
 
 
 def test_main_auto_cashout_uses_cashout_settlement_and_skips_crash_boundary(aviator_action_db, monkeypatch):
@@ -507,7 +519,7 @@ def test_crash_settlement_is_idempotent_and_preserves_won_and_queued_bets(aviato
         assert first[1] is True and second[1] is False
 
 
-def test_redis_down_uses_database_round_state(aviator_action_db, monkeypatch):
+def test_redis_down_does_not_block_database_bet(aviator_action_db, monkeypatch):
     class RedisDown:
         async def get(self, _key):
             raise ConnectionError("redis unavailable")
@@ -516,5 +528,5 @@ def test_redis_down_uses_database_round_state(aviator_action_db, monkeypatch):
     _factory, user_id, rid = aviator_action_db
     result = aviator_games._act(user_id, {"t": "bet", "slot": 1, "amount": "100",
         "idempotency_key": _key()}, state_hint=None)
-    assert result["ok"] and result["round_id"] == rid + 1
-    assert result["bet"]["status"] == "queued"
+    assert result["ok"] and result["round_id"] == rid
+    assert result["bet"]["status"] == "active"

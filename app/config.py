@@ -44,8 +44,8 @@ class Settings(BaseSettings):
     AVIATOR_ENGINE_MODE: str = "api"
     AVIATOR_WALLET_MODE: str = "main"
     AVIATOR_BETTING_SECONDS: int = Field(default=10, ge=1, le=60)
-    AVIATOR_MIN_BET: Decimal = Field(default=Decimal("1.00"), gt=0)
-    AVIATOR_MAX_BET: Decimal = Field(default=Decimal("5000.00"), gt=0)
+    AVIATOR_MIN_BET: Decimal = Field(default=Decimal("1.00"), ge=1, le=5000)
+    AVIATOR_MAX_BET: Decimal = Field(default=Decimal("5000.00"), ge=1, le=5000)
     EPOCH_ENFORCEMENT_ENABLED: bool = False
     IDEMPOTENCY_ENABLED: bool = False
     IDEMPOTENCY_RETENTION_HOURS: int = 24 * 7
