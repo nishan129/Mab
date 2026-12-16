@@ -6,7 +6,9 @@ import json
 import logging
 import os
 import secrets
+import subprocess
 import time
+from pathlib import Path
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -31,6 +33,20 @@ _worker_leader_state = "not_monitored"
 
 def engine_mode() -> str:
     return settings.AVIATOR_ENGINE_MODE
+
+
+def git_commit_hash() -> str:
+    """Return the build commit without requiring Git in deployed containers."""
+    for name in ("RENDER_GIT_COMMIT", "GIT_COMMIT", "SOURCE_VERSION"):
+        value = os.getenv(name, "").strip()
+        if value:
+            return value[:12]
+    repository = Path(__file__).resolve().parents[2]
+    try:
+        return subprocess.check_output(["git", "rev-parse", "--short=12", "HEAD"],
+            cwd=repository, stderr=subprocess.DEVNULL, text=True, timeout=2).strip()
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
 
 
 def engine_status() -> dict[str, str]:
@@ -229,6 +245,8 @@ async def _lead_until_lost(redis: Any, token: str, epoch: int, lost: asyncio.Eve
     renewer = asyncio.create_task(_renew_leader(redis, token, lost), name="aviator-leader-lease")
     writer = asyncio.create_task(consume_stream(redis, f"writer-{token[:12]}"),
         name="aviator-history-writer")
+    logger.info("aviator.projector.started commit=%s wallet_mode=%s leader_epoch=%s",
+        git_commit_hash(), settings.AVIATOR_WALLET_MODE, epoch)
     try:
         await asyncio.to_thread(recover_stuck_bets)
     except Exception:
@@ -271,6 +289,8 @@ async def _lead_until_lost(redis: Any, token: str, epoch: int, lost: asyncio.Eve
             await writer
         except asyncio.CancelledError:
             pass
+        logger.info("aviator.projector.stopped commit=%s leader_epoch=%s",
+            git_commit_hash(), epoch)
         await _mark_projector_down(redis, RuntimeError("projector stopped with worker leadership"))
         await redis.eval(_RELEASE_SCRIPT, 1, aviator_redis.LEADER_KEY, token)
 

@@ -6,7 +6,7 @@ from redis.asyncio import Redis
 
 from app.config import settings
 from app.core.observability import initialize_sentry
-from app.services.aviator_engine import engine_mode, run_aviator
+from app.services.aviator_engine import engine_mode, git_commit_hash, run_aviator
 from app.workers.runtime import heartbeat, install_shutdown_handlers
 
 logger = logging.getLogger("sat_gaming.aviator.worker")
@@ -22,8 +22,8 @@ async def main() -> None:
     stopping = install_shutdown_handlers()
     health_task = asyncio.create_task(heartbeat("aviator", stopping))
     mode = engine_mode()
-    logger.info("startup.aviator_config engine_mode=%s wallet_mode=%s",
-        mode, settings.AVIATOR_WALLET_MODE)
+    logger.info("startup.aviator_runtime commit=%s engine_mode=%s wallet_mode=%s projector_started=false",
+        git_commit_hash(), mode, settings.AVIATOR_WALLET_MODE)
     if mode != "worker":
         logger.info("Aviator worker is standby because AVIATOR_ENGINE_MODE=%s", mode)
         await stopping.wait()
