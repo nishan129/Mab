@@ -78,7 +78,27 @@ def test_hold_uses_game_bucket_not_withdrawal_bucket(player):
         h=W.hold(s, player, "10.00", key)
         assert wallet.frozen_game == Decimal("10.00")
         assert wallet.frozen_withdrawal == Decimal("0.00")
+        assert wallet.total_balance == 90.0
         W.release(s,h["hold_id"],key+"-release")
+        s.commit()
+
+
+def test_cashier_balance_view_excludes_game_hold_from_withdrawable_and_withdrawal_frozen(player):
+    from conftest import test_engine
+    from app.api.v1.cashier import wallet_balance
+    with Session(test_engine) as s:
+        wallet = s.get(Wallet, player)
+        user = s.get(User, wallet.user_id)
+        hold = W.hold(s, player, "10.00", "cashier-view-" + uuid.uuid4().hex)
+        s.flush()
+
+        response = wallet_balance(current_user=user, db=s)
+
+        assert response["data"]["cash"] == 90.0
+        assert response["data"]["available"] == 90.0
+        assert response["data"]["frozen"] == 0.0
+        assert wallet.frozen_game == Decimal("10.00")
+        W.release(s, hold["hold_id"], "cashier-view-release-" + uuid.uuid4().hex)
         s.commit()
 
 
@@ -135,6 +155,24 @@ def test_idempotency_payload_conflict_and_new_key_retry(player):
         assert W.reconcile(s,player)[0]["mismatches"] == {}
 
 
+def test_idempotency_unique_constraint_is_enforced(player):
+    from conftest import test_engine
+    from sqlalchemy.exc import IntegrityError
+    with Session(test_engine) as s:
+        key = "unique-ledger-" + uuid.uuid4().hex
+        first = W.credit(s, player, "cash_balance", "1.00", WalletEntryType.DEPOSIT, key)
+        s.commit()
+        duplicate = WalletLedger(user_id=first["user_id"], wallet_id=player,
+            transaction_id="different-transaction-" + uuid.uuid4().hex,
+            field="cash_balance", entry_type=WalletEntryType.DEPOSIT,
+            amount=Decimal("1.00"), balance_before=Decimal("100.00"),
+            balance_after=Decimal("101.00"), idempotency_key=key)
+        s.add(duplicate)
+        with pytest.raises(IntegrityError):
+            s.flush()
+        s.rollback()
+
+
 def test_twenty_concurrent_duplicate_debits_are_one_movement(player):
     from conftest import test_engine
     from concurrent.futures import ThreadPoolExecutor
@@ -177,16 +215,28 @@ def test_opposite_wallet_transfers_lock_in_user_order(player):
     from conftest import test_engine
     from concurrent.futures import ThreadPoolExecutor
     from sqlalchemy.orm import sessionmaker
+    from sqlalchemy import event
     factory=sessionmaker(bind=test_engine,expire_on_commit=False)
     with factory.begin() as s:
         user=User(mobile="wc"+uuid.uuid4().hex[:16],nickname="Wallet Core Other",role="PLAYER",status="ACTIVE")
         s.add(user); s.flush(); other=Wallet(user_id=user.id,cash_balance=Decimal("0.00")); s.add(other); s.flush(); other_id=other.id
         W.credit(s,other_id,"cash_balance","100.00",WalletEntryType.OPENING_BALANCE,"other-opening-"+uuid.uuid4().hex)
+    lock_queries=[]
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        lowered=statement.lower()
+        if "from wallets" in lowered and "for update" in lowered:
+            lock_queries.append(lowered)
+    event.listen(test_engine,"before_cursor_execute",capture)
     def run(a,b,i):
         with factory.begin() as s:
             return W.transfer(s,a,b,"cash_balance","1.00",f"transfer-{i}-{uuid.uuid4().hex}","EXCHANGE_MATCH","m1")
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        list(pool.map(lambda x:run(*x),[(player,other_id,1),(other_id,player,2)]))
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(lambda x:run(*x),[(player,other_id,1),(other_id,player,2)]))
+    finally:
+        event.remove(test_engine,"before_cursor_execute",capture)
+    transfer_locks=[sql for sql in lock_queries if "where wallets.id in" in sql]
+    assert transfer_locks and all("order by wallets.user_id asc" in sql for sql in transfer_locks)
     with factory() as s:
         assert W.reconcile(s,player)[0]["mismatches"]=={}
         assert W.reconcile(s,other_id)[0]["mismatches"]=={}
