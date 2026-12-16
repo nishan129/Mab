@@ -502,6 +502,7 @@ def _postgres_personal_state(user_id: int) -> dict:
         round_row = db.execute(select(aviator_persistence.AviatorRedisRound)
             .order_by(aviator_persistence.AviatorRedisRound.round_id.desc()).limit(1)).scalars().first()
         if round_row is None:
+            logger.warning("aviator.state_rejected user_id=%s reason=round_not_projected", user_id)
             raise ValueError("Aviator round is not available yet.")
         state = str(round_row.state).upper()
         started_ms = int(round_row.started_at_ms or 0)
@@ -678,6 +679,8 @@ def _main_bet_cancel_transaction(user_id: int, data: dict) -> dict:
                     .with_for_update()).scalars().first()
                 legacy_state = True
                 if state is None:
+                    logger.warning("aviator.bet_rejected user_id=%s reason=round_not_projected",
+                        user_id)
                     return {"ok": False, "error": "Aviator round is not available in Postgres yet. Please retry."}
             current_round_id = int(state.round_id)
             if legacy_state:
@@ -829,6 +832,8 @@ def _main_cashout_transaction(user_id: int, data: dict) -> dict:
                 crash_value = legacy_state.crash if legacy_state else None
             if state is None:
                 if legacy_state is None:
+                    logger.warning("aviator.cashout_rejected user_id=%s round_id=%s reason=round_not_projected",
+                        user_id, round_id)
                     return {"ok": False, "error": "Aviator round is not available in Postgres yet."}
             prior = db.execute(select(AviatorAction).where(AviatorAction.user_id == user_id,
                 AviatorAction.idempotency_key == key).with_for_update()).scalars().first()
@@ -2019,6 +2024,7 @@ async def _route_player_money_action(user_id: int, data: dict) -> dict:
             if (main_bet.redis_registration_state in {"pending", "unknown"}
                     or await asyncio.to_thread(_main_bet_uses_redis_money, int(main_bet.id))):
                 return await _main_mode_cashout(user_id, data, panel, key, main_bet)
+            # New Postgres wagers use the projected round and server clock for cashout.
             return await asyncio.to_thread(_main_cashout_transaction, user_id, data)
         legacy_bet = await asyncio.to_thread(_legacy_bet_for_cashout, user_id, panel, round_id) if user_id > 0 else None
         if legacy_bet:

@@ -229,6 +229,17 @@ async def _lead_until_lost(redis: Any, token: str, epoch: int, lost: asyncio.Eve
         name="aviator-history-writer")
     try:
         while not lost.is_set():
+            if writer.done():
+                try:
+                    writer.result()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception("Aviator projection worker stopped; relinquishing round authority")
+                else:
+                    logger.error("Aviator projection worker exited unexpectedly; relinquishing round authority")
+                lost.set()
+                break
             delay = max(0.01, await _process_phase(redis, lease_token=token, epoch=epoch))
             try:
                 await asyncio.wait_for(lost.wait(), timeout=delay)
