@@ -8,6 +8,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
 from app.models.wallet import Wallet, WalletLedger, WalletEntryType
+from app.models.aviator import AviatorBet
 from app.models.user import User
 from app.services.wallet_ledger_service import WalletLedgerService as W, assert_lock_order
 
@@ -25,8 +26,10 @@ def player():
             status="ACTIVE", age_verified=True)
         s.add(user)
         s.flush()
-        wallet = Wallet(user_id=user.id, cash_balance=Decimal("100.00"))
+        wallet = Wallet(user_id=user.id, cash_balance=Decimal("0.00"))
         s.add(wallet)
+        s.flush()
+        W.credit(s,wallet.id,"cash_balance","100.00",WalletEntryType.OPENING_BALANCE,"fixture-opening-"+uuid.uuid4().hex)
         s.commit()
         yield wallet.id
 
@@ -52,7 +55,7 @@ def test_failed_funds_and_precision_rejected(player):
         with pytest.raises(Exception): W.credit(s, player, "cash_balance", "0", WalletEntryType.DEPOSIT, uuid.uuid4().hex)
         with pytest.raises(Exception): W.credit(s, player, "cash_balance", "-1", WalletEntryType.DEPOSIT, uuid.uuid4().hex)
         assert s.get(Wallet, player).cash_balance == Decimal("100.00")
-        assert s.execute(select(WalletLedger).where(WalletLedger.wallet_id == player)).scalars().all() == []
+        assert len(s.execute(select(WalletLedger).where(WalletLedger.wallet_id == player)).scalars().all()) == 1
 
 
 def test_hold_release_and_settle_once(player):
@@ -156,7 +159,7 @@ def test_parallel_debits_never_overdraw(player):
     from concurrent.futures import ThreadPoolExecutor
     from sqlalchemy.orm import sessionmaker
     factory=sessionmaker(bind=test_engine,expire_on_commit=False)
-    with factory.begin() as s: s.get(Wallet,player).cash_balance=Decimal("10.00")
+    with factory.begin() as s: W.debit(s,player,"cash_balance","90.00",WalletEntryType.BET_DEBIT,"set-low-"+uuid.uuid4().hex)
     def run(i):
         try:
             with factory.begin() as s:
@@ -177,7 +180,8 @@ def test_opposite_wallet_transfers_lock_in_user_order(player):
     factory=sessionmaker(bind=test_engine,expire_on_commit=False)
     with factory.begin() as s:
         user=User(mobile="wc"+uuid.uuid4().hex[:16],nickname="Wallet Core Other",role="PLAYER",status="ACTIVE")
-        s.add(user); s.flush(); other=Wallet(user_id=user.id,cash_balance=Decimal("100.00")); s.add(other); s.flush(); other_id=other.id
+        s.add(user); s.flush(); other=Wallet(user_id=user.id,cash_balance=Decimal("0.00")); s.add(other); s.flush(); other_id=other.id
+        W.credit(s,other_id,"cash_balance","100.00",WalletEntryType.OPENING_BALANCE,"other-opening-"+uuid.uuid4().hex)
     def run(a,b,i):
         with factory.begin() as s:
             return W.transfer(s,a,b,"cash_balance","1.00",f"transfer-{i}-{uuid.uuid4().hex}","EXCHANGE_MATCH","m1")
@@ -218,3 +222,40 @@ def test_lock_order_guard():
     d=Dummy()
     assert_lock_order(d, "wallet")
     with pytest.raises(AssertionError): assert_lock_order(d, "bet")
+
+
+def test_outer_transaction_rolls_back_wallet_and_ledger(player):
+    from conftest import test_engine
+    with Session(test_engine) as s:
+        try:
+            with s.begin():
+                before=s.get(Wallet,player).cash_balance
+                W.credit(s,player,"cash_balance","7.00",WalletEntryType.DEPOSIT,"rollback-"+uuid.uuid4().hex)
+                s.flush()
+                raise RuntimeError("simulated failure after wallet movement")
+        except RuntimeError:
+            pass
+        assert s.get(Wallet,player).cash_balance==before
+        assert W.reconcile(s,player)[0]["mismatches"]=={}
+
+
+def test_caller_transaction_commits_or_rolls_back_dummy_bet_and_wallet(player):
+    from conftest import test_engine
+    with Session(test_engine) as s:
+        user_id=s.get(Wallet,player).user_id
+        s.rollback()
+        bet_id=None
+        try:
+            with s.begin():
+                bet=AviatorBet(user_id=user_id,round_id=200001,panel=1,amount=Decimal("5.00"),
+                    payout=Decimal("0.00"),auto_bet=False,status="pending",wallet_mode="main")
+                s.add(bet)
+                W.debit(s,player,"cash_balance","5.00",WalletEntryType.AVIATOR_BET_DEBIT,"joined-tx-"+uuid.uuid4().hex)
+                s.flush()
+                bet_id=bet.id
+                raise RuntimeError("caller transaction rollback")
+        except RuntimeError:
+            pass
+        assert bet_id is not None and s.get(AviatorBet,bet_id) is None
+        assert s.get(Wallet,player).cash_balance==Decimal("100.00")
+        assert W.reconcile(s,player)[0]["mismatches"]=={}
