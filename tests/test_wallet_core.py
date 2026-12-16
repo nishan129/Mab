@@ -40,7 +40,7 @@ def test_debit_credit_and_replay(player):
         first = W.credit(s, player, "cash_balance", "5.00", WalletEntryType.DEPOSIT, key)
         s.commit()
         replay = W.credit(s, player, "cash_balance", "5.00", WalletEntryType.DEPOSIT, key)
-        assert replay["replayed"] and replay["ledger_id"] == first["ledger_id"]
+        assert replay == first
         assert len([r for r in s.execute(select(WalletLedger).where(WalletLedger.idempotency_key == key)).scalars()]) == 1
 
 
@@ -64,7 +64,7 @@ def test_hold_release_and_settle_once(player):
         rel=W.release(s, h["hold_id"], key+"-release")
         s.commit()
         again=W.release(s, h["hold_id"], key+"-release")
-        assert rel["status"] == again["status"] == "RELEASED" and again["replayed"]
+        assert rel == again and rel["status"] == "RELEASED"
 
 
 def test_hold_uses_game_bucket_not_withdrawal_bucket(player):
@@ -106,12 +106,12 @@ def test_hold_terminal_transitions_and_wrong_amount(player):
         with pytest.raises(Exception): W.settle(s,a["hold_id"],uuid.uuid4().hex,settle_amount="9")
         W.settle(s,a["hold_id"],"loss-key")
         s.commit()
-        assert W.settle(s,a["hold_id"],"loss-key")["replayed"]
+        assert W.settle(s,a["hold_id"],"loss-key")=={"hold_id":a["hold_id"],"status":"SETTLED"}
         with pytest.raises(Exception): W.release(s,a["hold_id"],uuid.uuid4().hex)
         b=W.hold(s,player,"5",uuid.uuid4().hex)
         W.release(s,b["hold_id"],"release-key")
         s.commit()
-        assert W.release(s,b["hold_id"],"release-key")["replayed"]
+        assert W.release(s,b["hold_id"],"release-key")=={"hold_id":b["hold_id"],"status":"RELEASED"}
         with pytest.raises(Exception): W.settle(s,b["hold_id"],uuid.uuid4().hex)
         assert W.reconcile(s,player)[0]["mismatches"] == {}
 
@@ -123,13 +123,94 @@ def test_idempotency_payload_conflict_and_new_key_retry(player):
         first=W.credit(s,player,"cash_balance","3.00",WalletEntryType.DEPOSIT,key)
         s.commit()
         replay=W.credit(s,player,"cash_balance","3.00",WalletEntryType.DEPOSIT,key)
-        assert replay["ledger_id"]==first["ledger_id"] and replay["replayed"]
+        assert replay==first
         with pytest.raises(Exception): W.credit(s,player,"cash_balance","4.00",WalletEntryType.DEPOSIT,key)
         with pytest.raises(Exception): W.debit(s,player,"cash_balance","1000",WalletEntryType.BET_DEBIT,uuid.uuid4().hex)
         new=W.debit(s,player,"cash_balance","1.00",WalletEntryType.BET_DEBIT,uuid.uuid4().hex)
         assert new["amount"]==Decimal("-1.00")
         s.commit()
         assert W.reconcile(s,player)[0]["mismatches"] == {}
+
+
+def test_twenty_concurrent_duplicate_debits_are_one_movement(player):
+    from conftest import test_engine
+    from concurrent.futures import ThreadPoolExecutor
+    from sqlalchemy.orm import sessionmaker
+    factory=sessionmaker(bind=test_engine,expire_on_commit=False)
+    key="parallel-same-"+uuid.uuid4().hex
+    def run(_):
+        with factory.begin() as s:
+            return W.debit(s,player,"cash_balance","1.00",WalletEntryType.BET_DEBIT,key)
+    with ThreadPoolExecutor(max_workers=20) as pool:
+        results=list(pool.map(run,range(20)))
+    assert all(result==results[0] for result in results)
+    with factory() as s:
+        rows=s.execute(select(WalletLedger).where(WalletLedger.wallet_id==player,
+            WalletLedger.idempotency_key==key)).scalars().all()
+        assert len(rows)==1 and s.get(Wallet,player).cash_balance==Decimal("99.00")
+        assert W.reconcile(s,player)[0]["mismatches"]=={}
+
+
+def test_parallel_debits_never_overdraw(player):
+    from conftest import test_engine
+    from concurrent.futures import ThreadPoolExecutor
+    from sqlalchemy.orm import sessionmaker
+    factory=sessionmaker(bind=test_engine,expire_on_commit=False)
+    with factory.begin() as s: s.get(Wallet,player).cash_balance=Decimal("10.00")
+    def run(i):
+        try:
+            with factory.begin() as s:
+                W.debit(s,player,"cash_balance","3.00",WalletEntryType.BET_DEBIT,f"parallel-{i}-{uuid.uuid4().hex}")
+            return True
+        except Exception: return False
+    with ThreadPoolExecutor(max_workers=10) as pool: outcomes=list(pool.map(run,range(10)))
+    assert sum(outcomes)==3
+    with factory() as s:
+        assert s.get(Wallet,player).cash_balance==Decimal("1.00")
+        assert W.reconcile(s,player)[0]["mismatches"]=={}
+
+
+def test_opposite_wallet_transfers_lock_in_user_order(player):
+    from conftest import test_engine
+    from concurrent.futures import ThreadPoolExecutor
+    from sqlalchemy.orm import sessionmaker
+    factory=sessionmaker(bind=test_engine,expire_on_commit=False)
+    with factory.begin() as s:
+        user=User(mobile="wc"+uuid.uuid4().hex[:16],nickname="Wallet Core Other",role="PLAYER",status="ACTIVE")
+        s.add(user); s.flush(); other=Wallet(user_id=user.id,cash_balance=Decimal("100.00")); s.add(other); s.flush(); other_id=other.id
+    def run(a,b,i):
+        with factory.begin() as s:
+            return W.transfer(s,a,b,"cash_balance","1.00",f"transfer-{i}-{uuid.uuid4().hex}","EXCHANGE_MATCH","m1")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(lambda x:run(*x),[(player,other_id,1),(other_id,player,2)]))
+    with factory() as s:
+        assert W.reconcile(s,player)[0]["mismatches"]=={}
+        assert W.reconcile(s,other_id)[0]["mismatches"]=={}
+
+
+def test_concurrent_release_and_settle_have_one_terminal_winner(player):
+    from conftest import test_engine
+    from concurrent.futures import ThreadPoolExecutor
+    from sqlalchemy.orm import sessionmaker
+    factory=sessionmaker(bind=test_engine,expire_on_commit=False)
+    with factory.begin() as s:
+        hold=W.hold(s,player,"10.00","race-hold-"+uuid.uuid4().hex)
+        hold_id=hold["hold_id"]
+    def release():
+        try:
+            with factory.begin() as s: return W.release(s,hold_id,"race-release")
+        except Exception: return None
+    def settle():
+        try:
+            with factory.begin() as s: return W.settle(s,hold_id,"race-settle")
+        except Exception: return None
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results=[pool.submit(release),pool.submit(settle)]
+        values=[f.result() for f in results]
+    assert sum(value is not None for value in values)==1
+    with factory() as s:
+        assert s.get(Wallet,player).frozen_game==Decimal("0.00")
+        assert W.reconcile(s,player)[0]["mismatches"]=={}
 
 
 def test_lock_order_guard():

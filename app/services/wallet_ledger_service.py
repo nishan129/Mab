@@ -63,10 +63,42 @@ def _result(row: WalletLedger, replay: bool = False) -> dict:
         "field": row.field, "entry_type": row.entry_type, "amount": Decimal(row.amount),
         "balance_before": Decimal(row.balance_before), "balance_after": Decimal(row.balance_after),
         "reference_type": row.reference_type, "reference_id": row.reference_id,
-        "idempotency_key": row.idempotency_key, "replayed": replay}
+        "idempotency_key": row.idempotency_key}
 
 
 class WalletLedgerService:
+    @staticmethod
+    def transfer(session: Session, source_wallet_id: int, target_wallet_id: int, field: str,
+                 amount, idempotency_key: str, reference_type=None, reference_id=None) -> tuple[dict, dict]:
+        """Transfer between wallets while acquiring both wallet locks by user id."""
+        amount = money(amount)
+        wallets = session.execute(select(Wallet).where(Wallet.id.in_((source_wallet_id, target_wallet_id)))
+            .order_by(Wallet.user_id).with_for_update()).scalars().all()
+        if len(wallets) != 2 or source_wallet_id == target_wallet_id:
+            raise BadRequestException("Two distinct wallets are required")
+        source = next(w for w in wallets if w.id == source_wallet_id)
+        target = next(w for w in wallets if w.id == target_wallet_id)
+        fingerprint = _digest({"op": "transfer", "source": source_wallet_id, "target": target_wallet_id,
+            "field": field, "amount": str(amount), "reference_type": reference_type, "reference_id": reference_id})
+        prior = session.execute(select(WalletLedger).where(WalletLedger.wallet_id == source_wallet_id,
+            WalletLedger.idempotency_key == idempotency_key + ":out", WalletLedger.field == field)).scalars().first()
+        if prior:
+            if prior.request_hash != fingerprint:
+                raise BadRequestException("Idempotency key was already used with a different payload")
+            credit = session.execute(select(WalletLedger).where(WalletLedger.wallet_id == target_wallet_id,
+                WalletLedger.idempotency_key == idempotency_key + ":in", WalletLedger.field == field)).scalars().one()
+            return _result(prior, True), _result(credit, True)
+        debit = WalletLedgerService.debit(session, source.id, field, amount, WalletEntryType.EXCHANGE_MATCH_REFUND.value,
+            idempotency_key + ":out", reference_type, f"{reference_id}:{idempotency_key}:out" if reference_id else None)
+        credit = WalletLedgerService.credit(session, target.id, field, amount, WalletEntryType.EXCHANGE_MATCH_REFUND.value,
+            idempotency_key + ":in", reference_type, f"{reference_id}:{idempotency_key}:in" if reference_id else None)
+        for wallet_id, suffix in ((source.id, ":out"), (target.id, ":in")):
+            row = session.execute(select(WalletLedger).where(WalletLedger.wallet_id == wallet_id,
+                WalletLedger.idempotency_key == idempotency_key + suffix, WalletLedger.field == field)).scalar_one()
+            row.request_hash = fingerprint
+        session.flush()
+        return debit, credit
+
     @staticmethod
     def _move(session: Session, wallet_id: int, field: str, amount, entry_type: str,
               idempotency_key: str, reference_type: str | None = None,
@@ -167,7 +199,7 @@ class WalletLedgerService:
         if existing:
             if existing.request_hash != digest:
                 raise BadRequestException("Idempotency key was already used with a different payload")
-            return {"hold_id": existing.id, "status": existing.status, "amount": Decimal(existing.amount), "replayed": True}
+            return {"hold_id": existing.id, "status": existing.status, "amount": Decimal(existing.amount)}
         WalletLedgerService.debit(session, wallet_id, field, amount, WalletEntryType.WITHDRAW_RESERVE.value,
             idempotency_key + ":debit", reference_type, reference_id)
         WalletLedgerService.credit(session, wallet_id, "frozen_game", amount,
@@ -177,7 +209,7 @@ class WalletLedgerService:
             reference_type=reference_type, reference_id=reference_id)
         session.add(hold)
         session.flush()
-        return {"hold_id": hold.id, "status": hold.status, "amount": amount, "replayed": False}
+        return {"hold_id": hold.id, "status": hold.status, "amount": amount}
 
     @staticmethod
     def _finish_hold(session: Session, hold_id: int, key: str, settle_as: str | None,
@@ -192,7 +224,7 @@ class WalletLedgerService:
         digest = _digest({"op": desired, "hold_id": hold_id, "payout_field": payout_field,
             "payout_amount": str(payout), "entry_type": entry_type, "key": key})
         if hold.status == desired and hold.request_hash == digest:
-            return {"hold_id": hold.id, "status": hold.status, "replayed": True}
+            return {"hold_id": hold.id, "status": hold.status}
         if hold.status != "ACTIVE":
             raise BadRequestException(f"Cannot {desired.lower()} a {hold.status.lower()} hold")
         if settle_as is None:
@@ -208,7 +240,7 @@ class WalletLedgerService:
                     entry_type or WalletEntryType.BET_PAYOUT.value, key + ":payout", hold.reference_type, hold.reference_id)
         hold.status, hold.request_hash = desired, digest
         session.flush()
-        return {"hold_id": hold.id, "status": desired, "replayed": False}
+        return {"hold_id": hold.id, "status": desired}
 
     @staticmethod
     def release(session: Session, hold_id: int, idempotency_key: str) -> dict:
