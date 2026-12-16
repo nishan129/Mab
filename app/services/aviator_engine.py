@@ -19,7 +19,7 @@ from app.services.aviator_persistence import (consume_stream, persist_engine_epo
 from app.config import settings
 
 logger = logging.getLogger("sat_gaming.aviator.engine")
-BETTING_SECONDS = 5.0
+BETTING_SECONDS = float(settings.AVIATOR_BETTING_SECONDS)
 CRASH_PAUSE_SECONDS = 3.0
 LEADER_TTL_SECONDS = 8
 LEADER_RENEW_SECONDS = 2.0
@@ -167,12 +167,18 @@ async def _new_betting_round(redis: Any, previous: dict[str, Any], now_ms: int,
 async def _start_flight(redis: Any, current: dict[str, Any], now_ms: int,
                         lease_token: str, epoch: int) -> dict:
     round_id = int(current["round_id"])
-    crash_at = now_ms + int(aviator_fair.time_to_crash(float(current["crash_point"])) * 1000)
-    result = await aviator_redis.promote_bets(redis, round_id, now_ms, crash_at,
+    start = await asyncio.to_thread(aviator_persistence.start_round_if_due, round_id)
+    if not start.get("ok"):
+        logger.warning("aviator.round.takeoff_wait round_id=%s reason=%s",
+            round_id, start.get("reason"))
+        return current
+    started_at_ms = int(start["started_at_ms"])
+    crash_at = started_at_ms + int(aviator_fair.time_to_crash(float(current["crash_point"])) * 1000)
+    result = await aviator_redis.promote_bets(redis, round_id, started_at_ms, crash_at,
         aviator_fair.AVIATOR_GROWTH_RATE, lease_token=lease_token, epoch=epoch)
     if not result.get("ok"):
         return current
-    current.update(state="RUNNING", start_ts=now_ms)
+    current.update(state="RUNNING", start_ts=started_at_ms)
     current["crash_ts"] = crash_at
     current["epoch"] = epoch
     return current
@@ -207,6 +213,9 @@ async def _process_phase(redis: Any, *, lease_token: str, epoch: int) -> float:
             (start + int(aviator_fair.time_to_crash(crash_point) * 1000)))
         if now_ms < crash_at:
             return (crash_at - now_ms) / 1000
+        if not await asyncio.to_thread(aviator_persistence.crash_round_in_postgres,
+                rid, crash_at):
+            return 0.05
         result = await aviator_redis.crash_round(redis, rid, crash_at,
             lease_token=lease_token, epoch=epoch)
         if not result.get("ok"):

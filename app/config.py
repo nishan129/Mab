@@ -1,6 +1,7 @@
 from typing import List
 from urllib.parse import urlsplit
-from pydantic import SecretStr, field_validator, model_validator
+from decimal import Decimal
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -42,6 +43,9 @@ class Settings(BaseSettings):
     OUTBOX_WALLET_STATUS_ENABLED: bool = False
     AVIATOR_ENGINE_MODE: str = "api"
     AVIATOR_WALLET_MODE: str = "main"
+    AVIATOR_BETTING_SECONDS: int = Field(default=10, ge=1, le=60)
+    AVIATOR_MIN_BET: Decimal = Field(default=Decimal("1.00"), gt=0)
+    AVIATOR_MAX_BET: Decimal = Field(default=Decimal("5000.00"), gt=0)
     EPOCH_ENFORCEMENT_ENABLED: bool = False
     IDEMPOTENCY_ENABLED: bool = False
     IDEMPOTENCY_RETENTION_HOURS: int = 24 * 7
@@ -190,6 +194,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_settings(self):
+        if self.AVIATOR_MAX_BET < self.AVIATOR_MIN_BET:
+            raise ValueError("AVIATOR_MAX_BET must be greater than or equal to AVIATOR_MIN_BET")
         if self.WS_ALLOWED_ORIGINS:
             if set(self.WS_ALLOWED_ORIGINS) != set(self.BACKEND_CORS_ORIGINS):
                 raise ValueError("WS_ALLOWED_ORIGINS must match BACKEND_CORS_ORIGINS")
