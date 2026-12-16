@@ -182,10 +182,12 @@ class WalletLedgerService:
     @staticmethod
     def _finish_hold(session: Session, hold_id: int, key: str, settle_as: str | None,
                      payout_field: str = "cash_balance", payout_amount=None,
-                     entry_type: str | None = None) -> dict:
+                     entry_type: str | None = None, settle_amount=None) -> dict:
         hold = session.execute(select(WalletHold).where(WalletHold.id == hold_id).with_for_update()).scalars().one()
         session.execute(select(Wallet).where(Wallet.id == hold.wallet_id).with_for_update()).scalars().one()
         desired = "RELEASED" if settle_as is None else "SETTLED"
+        if settle_as is not None and settle_amount is not None and money(settle_amount) != money(hold.amount):
+            raise BadRequestException("Settlement amount must equal the held amount")
         payout = money(payout_amount) if settle_as == "payout" and payout_amount is not None else hold.amount
         digest = _digest({"op": desired, "hold_id": hold_id, "payout_field": payout_field,
             "payout_amount": str(payout), "entry_type": entry_type, "key": key})
@@ -214,9 +216,10 @@ class WalletLedgerService:
 
     @staticmethod
     def settle(session: Session, hold_id: int, idempotency_key: str, *, as_payout: bool = False,
-               payout_field: str = "cash_balance", payout_amount=None, entry_type: str | None = None) -> dict:
+               payout_field: str = "cash_balance", payout_amount=None, settle_amount=None,
+               entry_type: str | None = None) -> dict:
         return WalletLedgerService._finish_hold(session, hold_id, idempotency_key,
-            "payout" if as_payout else "debit", payout_field, payout_amount, entry_type)
+            "payout" if as_payout else "debit", payout_field, payout_amount, entry_type, settle_amount)
 
     @staticmethod
     def post(session: Session, wallet_id: int, field: str, amount: Decimal,
