@@ -138,9 +138,13 @@ def _persist_batch(stream_events: list[tuple[str, str]]) -> dict[str, int]:
             marker = insert_factory(AviatorProjectionEvent).values(
                 event_id=event_id, stream_id=str(stream_id), event_type=op,
                 epoch=event_epoch, status="projected", projected_at=now,
-            ).on_conflict_do_nothing(index_elements=["event_id"])
+            ).on_conflict_do_nothing(index_elements=["event_id"]).returning(
+                AviatorProjectionEvent.event_id)
             inserted = db.execute(marker)
-            if inserted.rowcount != 1:
+            # Psycopg 3 reports rowcount=-1 for INSERT ... ON CONFLICT without
+            # RETURNING. Use the returned key to distinguish a new event from
+            # an idempotent replay; otherwise every round event is discarded.
+            if inserted.scalar_one_or_none() is None:
                 counts["duplicate"] += 1
                 continue
 

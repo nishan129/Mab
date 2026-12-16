@@ -74,6 +74,46 @@ def test_projection_rejects_stale_epoch_and_records_disposition(projection_db):
         assert db.get(AviatorRedisWallet, 901).balance_minor == 1000
 
 
+def test_postgres_projection_insert_uses_returning_for_psycopg_rowcount(monkeypatch):
+    import json
+    import uuid
+
+    from conftest import TestSessionLocal, test_engine
+    if test_engine.dialect.name != "postgresql":
+        pytest.skip("This regression specifically covers PostgreSQL/psycopg rowcount behavior")
+    factory = TestSessionLocal
+    monkeypatch.setattr(projection, "SessionLocal", factory)
+    event_id = "pg-projection-" + uuid.uuid4().hex
+    stream_id = "pg-stream-" + uuid.uuid4().hex
+    round_id = 2_000_000_000 + (uuid.uuid4().int % 100_000_000)
+    with factory.begin() as db:
+        epoch = db.get(AviatorEngineEpoch, 1)
+        if epoch is None:
+            db.add(AviatorEngineEpoch(id=1, epoch=777,
+                wallet_stream_anchor=None, updated_at=datetime.utcnow()))
+            expected_epoch = 777
+        else:
+            expected_epoch = int(epoch.epoch)
+    payload = json.dumps({"op": "round_open", "event_id": event_id,
+        "epoch": expected_epoch, "rid": round_id, "server_seed": "test-seed",
+        "server_seed_hash": "a" * 64, "client_seed": "projection-test",
+        "nonce": round_id, "crash_point": "100.00",
+        "betting_ends_at_ms": 1_900_000_000_000})
+    first = projection._persist_batch([(stream_id, payload)])
+    replay = projection._persist_batch([(stream_id, payload)])
+    try:
+        with factory() as db:
+            row = db.get(AviatorRedisRound, round_id)
+            assert row is not None and row.state == "BETTING"
+            assert db.get(AviatorProjectionEvent, event_id).status == "projected"
+        assert first["projected"] == 1 and first["duplicate"] == 0
+        assert replay["projected"] == 0 and replay["duplicate"] == 1
+    finally:
+        with factory.begin() as db:
+            db.query(AviatorProjectionEvent).filter_by(event_id=event_id).delete()
+            db.query(AviatorRedisRound).filter_by(round_id=round_id).delete()
+
+
 @pytest.mark.asyncio
 async def test_reclaimed_entry_is_projected_then_acked_once(monkeypatch):
     import json
