@@ -18,6 +18,35 @@ type Options = {
   onClosed: () => void;
 };
 
+/** Shared message decoder used by the hook and its mocked-socket regression test. */
+export function dispatchAviatorSocketMessage(raw: string, callbacks: Options,
+  waiters: Map<string, Waiter>) {
+  let data: Row;
+  try { data = JSON.parse(raw); } catch { return; }
+  if (data.t === 'pong') {
+    recordAviatorPong(Number(data.c), Number(data.s));
+    callbacks.setPing(aviatorPingMs());
+    return;
+  }
+  if (data.code === 'AVIATOR_ME') data = { ...data.data, t: 'me' };
+  if (data.code === 'AVIATOR_BETS') data = { ...data.data, t: 'bets' };
+  if (data.code === 'UPD_BALANCE') { callbacks.onMessage({ ...data, t: 'wallet' }); return; }
+  if (data.code === 'AVIATOR_EVENT') { callbacks.onMessage({ ...data.data, t: 'event' }); return; }
+  if (data.request_id && (data.t === 'ack' || data.t === 'err')) {
+    const pending = waiters.get(data.request_id);
+    if (pending) {
+      clearTimeout(pending.timer);
+      waiters.delete(data.request_id);
+      if (data.t === 'ack') pending.resolve(data.data ?? {});
+      else if (data.data?.state === 'credit_pending') pending.resolve(data.data);
+      else pending.reject(new Error(data.msg || 'Aviator action failed.'));
+    }
+    return;
+  }
+  if (data.t === 'state') callbacks.onState(data);
+  else callbacks.onMessage(data);
+}
+
 export function useAviatorGameSocket(options: Options) {
   const socket = useRef<WebSocket | null>(null);
   const waiters = useRef(new Map<string, Waiter>());
@@ -94,34 +123,9 @@ export function useAviatorGameSocket(options: Options) {
         retryTimer = setTimeout(() => void connect(), delay);
       };
       current.onerror = () => { callbacks.current.setStatus('reconnecting'); current.close(); };
-      current.onmessage = message => {
-        let data: Row;
-        try { data = JSON.parse(message.data); } catch { return; }
-        if (data.t === 'pong') {
-          recordAviatorPong(Number(data.c), Number(data.s));
-          callbacks.current.setPing(aviatorPingMs());
-          return;
-        }
-        if (data.code === 'AVIATOR_ME') data = { ...data.data, t: 'me' };
-        if (data.code === 'AVIATOR_BETS') data = { ...data.data, t: 'bets' };
-        if (data.code === 'UPD_BALANCE') { callbacks.current.onMessage({ ...data, t: 'wallet' }); return; }
-        if (data.code === 'AVIATOR_EVENT') { callbacks.current.onMessage({ ...data.data, t: 'event' }); return; }
-        if (data.request_id && (data.t === 'ack' || data.t === 'err')) {
-          const pending = waiters.current.get(data.request_id);
-          if (pending) {
-            clearTimeout(pending.timer);
-            waiters.current.delete(data.request_id);
-            // An ack without a payload is still a success: resolve with {} (not null) so the caller does
-            // not treat it as "no socket" and re-send the same action over HTTP.
-            if (data.t === 'ack') pending.resolve(data.data ?? {});
-            else if (data.data?.state === 'credit_pending') pending.resolve(data.data);
-            else pending.reject(new Error(data.msg || 'Aviator action failed.'));
-          }
-          return;
-        }
-        if (data.t === 'state') callbacks.current.onState(data);
-        else callbacks.current.onMessage(data);
-      };
+      current.onmessage = message => dispatchAviatorSocketMessage(message.data,
+        callbacks.current, waiters.current);
+
     };
 
     void connect();

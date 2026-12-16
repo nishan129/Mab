@@ -8,11 +8,13 @@ import { fileURLToPath } from 'node:url';
 let vite;
 let AviatorPanelAction;
 let aviatorService;
+let dispatchAviatorSocketMessage;
 test.before(async () => {
   vite = await createServer({ configFile: fileURLToPath(new URL('../../vite.config.ts', import.meta.url)),
     server: { middlewareMode: true }, appType: 'custom', logLevel: 'error' });
   ({ AviatorPanelAction } = await vite.ssrLoadModule('/src/pages/AviatorPanelAction.tsx'));
   ({ aviatorService } = await vite.ssrLoadModule('/src/services/aviatorService.ts'));
+  ({ dispatchAviatorSocketMessage } = await vite.ssrLoadModule('/src/pages/aviator_useGameSocket.ts'));
 });
 test.after(async () => { await vite?.close(); });
 
@@ -98,4 +100,40 @@ test('active bet renders orange cashout action and the current payout display', 
   assert.match(html, /₹135\.00/);
   findActionButton(element).props.onClick();
   assert.deepEqual(calls, [['cashout', 1, 125, null]]);
+});
+
+test('mock WebSocket drives queued and active panel states through the hook message decoder', () => {
+  const state = { phase: 'waiting', rid: 0, mine: [] };
+  const callbacks = {
+    onState: message => Object.assign(state, {
+      phase: message.phase || 'waiting', rid: message.rid, mine: message.mine || state.mine,
+    }),
+    onMessage: message => {
+      if (message.t === 'me') state.mine = message.mine || state.mine;
+    },
+    setPing() {}, setStatus() {}, setConnected() {}, setToast() {}, onClosed() {},
+    resync: async () => {},
+  };
+  const waiters = new Map();
+  const socket = {
+    onmessage: null,
+    emit(message) {
+      this.onmessage({ data: JSON.stringify(message) });
+    },
+  };
+  socket.onmessage = event => dispatchAviatorSocketMessage(event.data, callbacks, waiters);
+  socket.emit({ t: 'state', phase: 'waiting', rid: 42, mine: [] });
+  socket.emit({ t: 'me', mine: [{ panel: 1, round_id: 42, amount: 100, status: 'queued' }] });
+  let html = renderToStaticMarkup(panel({ phase: state.phase, rid: state.rid, bet: state.mine[0] }));
+  assert.match(html, /Waiting for Next Round/);
+  assert.match(html, /av-bet--cancel/);
+
+  socket.emit({ t: 'state', phase: 'flying', rid: 42 });
+  socket.emit({ t: 'me', mine: [{ panel: 1, round_id: 42, amount: 100, payout: 135,
+    status: 'active' }] });
+  html = renderToStaticMarkup(panel({ phase: state.phase, rid: state.rid, bet: state.mine[0],
+    potential: '₹135.00' }));
+  assert.doesNotMatch(html, /Waiting for Next Round/);
+  assert.match(html, /av-bet--cashout/);
+  assert.match(html, /₹135\.00/);
 });
