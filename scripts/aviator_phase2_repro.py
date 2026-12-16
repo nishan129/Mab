@@ -1,5 +1,6 @@
 """Local-only HTTP/WebSocket Aviator repro; requires sat_test and Redis DB 0."""
 import asyncio
+import argparse
 import json
 import os
 import sys
@@ -13,6 +14,12 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--app-redis-db", action="store_true",
+    help="Explicitly target local application Redis DB 0; the script never flushes Redis.")
+ARGS = parser.parse_args()
+
+
 def guard_environment():
     test_url = urlsplit(os.environ.get("TEST_DATABASE_URL", ""))
     app_url = urlsplit(os.environ.get("DATABASE_URL", ""))
@@ -21,15 +28,20 @@ def guard_environment():
             or app_url != test_url):
         raise SystemExit("Refusing repro: set DATABASE_URL = TEST_DATABASE_URL for local sat_test.")
     redis_url = urlsplit(os.environ.get("REDIS_URL", ""))
+    expected_db = "/0" if ARGS.app_redis_db else "/15"
     if (redis_url.scheme != "redis" or redis_url.hostname not in {"localhost", "127.0.0.1", "::1"}
-            or redis_url.path != "/0"):
-        raise SystemExit("Refusing repro: REDIS_URL must be local Redis DB 0.")
+            or redis_url.path != expected_db):
+        raise SystemExit(f"Refusing repro: REDIS_URL must be local Redis DB {expected_db[1:]}.")
     if not os.environ.get("SECRET_KEY"):
         raise SystemExit("Refusing repro: set a harmless local SECRET_KEY.")
+    if not os.environ.get("AVIATOR_REPRO_BASE"):
+        raise SystemExit("Refusing repro: set AVIATOR_REPRO_BASE to the local API URL.")
+    if not os.environ.get("AVIATOR_REPRO_PASSWORD"):
+        raise SystemExit("Refusing repro: set AVIATOR_REPRO_PASSWORD to a disposable local test password.")
 
 
 guard_environment()
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import redis
@@ -42,11 +54,27 @@ from app.models.wallet import Wallet, WalletLedger, WalletEntryType
 from app.services.wallet_ledger_service import WalletLedgerService
 from app.services import aviator_redis as ar
 
-BASE = os.getenv("AVIATOR_REPRO_BASE", "http://127.0.0.1:8000")
-if urlsplit(BASE).hostname not in {"127.0.0.1", "localhost", "::1"}:
+BASE = os.environ["AVIATOR_REPRO_BASE"].rstrip("/")
+BASE_URL = urlsplit(BASE)
+if (BASE_URL.scheme != "http" or BASE_URL.hostname not in {"127.0.0.1", "localhost", "::1"}
+        or BASE_URL.port not in {80, 8000, 8080}):
     raise SystemExit("Refusing repro: AVIATOR_REPRO_BASE must be localhost.")
+WS_BASE = "ws://" + BASE_URL.netloc
+PASSWORD = os.environ["AVIATOR_REPRO_PASSWORD"]
+AGE = int(os.getenv("AVIATOR_REPRO_AGE", "21"))
+SEED_AMOUNT = Decimal(os.getenv("AVIATOR_REPRO_SEED", "10000.00"))
 COOKIE_JAR = CookieJar()
 OPENER = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(COOKIE_JAR))
+
+
+def _safe_for_log(value):
+    if isinstance(value, dict):
+        return {key: ("<redacted>" if str(key).lower() in {
+            "pwd", "password", "token", "acv", "ticket", "access_token"} else _safe_for_log(item))
+            for key, item in value.items()}
+    if isinstance(value, list):
+        return [_safe_for_log(item) for item in value]
+    return value
 
 
 def call(method, path, payload=None, token=None):
@@ -59,27 +87,36 @@ def call(method, path, payload=None, token=None):
         request_headers["Authorization"] = "Bearer " + token
     req = urllib.request.Request(BASE + path, data=body, headers=request_headers, method=method)
     print("\nHTTP_REQUEST", json.dumps({"method": method, "url": BASE + path,
-        "headers": headers, "body": payload}, sort_keys=True))
+        "headers": headers, "body": _safe_for_log(payload)}, sort_keys=True))
     try:
         with OPENER.open(req, timeout=15) as response:
             text = response.read().decode()
-            print("HTTP_RESPONSE", response.status, text)
+            try:
+                rendered = json.dumps(_safe_for_log(json.loads(text)), sort_keys=True)
+            except ValueError:
+                rendered = text
+            print("HTTP_RESPONSE", response.status, rendered)
             return response.status, json.loads(text) if text else None
     except urllib.error.HTTPError as exc:
         text = exc.read().decode()
-        print("HTTP_RESPONSE", exc.code, text)
+        try:
+            rendered = json.dumps(_safe_for_log(json.loads(text)), sort_keys=True)
+        except ValueError:
+            rendered = text
+        print("HTTP_RESPONSE", exc.code, rendered)
         return exc.code, json.loads(text) if text else None
     except Exception as exc:
         print("HTTP_RESPONSE_ERROR", type(exc).__name__, str(exc))
         return 0, {"error": str(exc)}
 
 
-def account(label, seed=10000):
+def account(label, seed=None):
+    seed = SEED_AMOUNT if seed is None else Decimal(seed)
     phone = "98" + str(int(time.time() * 1000) % 10**8).zfill(8)
     _, registered = call("POST", "/api/account/register",
-        {"phone": phone, "pwd": "LocalTestPass123", "age": 21})
+        {"phone": phone, "pwd": PASSWORD, "age": AGE})
     _, login = call("POST", "/api/account/phone/login",
-        {"phone": phone, "pwd": "LocalTestPass123", "age": 21})
+        {"phone": phone, "pwd": PASSWORD, "age": AGE})
     data = (login or {}).get("data", {})
     token = data.get("acv") or next((cookie.value for cookie in COOKIE_JAR
         if cookie.name.lower().endswith("access_token")), "")
@@ -93,7 +130,7 @@ def account(label, seed=10000):
             reference_type="AVIATOR_REPRO", reference_id=f"seed-{uid}")
         db.commit()
     print("ACCOUNT", json.dumps({"label": label, "user_id": uid,
-        "token_obtained": bool(token), "seeded_cash": seed}))
+        "token_obtained": bool(token), "seeded_cash": str(seed)}))
     return uid, token
 
 
@@ -107,6 +144,34 @@ def ledger(uid, label):
             "amount": str(row.amount), "before": str(row.balance_before),
             "after": str(row.balance_after), "reference": row.reference_type + ":" +
             str(row.reference_id) if row.reference_type else None} for row in rows]}))
+
+
+def lifecycle(uid, label):
+    with SessionLocal() as db:
+        rows = db.execute(select(AviatorBet, AviatorRedisRound.state).outerjoin(
+            AviatorRedisRound, AviatorRedisRound.round_id == AviatorBet.round_id
+        ).where(AviatorBet.user_id == uid).order_by(
+            AviatorBet.created_at, AviatorBet.id)).all()
+        print("POSTGRES_LIFECYCLE", label, json.dumps([{
+            "bet_id": bet.id,
+            "status": bet.status,
+            "round_id": bet.round_id,
+            "round_phase": phase,
+            "created_at": bet.created_at.isoformat(),
+            "updated_at": getattr(bet, "updated_at", None),
+        } for bet, phase in rows], sort_keys=True))
+
+
+async def wait_terminal_bet(uid, round_id, slot, timeout=60):
+    until = time.time() + timeout
+    while time.time() < until:
+        with SessionLocal() as db:
+            bet = db.execute(select(AviatorBet).where(AviatorBet.user_id == uid,
+                AviatorBet.round_id == round_id, AviatorBet.panel == slot)).scalars().first()
+            if bet and bet.status in {"won", "lost", "cancelled"}:
+                return bet
+        await asyncio.sleep(.1)
+    return bet
 
 
 async def wait_phase(wanted, timeout=35):
@@ -130,8 +195,8 @@ async def wait_phase(wanted, timeout=35):
 async def ws_action(token, payload):
     _, ticket_response = call("GET", "/api/aviator/ws-ticket", token=token)
     ticket = (ticket_response or {}).get("data", {}).get("ticket")
-    url = "ws://127.0.0.1:8000/ws/aviator?ticket=" + str(ticket)
-    print("WS_CONNECT", url.replace(str(ticket), "<ticket>"))
+    url = WS_BASE + "/ws/aviator?ticket=" + str(ticket)
+    print("WS_CONNECT", WS_BASE + "/ws/aviator?ticket=<redacted>")
     async with websockets.connect(url, open_timeout=10, close_timeout=2) as socket:
         snapshot = None
         for _ in range(12):
@@ -199,6 +264,7 @@ async def running_stack_repro():
             response = await ws_action(token, {"t": "bet", **payload})
             result = response.get("data", {})
         print("BET_RESULT", wanted, transport, json.dumps(result, sort_keys=True))
+        lifecycle(uid, wanted + "-" + transport + "-after-bet")
         ledger(uid, wanted + "-" + transport + "-after-bet")
         cancel_payload = {"slot": slot, "idempotency_key": uuid.uuid4().hex + "cancel"}
         if transport == "http":
@@ -207,6 +273,7 @@ async def running_stack_repro():
         else:
             cancel_result = (await ws_action(token, {"t": "cancel", **cancel_payload})).get("data", {})
         print("CANCEL_RESULT", json.dumps(cancel_result, sort_keys=True))
+        lifecycle(uid, wanted + "-" + transport + "-after-cancel")
         ledger(uid, wanted + "-" + transport + "-after-cancel")
 
     # Give a fresh HTTP bet a real active-round cashout opportunity.
@@ -235,9 +302,27 @@ async def running_stack_repro():
             _, response = call("POST", "/api/aviator/cashout", {
                 "slot": 1, "rid": rid, "idempotency_key": uuid.uuid4().hex + "cashout"}, token)
             print("CASHOUT_RESULT", json.dumps((response or {}).get("data", {}), sort_keys=True))
+            lifecycle(uid, "cashout-after-action")
             ledger(uid, "cashout-live-final")
             return
     print("LIVE_CASHOUT_NOT_REACHED: six sampled rounds ended before the HTTP call could claim an active bet")
+
+
+async def losing_bet_repro():
+    uid, token = account("loss-at-crash")
+    rid = await wait_phase("BETTING")
+    key = uuid.uuid4().hex + "loss"
+    _, response = call("POST", "/api/aviator/bet", {
+        "slot": 1, "amount": "5.00", "idempotency_key": key}, token)
+    result = (response or {}).get("data", {})
+    print("LOSING_BET_RESULT", json.dumps(result, sort_keys=True))
+    lifecycle(uid, "loss-after-bet")
+    ledger(uid, "loss-after-debit")
+    bet = await wait_terminal_bet(uid, rid, 1)
+    print("LOSING_BET_TERMINAL", json.dumps({
+        "status": getattr(bet, "status", None), "round_id": getattr(bet, "round_id", rid)}, sort_keys=True))
+    lifecycle(uid, "loss-terminal")
+    ledger(uid, "loss-after-crash")
 
 
 async def stopped_redis_repro():
@@ -270,5 +355,10 @@ async def stopped_redis_repro():
 
 
 if __name__ == "__main__":
-    asyncio.run(stopped_redis_repro() if os.getenv("AVIATOR_REDIS_STOPPED") == "1"
-        else running_stack_repro())
+    if os.getenv("AVIATOR_REDIS_STOPPED") == "1":
+        asyncio.run(stopped_redis_repro())
+    else:
+        async def live_run():
+            await running_stack_repro()
+            await losing_bet_repro()
+        asyncio.run(live_run())

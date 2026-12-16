@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy import create_engine
 
@@ -407,20 +407,34 @@ def test_main_auto_cashout_is_not_triggered_at_or_after_crash(aviator_action_db,
         assert bet.status == "lost" and wallet.cash_balance == Decimal("9900.00") and not payouts
 
 
-def test_parallel_main_cashouts_write_one_payout(aviator_action_db, monkeypatch):
+@pytest.mark.parametrize("workers", [2, 10])
+def test_parallel_main_cashouts_write_one_payout(aviator_action_db, monkeypatch, workers):
     factory, user_id, rid = aviator_action_db
     bet_id = _seed_main_active_bet(factory, user_id, rid)
     monkeypatch.setattr(aviator_games, "_multiplier", lambda _elapsed: 1.5)
+    locked_bet_selects = []
+    def observe_bet_lock(_conn, _cursor, statement, _params, _context, _many):
+        if "aviator_bets" in statement.lower() and "FOR UPDATE" in statement.upper():
+            locked_bet_selects.append(statement)
+    engine = factory.kw["bind"]
+    event.listen(engine, "before_cursor_execute", observe_bet_lock)
     def cashout(_):
         return aviator_games._main_cashout_transaction(user_id,
             {"t": "cashout", "slot": 1, "rid": rid, "idempotency_key": _key()})
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(cashout, range(2)))
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            results = list(pool.map(cashout, range(workers)))
+    finally:
+        event.remove(engine, "before_cursor_execute", observe_bet_lock)
+    assert locked_bet_selects, "cashout path must lock the bet before paying"
     assert sum(bool(result.get("ok")) for result in results) == 1
     with factory() as db:
         payouts = db.execute(select(WalletLedger).where(WalletLedger.reference_id == str(bet_id),
             WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_PAYOUT.value)).scalars().all()
         assert len(payouts) == 1
+        wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()
+        assert wallet.cash_balance == Decimal("10050.00")
+        _assert_cash_wallet_ledger_balanced(db, user_id)
 
 
 def test_main_cashout_racing_crash_settlement_has_one_terminal_outcome(aviator_action_db, monkeypatch):

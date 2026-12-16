@@ -1,4 +1,6 @@
+import asyncio
 import os
+import json
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -6,11 +8,12 @@ from datetime import datetime
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.orm import sessionmaker
 
 from app.models.aviator import AviatorAction, AviatorBet
-from app.models.aviator_redis import AviatorEngineEpoch, AviatorRedisRound, AviatorRedisWallet
+from app.models.aviator_redis import (AviatorEngineEpoch, AviatorProjectionEvent,
+    AviatorRedisRound, AviatorRedisWallet)
 from app.models.user import User
 from app.models.wallet import Wallet, WalletEntryType, WalletLedger
 from app.services import aviator_games
@@ -33,13 +36,14 @@ def main_wallet_player(monkeypatch):
     rid = 1 + (uuid.uuid4().int % 2_000_000_000)
     class RedisRoundSnapshot:
         """Keep legacy registration-helper tests isolated from a real Redis service."""
+        async def get(self, _key):
+            return "up"
         def hgetall(self, _key):
             return {"state": "BETTING", "round_id": str(rid), "epoch": "0"}
 
     monkeypatch.setattr(aviator_games.ws_manager, "_redis", RedisRoundSnapshot())
     now = datetime.utcnow()
     original_anchor = None
-    epoch_created = False
     with factory() as db:
         user = User(mobile=f"avm{uuid.uuid4().hex[:17]}", nickname="Aviator Main Test",
             role="PLAYER", status="ACTIVE", age_verified=True, state="Maharashtra")
@@ -52,7 +56,6 @@ def main_wallet_player(monkeypatch):
             state="BETTING", betting_ends_at_ms=int(time.time() * 1000) + 30_000))
         epoch = db.get(AviatorEngineEpoch, 1)
         if epoch is None:
-            epoch_created = True
             db.add(AviatorEngineEpoch(id=1, epoch=0, wallet_stream_anchor="1-0|evt-anchor", updated_at=now))
         else:
             original_anchor = epoch.wallet_stream_anchor
@@ -69,10 +72,9 @@ def main_wallet_player(monkeypatch):
         db.query(AviatorRedisRound).filter(AviatorRedisRound.round_id == rid).delete(synchronize_session=False)
         epoch = db.get(AviatorEngineEpoch, 1)
         if epoch:
-            if epoch_created:
-                db.delete(epoch)
-            else:
-                epoch.wallet_stream_anchor = original_anchor
+            epoch.epoch = 0
+            epoch.wallet_stream_anchor = original_anchor
+            epoch.updated_at = datetime.utcnow()
         db.query(Wallet).filter(Wallet.user_id == user_id).delete(synchronize_session=False)
         db.query(User).filter(User.id == user_id).delete(synchronize_session=False)
         db.commit()
@@ -512,6 +514,264 @@ def test_twenty_concurrent_new_bets_with_same_key_write_one_debit(main_wallet_pl
         assert len(bets) == len(debits) == 1
 
 
+def test_twenty_concurrent_bets_cannot_spend_same_wallet_twice(main_wallet_player):
+    factory, user_id, _round_id = main_wallet_player
+    with factory.begin() as db:
+        wallet = db.query(Wallet).filter_by(user_id=user_id).one()
+        wallet.cash_balance = Decimal("9000.00")
+        db.add(WalletLedger(user_id=user_id, wallet_id=wallet.id,
+            transaction_id="aviator-concurrency-opening-" + _key(), field="cash_balance",
+            entry_type=WalletEntryType.DEPOSIT.value, amount=Decimal("9000.00"),
+            balance_before=Decimal("0.00"), balance_after=Decimal("9000.00"),
+            idempotency_key="aviator-concurrency-opening-" + _key()))
+    payloads = [{"t": "bet", "slot": 1 + index % 2, "amount": "5000.00",
+        "idempotency_key": _key()} for index in range(20)]
+    locked_wallet_selects = []
+    def observe_wallet_lock(_conn, _cursor, statement, _params, _context, _many):
+        if "wallets" in statement.lower() and "FOR UPDATE" in statement.upper():
+            locked_wallet_selects.append(statement)
+    engine = factory.kw["bind"]
+    event.listen(engine, "before_cursor_execute", observe_wallet_lock)
+    try:
+        with ThreadPoolExecutor(max_workers=20) as pool:
+            results = list(pool.map(lambda payload: aviator_games._main_bet_cancel_transaction(
+                user_id, payload), payloads))
+    finally:
+        event.remove(engine, "before_cursor_execute", observe_wallet_lock)
+    assert locked_wallet_selects, "bet path must acquire a wallet row lock"
+    assert sum(bool(result.get("ok")) for result in results) == 1
+    with factory() as db:
+        wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()
+        debits = db.query(WalletLedger).filter_by(user_id=user_id,
+            entry_type=WalletEntryType.AVIATOR_BET_DEBIT.value).all()
+        assert wallet.cash_balance == Decimal("4000.00")
+        assert len(debits) == 1
+        assert wallet.cash_balance >= 0
+        rows = db.query(WalletLedger).filter_by(user_id=user_id, field="cash_balance").all()
+        assert wallet.cash_balance == sum((row.amount for row in rows), Decimal("0.00"))
+
+
+def test_cancel_racing_projected_round_start_has_one_wallet_outcome(main_wallet_player):
+    factory, user_id, round_id = main_wallet_player
+    placed = aviator_games._main_bet_cancel_transaction(user_id, {
+        "t": "bet", "slot": 1, "amount": "100", "idempotency_key": _key()
+    })
+    assert placed["ok"]
+    cancel_request = {"t": "cancel", "slot": 1, "idempotency_key": _key()}
+    locked_bet_selects = []
+    def observe_bet_lock(_conn, _cursor, statement, _params, _context, _many):
+        if "aviator_bets" in statement.lower() and "FOR UPDATE" in statement.upper():
+            locked_bet_selects.append(statement)
+    engine = factory.kw["bind"]
+    event.listen(engine, "before_cursor_execute", observe_bet_lock)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            cancel_future = pool.submit(aviator_games._main_bet_cancel_transaction,
+                user_id, cancel_request)
+            start_future = pool.submit(lambda: _promote_round_bets_in_transaction(factory, round_id))
+            cancel_result = cancel_future.result()
+            promoted = start_future.result()
+    finally:
+        event.remove(engine, "before_cursor_execute", observe_bet_lock)
+    assert locked_bet_selects, "cancel path must lock the bet before refunding it"
+    assert cancel_result.get("ok") or promoted == 1
+    with factory() as db:
+        bet = db.query(AviatorBet).filter_by(user_id=user_id, round_id=round_id, panel=1).one()
+        wallet = db.query(Wallet).filter_by(user_id=user_id).one()
+        debits = db.query(WalletLedger).filter_by(user_id=user_id,
+            entry_type=WalletEntryType.AVIATOR_BET_DEBIT.value).all()
+        refunds = db.query(WalletLedger).filter_by(user_id=user_id,
+            entry_type=WalletEntryType.AVIATOR_BET_REFUND.value).all()
+        assert (bet.status == "cancelled" and len(refunds) == 1 and wallet.cash_balance == Decimal("10000.00")) or (
+            bet.status == "active" and not refunds and wallet.cash_balance == Decimal("9900.00"))
+        assert len(debits) == 1 and wallet.cash_balance >= 0
+
+
+def _promote_round_bets_in_transaction(factory, round_id):
+    with factory.begin() as db:
+        return aviator_games._promote_round_bets(db, round_id)
+
+
+def test_projected_crash_replay_loses_only_active_main_bets_without_wallet_credit(
+        main_wallet_player, monkeypatch):
+    factory, user_id, round_id = main_wallet_player
+    now = datetime.utcnow()
+    with factory.begin() as db:
+        db.add_all([
+            AviatorBet(user_id=user_id, round_id=round_id, panel=1, amount=Decimal("100.00"),
+                payout=Decimal("0.00"), auto_bet=False, status="active", wallet_mode="main", created_at=now),
+            AviatorBet(user_id=user_id, round_id=round_id, panel=2, amount=Decimal("100.00"),
+                payout=Decimal("100.00"), auto_bet=False, status="won", wallet_mode="main", created_at=now),
+            AviatorBet(user_id=user_id, round_id=round_id + 1, panel=1, amount=Decimal("100.00"),
+                payout=Decimal("0.00"), auto_bet=False, status="queued", wallet_mode="main", created_at=now),
+        ])
+    from app.services import aviator_persistence
+    monkeypatch.setattr(aviator_persistence, "SessionLocal", factory)
+    with factory() as db:
+        epoch = db.get(AviatorEngineEpoch, 1).epoch
+    event = json.dumps({"op": "crash", "event_id": "phase2-crash-replay-" + _key(),
+        "epoch": epoch, "rid": round_id, "server_seed": "private", "server_seed_hash": "a" * 64,
+        "client_seed": "test", "crash_point": 2.0,
+        "crashed_at_ms": int(time.time() * 1000)})
+    event_id = json.loads(event)["event_id"]
+    first = aviator_persistence._persist_batch([("1900000000000-0", event)])
+    replay = aviator_persistence._persist_batch([("1900000000000-0", event)])
+    assert first["projected"] == 1 and replay["duplicate"] == 1
+    with factory() as db:
+        bets = db.query(AviatorBet).filter(AviatorBet.user_id == user_id).order_by(
+            AviatorBet.round_id, AviatorBet.panel).all()
+        wallet = db.query(Wallet).filter_by(user_id=user_id).one()
+        movement_count = db.query(WalletLedger).filter_by(user_id=user_id).count()
+        marker = db.get(AviatorProjectionEvent, event_id)
+        assert [bet.status for bet in bets] == ["lost", "won", "queued"]
+        assert wallet.cash_balance == Decimal("10000.00")
+        assert movement_count == 0 and marker.status == "projected"
+        assert db.get(AviatorRedisWallet, user_id) is None
+
+
+@pytest.mark.asyncio
+async def test_projection_health_exports_round_event_age_and_lag(main_wallet_player, monkeypatch):
+    from datetime import timedelta
+    from app.services import aviator_persistence
+
+    class RedisMetricsStub:
+        def __init__(self):
+            self.values = {}
+
+        async def xinfo_groups(self, _stream):
+            return [{"name": aviator_persistence.STREAM_GROUP,
+                "lag": 0, "last-delivered-id": "0-0"}]
+
+        async def xpending(self, *_args):
+            return {"pending": 0}
+
+        async def time(self):
+            now = time.time()
+            return int(now), int((now % 1) * 1_000_000)
+
+        async def xpending_range(self, *_args):
+            return []
+
+        async def xrange(self, *_args, **_kwargs):
+            return []
+
+        async def xlen(self, _stream):
+            return 0
+
+        async def hset(self, _key, *, mapping):
+            self.values.update(mapping)
+
+        async def set(self, _key, _value, **_kwargs):
+            return True
+
+    now = datetime.utcnow()
+    monkeypatch.setattr(aviator_persistence, "_latest_projected_round_event_at",
+        lambda: now - timedelta(seconds=7))
+    redis = RedisMetricsStub()
+    metrics = await aviator_persistence.update_projection_metrics(redis)
+    assert metrics["projection_round_event_age_seconds"] >= 7
+    assert metrics["projection_lag_seconds"] == 0
+    assert redis.values["projection_round_event_age_seconds"] >= 7
+
+
+@pytest.mark.asyncio
+async def test_engine_restart_crashes_expired_round_once_and_projects_main_bet_loss(
+        main_wallet_player, monkeypatch):
+    import redis.asyncio as redis_async
+    from app.services import aviator_engine, aviator_persistence, aviator_redis
+
+    factory, user_id, round_id = main_wallet_player
+    redis_url = os.environ.get("AVIATOR_TEST_REDIS_URL") or os.environ["REDIS_URL"]
+    redis = redis_async.Redis.from_url(redis_url, decode_responses=True)
+    monkeypatch.setattr(aviator_persistence, "SessionLocal", factory)
+    monkeypatch.setattr(aviator_engine, "persist_engine_epoch", aviator_persistence.persist_engine_epoch)
+    try:
+        await redis.flushdb()
+        await aviator_redis.preload_scripts(redis)
+        now_ms = int(time.time() * 1000)
+        with factory.begin() as db:
+            authority = db.get(AviatorEngineEpoch, 1)
+            authority.epoch = 1
+            round_row = db.get(AviatorRedisRound, round_id)
+            round_row.state = "RUNNING"
+            round_row.started_at_ms = now_ms - 60_000
+            round_row.crash_point = Decimal("1.50")
+            wallet = db.query(Wallet).filter_by(user_id=user_id).one()
+            wallet.cash_balance = Decimal("9800.00")
+            active = AviatorBet(user_id=user_id, round_id=round_id, panel=1,
+                amount=Decimal("100.00"), payout=Decimal("0.00"), auto_bet=False,
+                status="active", wallet_mode="main", created_at=datetime.utcnow())
+            won = AviatorBet(user_id=user_id, round_id=round_id, panel=2,
+                amount=Decimal("100.00"), payout=Decimal("150.00"), auto_bet=False,
+                status="won", wallet_mode="main", created_at=datetime.utcnow())
+            queued = AviatorBet(user_id=user_id, round_id=round_id + 1, panel=1,
+                amount=Decimal("100.00"), payout=Decimal("0.00"), auto_bet=False,
+                status="queued", wallet_mode="main", created_at=datetime.utcnow())
+            db.add_all([active, won, queued])
+            db.flush()
+            db.add(WalletLedger(user_id=user_id, wallet_id=wallet.id,
+                transaction_id=f"restart-opening-{active.id}", field="cash_balance",
+                entry_type=WalletEntryType.DEPOSIT.value, amount=Decimal("10000.00"),
+                balance_before=Decimal("0.00"), balance_after=Decimal("10000.00"),
+                idempotency_key=f"restart-opening-key-{active.id}"))
+            for index, (bet, before, after) in enumerate(((active, "10000.00", "9900.00"),
+                    (queued, "9900.00", "9800.00"))):
+                db.add(WalletLedger(user_id=user_id, wallet_id=wallet.id,
+                    transaction_id=f"restart-ledger-{active.id}-{index}", field="cash_balance",
+                    entry_type=WalletEntryType.AVIATOR_BET_DEBIT.value, amount=Decimal("-100.00"),
+                    balance_before=Decimal(before), balance_after=Decimal(after),
+                    reference_type="AVIATOR_BET", reference_id=str(bet.id),
+                    idempotency_key=f"restart-ledger-key-{active.id}-{index}"))
+        token = "engine-restart-test"
+        await redis.set(aviator_redis.LEADER_EPOCH_KEY, 1)
+        await redis.hset(aviator_redis.ROUND_KEY, mapping={"round_id": round_id,
+            "state": "RUNNING", "start_ts": now_ms - 60_000,
+            "crash_ts": now_ms - 1_000, "crash_point": "1.50", "server_seed": "seed",
+            "server_seed_hash": "a" * 64, "client_seed": "test", "nonce": round_id,
+            "epoch": 1})
+        new_epoch = await aviator_redis.acquire_leader(redis, token, 30)
+        assert new_epoch == 2
+        durable_epoch = await asyncio.to_thread(aviator_persistence.persist_engine_epoch, new_epoch)
+        assert durable_epoch == 2
+        assert await aviator_redis.reconcile_leader_epoch(redis, f"{token}:2", token,
+            durable_epoch, 30)
+
+        await aviator_engine._process_phase(redis, lease_token=f"{token}:{durable_epoch}",
+            epoch=durable_epoch)
+        events = await redis.xrange(aviator_persistence.STREAM_KEY)
+        crash_events = [json.loads(fields["event"]) for _, fields in events
+            if json.loads(fields["event"]).get("op") == "crash"]
+        assert len(crash_events) == 1
+        stream_id = events[-1][0]
+        raw_event = json.dumps(crash_events[0])
+        first = aviator_persistence._persist_batch([(stream_id, raw_event)])
+
+        # A second leader invocation after the restart sees CRASHED and does not emit another settlement.
+        await aviator_engine._process_phase(redis, lease_token=f"{token}:{durable_epoch}",
+            epoch=durable_epoch)
+        all_events = await redis.xrange(aviator_persistence.STREAM_KEY)
+        assert sum(json.loads(fields["event"]).get("op") == "crash"
+            for _, fields in all_events) == 1
+        replay = aviator_persistence._persist_batch([(stream_id, raw_event)])
+        assert first["projected"] == 1 and replay["duplicate"] == 1
+        with factory() as db:
+            bets = db.query(AviatorBet).filter(AviatorBet.user_id == user_id).order_by(
+                AviatorBet.round_id, AviatorBet.panel).all()
+            wallet = db.query(Wallet).filter_by(user_id=user_id).one()
+            payouts = db.query(WalletLedger).filter_by(user_id=user_id,
+                entry_type=WalletEntryType.AVIATOR_BET_PAYOUT.value).count()
+            debits = db.query(WalletLedger).filter_by(user_id=user_id,
+                entry_type=WalletEntryType.AVIATOR_BET_DEBIT.value).count()
+            assert [bet.status for bet in bets] == ["lost", "won", "queued"]
+            assert wallet.cash_balance == Decimal("9800.00")
+            assert payouts == 0 and debits == 2
+            assert wallet.cash_balance == sum((entry.amount for entry in db.query(WalletLedger)
+                .filter_by(user_id=user_id, field="cash_balance").all()), Decimal("0.00"))
+    finally:
+        await redis.flushdb()
+        await redis.aclose()
+
+
 def test_new_money_path_cancel_replay_and_different_key_refund_once(main_wallet_player):
     factory, user_id, _round_id = main_wallet_player
     bet = aviator_games._main_bet_cancel_transaction(user_id, {
@@ -608,9 +868,13 @@ def _assert_wallet_matches_flow(factory, user_id, *, expected_balance):
 
 
 def test_http_bet_cashout_flow_uses_postgres_when_redis_is_unreachable(
-        main_wallet_player, client, monkeypatch):
+        main_wallet_player, client, monkeypatch, caplog):
     factory, user_id, round_id = main_wallet_player
     monkeypatch.setattr(aviator_games.ws_manager, "_redis", None)
+    with factory.begin() as db:
+        projected_round = db.get(AviatorRedisRound, round_id)
+        projected_round.server_seed = "http-secret-seed-must-not-leak"
+        projected_round.crash_point = Decimal("10.00")
     from types import SimpleNamespace
     user = SimpleNamespace(id=user_id, is_guest=False, auth_family_id=None)
     client.app.dependency_overrides[aviator_games.get_current_user] = lambda: user
@@ -618,6 +882,14 @@ def test_http_bet_cashout_flow_uses_postgres_when_redis_is_unreachable(
     state_response = client.get("/api/aviator/state")
     assert state_response.status_code == 200
     assert state_response.json()["balance"] == 10000.0
+    assert state_response.json().get("crash") is None
+    assert state_response.json().get("server_seed") is None
+    assert "crash_point" not in state_response.text
+    assert "http-secret-seed-must-not-leak" not in "\n".join(record.getMessage()
+        for record in caplog.records)
+    assert state_response.json()["crash"] is None and state_response.json()["server_seed"] is None
+    with factory() as db:
+        assert db.get(AviatorRedisRound, round_id).crash_point == Decimal("10.00")
 
     bet_key = _key()
     bet_response = client.post("/api/aviator/bet", json={
@@ -638,9 +910,13 @@ def test_http_bet_cashout_flow_uses_postgres_when_redis_is_unreachable(
 
 
 def test_websocket_bet_cashout_flow_uses_postgres_when_redis_is_unreachable(
-        main_wallet_player, client, monkeypatch):
+        main_wallet_player, client, monkeypatch, caplog):
     factory, user_id, round_id = main_wallet_player
     monkeypatch.setattr(aviator_games.ws_manager, "_redis", None)
+    with factory.begin() as db:
+        projected_round = db.get(AviatorRedisRound, round_id)
+        projected_round.server_seed = "websocket-secret-seed-must-not-leak"
+        projected_round.crash_point = Decimal("10.00")
     from types import SimpleNamespace
     user = SimpleNamespace(id=user_id, is_guest=False, auth_family_id=None)
     client.app.dependency_overrides[aviator_games.get_current_user] = lambda: user
@@ -653,6 +929,12 @@ def test_websocket_bet_cashout_flow_uses_postgres_when_redis_is_unreachable(
         while snapshot.get("t") != "state":
             snapshot = socket.receive_json()
         assert snapshot["balance"] == 10000.0
+        assert snapshot.get("crash") is None
+        assert snapshot.get("server_seed") is None
+        assert "crash_point" not in json.dumps(snapshot)
+        assert "websocket-secret-seed-must-not-leak" not in "\n".join(
+            record.getMessage() for record in caplog.records)
+        assert snapshot["crash"] is None and snapshot["server_seed"] is None
         bet_key = _key()
         socket.send_json({"t": "bet", "slot": 1, "amount": "100", "idempotency_key": bet_key})
         bet_ack = socket.receive_json()
@@ -669,3 +951,63 @@ def test_websocket_bet_cashout_flow_uses_postgres_when_redis_is_unreachable(
         assert cashout["ok"]
         _assert_wallet_matches_flow(factory, user_id,
             expected_balance=Decimal("9900.00") + Decimal(str(cashout["payout"])))
+
+
+@pytest.mark.parametrize("health,projected", [("down", 0), ("up", None), ("up", "behind")])
+def test_bet_fails_before_debit_when_projection_is_down_missing_or_behind(
+        main_wallet_player, monkeypatch, health, projected):
+    factory, user_id, round_id = main_wallet_player
+    monkeypatch.setattr(aviator_games.asyncio, "to_thread", _inline_to_thread)
+
+    class ProjectionRedis:
+        async def get(self, _key):
+            return health
+        async def hgetall(self, _key):
+            return {"state": "BETTING", "round_id": str(round_id + 1)}
+
+    monkeypatch.setattr(aviator_games.ws_manager, "_redis", ProjectionRedis())
+    if projected is None:
+        monkeypatch.setattr(aviator_games.aviator_persistence,
+            "latest_projected_round_id", lambda: None)
+    elif projected == "behind":
+        monkeypatch.setattr(aviator_games.aviator_persistence,
+            "latest_projected_round_id", lambda: round_id)
+    result = _finish_without_event_loop(aviator_games._route_player_money_action(user_id, {
+        "t": "bet", "slot": 1, "amount": "100.00", "idempotency_key": _key()
+    }))
+    assert result == {"ok": False,
+        "error": "Aviator game temporarily unavailable. Please retry shortly."}
+    with factory() as db:
+        wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()
+        assert wallet.cash_balance == Decimal("10000.00")
+        assert db.execute(select(WalletLedger.id).where(WalletLedger.user_id == user_id,
+            WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_DEBIT.value)).first() is None
+        assert db.execute(select(AviatorBet.id).where(AviatorBet.user_id == user_id)).first() is None
+
+
+def test_http_bet_returns_projection_unavailable_before_debit(
+        main_wallet_player, client, monkeypatch):
+    factory, user_id, _round_id = main_wallet_player
+    monkeypatch.setattr(aviator_games.asyncio, "to_thread", _inline_to_thread)
+
+    class DownRedis:
+        async def get(self, _key):
+            return "down"
+        async def hgetall(self, _key):
+            return {}
+
+    monkeypatch.setattr(aviator_games.ws_manager, "_redis", DownRedis())
+    from types import SimpleNamespace
+    client.app.dependency_overrides[aviator_games.get_current_user] = lambda: SimpleNamespace(
+        id=user_id, is_guest=False, auth_family_id=None)
+    response = client.post("/api/aviator/bet", json={
+        "slot": 1, "amount": "100.00", "idempotency_key": _key()})
+    assert response.status_code == 200
+    assert response.json()["data"]["error"] == (
+        "Aviator game temporarily unavailable. Please retry shortly.")
+    with factory() as db:
+        wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()
+        assert wallet.cash_balance == Decimal("10000.00")
+        assert db.execute(select(WalletLedger.id).where(WalletLedger.user_id == user_id,
+            WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_DEBIT.value)).first() is None
+        assert db.execute(select(AviatorBet.id).where(AviatorBet.user_id == user_id)).first() is None

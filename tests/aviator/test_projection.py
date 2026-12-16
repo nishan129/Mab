@@ -53,6 +53,67 @@ def test_projection_replay_applies_ledger_and_balance_once(projection_db):
     assert result["duplicate"] == 1
 
 
+@pytest.mark.asyncio
+async def test_real_projector_startup_metrics_queries_postgres_round_event_age(caplog):
+    """Exercise consume_stream startup and the real Postgres aggregate query."""
+    import os
+    from urllib.parse import urlsplit
+    import redis.asyncio as redis_async
+
+    from app.services.aviator_redis import (PROJECTION_HEALTH_KEY,
+        PROJECTION_METRICS_KEY)
+
+    redis_url = os.getenv("AVIATOR_TEST_REDIS_URL") or os.getenv("REDIS_URL")
+    if not redis_url:
+        pytest.skip("Set local Redis DB 15 in AVIATOR_TEST_REDIS_URL or REDIS_URL")
+    parsed = urlsplit(redis_url)
+    if parsed.hostname not in {"localhost", "127.0.0.1", "::1"} or parsed.path != "/15":
+        pytest.fail("Real projector test refuses Redis except local DB 15")
+    redis = redis_async.Redis.from_url(redis_url, decode_responses=True)
+    task = None
+    try:
+        await redis.flushdb()
+        task = asyncio.create_task(projection.consume_stream(redis, "real-projector-regression"))
+        deadline = asyncio.get_running_loop().time() + 5
+        health = None
+        while asyncio.get_running_loop().time() < deadline:
+            health = await redis.get(PROJECTION_HEALTH_KEY)
+            if health:
+                break
+            if task.done():
+                task.result()
+            await asyncio.sleep(.02)
+        if health != "up":
+            projector_error = task.exception() if task and task.done() else None
+            pytest.fail("real projector startup failed; projector exception="
+                f"{projector_error!r}; captured logs:\n{caplog.text}")
+        metrics = await redis.hgetall(PROJECTION_METRICS_KEY)
+        assert metrics["projection_status"] == "up"
+        assert "projection_round_event_age_seconds" in metrics
+    finally:
+        if task:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        await redis.aclose()
+
+
+def test_engine_startup_fails_clearly_when_epoch_singleton_is_missing(monkeypatch):
+    from conftest import TestSessionLocal, test_engine
+    if test_engine.dialect.name != "postgresql":
+        pytest.skip("Engine singleton startup check requires PostgreSQL")
+    monkeypatch.setattr(projection, "SessionLocal", TestSessionLocal)
+    with TestSessionLocal.begin() as db:
+        db.query(AviatorEngineEpoch).filter_by(id=1).delete()
+    try:
+        with pytest.raises(RuntimeError, match="aviator_engine_epoch singleton row is missing"):
+            projection.persist_engine_epoch(1)
+    finally:
+        with TestSessionLocal.begin() as db:
+            if db.get(AviatorEngineEpoch, 1) is None:
+                db.add(AviatorEngineEpoch(id=1, epoch=0, wallet_stream_anchor=None,
+                    updated_at=datetime.utcnow()))
+
+
 def test_main_wallet_projection_records_history_without_touching_virtual_balance(projection_db):
     import json
     event = json.loads(_bet_event("evt-main"))

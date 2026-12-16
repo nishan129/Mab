@@ -11,7 +11,9 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from app.services import aviator_fair, aviator_redis
-from app.services.aviator_persistence import consume_stream, persist_engine_epoch
+from app.services import aviator_persistence
+from app.services.aviator_persistence import (consume_stream, persist_engine_epoch,
+    recover_stuck_bets)
 from app.config import settings
 
 logger = logging.getLogger("sat_gaming.aviator.engine")
@@ -228,7 +230,31 @@ async def _lead_until_lost(redis: Any, token: str, epoch: int, lost: asyncio.Eve
     writer = asyncio.create_task(consume_stream(redis, f"writer-{token[:12]}"),
         name="aviator-history-writer")
     try:
+        await asyncio.to_thread(recover_stuck_bets)
+    except Exception:
+        logger.exception("Aviator startup stuck-bet recovery pass failed")
+    last_recovery = time.monotonic()
+    try:
         while not lost.is_set():
+            if writer.done():
+                try:
+                    writer.result()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.exception("Aviator projection worker stopped; relinquishing round authority")
+                    await _mark_projector_down(redis, exc)
+                else:
+                    logger.error("Aviator projection worker exited unexpectedly; relinquishing round authority")
+                    await _mark_projector_down(redis, RuntimeError("projector exited unexpectedly"))
+                lost.set()
+                break
+            if time.monotonic() - last_recovery >= 5.0:
+                try:
+                    await asyncio.to_thread(recover_stuck_bets)
+                except Exception:
+                    logger.exception("Aviator stuck-bet recovery pass failed")
+                last_recovery = time.monotonic()
             delay = max(0.01, await _process_phase(redis, lease_token=token, epoch=epoch))
             try:
                 await asyncio.wait_for(lost.wait(), timeout=delay)
@@ -245,7 +271,24 @@ async def _lead_until_lost(redis: Any, token: str, epoch: int, lost: asyncio.Eve
             await writer
         except asyncio.CancelledError:
             pass
+        await _mark_projector_down(redis, RuntimeError("projector stopped with worker leadership"))
         await redis.eval(_RELEASE_SCRIPT, 1, aviator_redis.LEADER_KEY, token)
+
+
+async def _mark_projector_down(redis: Any, error: Exception) -> None:
+    """Fail closed immediately when the projection task exits."""
+    try:
+        await redis.hset(aviator_redis.PROJECTION_METRICS_KEY, mapping={
+            "projection_status": "down",
+            "projection_error": type(error).__name__,
+        })
+        await redis.set(aviator_redis.PROJECTION_HEALTH_KEY, "down",
+            ex=aviator_persistence.PROJECTION_HEARTBEAT_TTL_SECONDS)
+        await redis.set(aviator_redis.PROJECTION_LAG_KEY,
+            aviator_redis.PROJECTION_MAX_LAG_MS + 1,
+            ex=aviator_persistence.PROJECTION_HEARTBEAT_TTL_SECONDS)
+    except Exception:
+        logger.exception("Could not publish Aviator projector-down health state")
 
 
 async def run_aviator(redis: Any, handler: EventHandler) -> None:

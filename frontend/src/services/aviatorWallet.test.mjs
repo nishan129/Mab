@@ -22,6 +22,13 @@ test('duplicate and out-of-order wallet events cannot roll back the balance', ()
   assert.deepEqual(applyWalletSnapshot(latest, { cash: 92, version: 13 }), { cash: 92, version: 13 });
 });
 
+test('WebSocket UPD_BALANCE payload advances the displayed main wallet snapshot', () => {
+  const current = { cash: 100, version: 4 };
+  const event = { t: 'wallet', data: { cash: 90, version: 5, balance: 9999 } };
+  assert.deepEqual(applyWalletSnapshot(current, walletSnapshot(event.data)),
+    { cash: 90, version: 5 });
+});
+
 test('wallet cash uses exact decimal rounding and consistent two-place formatting', () => {
   assert.equal(formatWalletCash('823.20'), '₹823.20');
   assert.equal(formatWalletCash(823.2), '₹823.20');
@@ -43,6 +50,22 @@ test('ambiguous Main Balance bet registration stays pending instead of showing a
   const pending = { ok: true, state: 'registration_pending' };
   assert.equal(actionState(pending), 'pending');
   assert.match(actionMessage(pending, 'bet'), /stake is reserved/);
+});
+
+test('Aviator displays the server reason for specific bet and cashout rejections', () => {
+  const cases = [
+    ['Insufficient Main Balance.', 'bet'],
+    ['Betting has closed; this bet can no longer be cancelled.', 'cancel'],
+    ['Bet amount must be between ₹1 and ₹5,000.', 'bet'],
+    ['This bet has already been cashed out.', 'cashout'],
+    ['Too late — the round has already crashed.', 'cashout'],
+    ['Aviator round is not available in Postgres yet. Please retry.', 'bet'],
+  ];
+  for (const [error, action] of cases) {
+    const message = actionMessage({ ok: false, error }, action);
+    assert.equal(message, error);
+    assert.doesNotMatch(message, /not accepted/i);
+  }
 });
 
 test('guest sees the sign-in prompt and no wager interface condition', () => {

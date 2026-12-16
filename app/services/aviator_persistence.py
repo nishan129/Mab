@@ -4,11 +4,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 
@@ -27,6 +28,9 @@ STREAM_BLOCK_MS = 200
 PROJECTION_CLAIM_IDLE_MS = 5_000
 PROJECTION_HEARTBEAT_TTL_SECONDS = 10
 PROJECTION_METRICS_INTERVAL_SECONDS = 1.0
+PROJECTION_HEALTH_LOG_INTERVAL_SECONDS = 15.0
+RECOVERY_INTERVAL_SECONDS = 5.0
+_last_projection_health_log = 0.0
 
 
 def read_wallet_stream_anchor() -> str | None:
@@ -63,11 +67,163 @@ def persist_engine_epoch(redis_epoch: int) -> int:
     now = datetime.utcnow()
     with SessionLocal() as db:
         row = db.execute(select(AviatorEngineEpoch).where(AviatorEngineEpoch.id == 1)
-            .with_for_update()).scalar_one()
+            .with_for_update()).scalar_one_or_none()
+        if row is None:
+            raise RuntimeError("Aviator startup blocked: aviator_engine_epoch singleton row is missing; restore the migration-seeded row before starting the worker.")
         row.epoch = max(int(row.epoch) + 1, int(redis_epoch))
         row.updated_at = now
         db.commit()
         return int(row.epoch)
+
+
+def recover_stuck_bets(limit: int = 500) -> dict[str, int]:
+    """Refund queued main-wallet stakes for rounds that can no longer start.
+
+    Each candidate is handled in one Postgres transaction in round -> bet -> wallet
+    order. A durable AviatorAction stores the recovery reason; ledger idempotency
+    keys are stable per bet, so concurrent worker passes cannot move money twice.
+    Active bets in crashed or superseded rounds are marked won only when a
+    payout ledger row already exists; otherwise they are losses with no credit.
+    """
+    from app.models.aviator import AviatorAction
+    from app.models.wallet import Wallet, WalletEntryType, WalletLedger
+    from app.services.wallet_ledger_service import WalletLedgerService
+
+    counts = {"refunded": 0, "already_refunded": 0, "cancelled_without_debit": 0,
+        "lost": 0, "won": 0, "skipped": 0}
+    with SessionLocal() as db:
+        current_round_id = db.execute(select(func.max(AviatorRedisRound.round_id))).scalar_one_or_none()
+        if current_round_id is None:
+            return counts
+        candidates = db.execute(select(AviatorBet.id).outerjoin(AviatorRedisRound,
+            AviatorRedisRound.round_id == AviatorBet.round_id).where(
+                AviatorBet.wallet_mode == "main",
+                AviatorBet.status.in_(("queued", "pending", "active")),
+                (((AviatorBet.status.in_(("queued", "pending"))) &
+                    ((AviatorRedisRound.state == "CRASHED") |
+                     (AviatorBet.round_id < current_round_id))) |
+                 ((AviatorBet.status == "active") &
+                    ((AviatorRedisRound.state == "CRASHED") |
+                     (AviatorBet.round_id < current_round_id)))))
+            .order_by(AviatorBet.round_id, AviatorBet.id).limit(limit)).scalars().all()
+
+    for bet_id in candidates:
+        outcome = None
+        log_record = None
+        with SessionLocal() as db:
+            with db.begin():
+                bet_round_id = db.execute(select(AviatorBet.round_id).where(
+                    AviatorBet.id == bet_id)).scalar_one_or_none()
+                if bet_round_id is None:
+                    counts["skipped"] += 1
+                    continue
+                latest_round_id = db.execute(select(func.max(AviatorRedisRound.round_id))).scalar_one_or_none()
+                lock_ids = sorted({int(bet_round_id), int(latest_round_id or bet_round_id)})
+                rounds = db.execute(select(AviatorRedisRound).where(
+                    AviatorRedisRound.round_id.in_(lock_ids)).order_by(
+                        AviatorRedisRound.round_id).with_for_update()).scalars().all()
+                round_by_id = {int(row.round_id): row for row in rounds}
+                target_round = round_by_id.get(int(bet_round_id))
+                bet = db.execute(select(AviatorBet).where(AviatorBet.id == bet_id)
+                    .with_for_update()).scalars().first()
+                if bet is None:
+                    counts["skipped"] += 1
+                    continue
+                now_latest = max(round_by_id, default=int(latest_round_id or bet_round_id))
+                queued_expired = (bet.status in {"queued", "pending"} and
+                    ((target_round is not None and target_round.state == "CRASHED")
+                     or int(bet.round_id) < now_latest))
+                active_expired = (bet.status == "active" and
+                    ((target_round is not None and target_round.state == "CRASHED")
+                     or int(bet.round_id) < now_latest))
+                if bet.wallet_mode != "main" or not (queued_expired or active_expired):
+                    counts["skipped"] += 1
+                    continue
+
+                from hashlib import sha256
+                recovery_key = f"aviator-recovery:{bet.id}"
+                prior_action = db.execute(select(AviatorAction).where(
+                    AviatorAction.user_id == bet.user_id,
+                    AviatorAction.idempotency_key == recovery_key)).scalars().first()
+                if prior_action:
+                    counts["skipped"] += 1
+                    continue
+
+                reason = ("round_never_started" if queued_expired else
+                    "round_finished_without_cashout")
+                if queued_expired:
+                    payout = db.execute(select(WalletLedger).where(
+                        WalletLedger.user_id == bet.user_id,
+                        WalletLedger.reference_type == "AVIATOR_BET",
+                        WalletLedger.reference_id == str(bet.id),
+                        WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_PAYOUT.value,
+                        WalletLedger.field == "cash_balance")).scalars().first()
+                    if payout:
+                        bet.status = "won"
+                        bet.payout = payout.amount
+                        outcome = "won"
+                        reason = "cashout_already_committed"
+                    else:
+                        prior_refund = db.execute(select(WalletLedger).where(
+                            WalletLedger.user_id == bet.user_id,
+                            WalletLedger.reference_type == "AVIATOR_BET",
+                            WalletLedger.reference_id == str(bet.id),
+                            WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_REFUND.value,
+                            WalletLedger.field == "cash_balance")).scalars().first()
+                        if prior_refund:
+                            bet.status = "cancelled"
+                            outcome = "already_refunded"
+                            reason = "stake_already_refunded"
+                    if outcome:
+                        pass
+                    else:
+                        debit = db.execute(select(WalletLedger).where(
+                            WalletLedger.user_id == bet.user_id,
+                            WalletLedger.reference_type == "AVIATOR_BET",
+                            WalletLedger.reference_id == str(bet.id),
+                            WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_DEBIT.value,
+                            WalletLedger.field == "cash_balance")).scalars().first()
+                        if debit is not None:
+                            wallet_id = db.execute(select(Wallet.id).where(
+                                Wallet.user_id == bet.user_id)).scalar_one_or_none()
+                            if wallet_id is None:
+                                raise RuntimeError(f"Aviator recovery cannot find main wallet for bet {bet.id}")
+                            WalletLedgerService.refund(db, wallet_id, "cash_balance", bet.amount,
+                                WalletEntryType.AVIATOR_BET_REFUND.value,
+                                f"aviator-recovery-refund:{bet.id}", "AVIATOR_BET", str(bet.id))
+                            outcome = "refunded"
+                        else:
+                            outcome = "cancelled_without_debit"
+                        bet.status = "cancelled"
+                else:
+                    payout = db.execute(select(WalletLedger).where(
+                        WalletLedger.user_id == bet.user_id,
+                        WalletLedger.reference_type == "AVIATOR_BET",
+                        WalletLedger.reference_id == str(bet.id),
+                        WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_PAYOUT.value,
+                        WalletLedger.field == "cash_balance")).scalars().first()
+                    if payout:
+                        bet.status = "won"
+                        bet.payout = payout.amount
+                        outcome = "won"
+                    else:
+                        bet.status = "lost"
+                        outcome = "lost"
+                fingerprint = sha256(f"{reason}:{bet.id}:{bet.amount}".encode()).hexdigest()
+                db.add(AviatorAction(user_id=bet.user_id, idempotency_key=recovery_key,
+                    request_hash=fingerprint, action="cancel", round_id=bet.round_id,
+                    panel=bet.panel, result={"ok": True, "recovered": True,
+                        "reason": reason, "outcome": outcome, "bet_id": bet.id},
+                    created_at=datetime.utcnow()))
+                log_record = (bet.id, bet.user_id, bet.amount, reason, outcome)
+        if log_record:
+            logger.warning("aviator_recovery.action bet_id=%s user_id=%s amount=%s reason=%s outcome=%s",
+                *log_record)
+        if outcome in counts:
+            counts[outcome] += 1
+        elif outcome == "cancelled_without_debit":
+            counts["skipped"] += 1
+    return counts
 
 
 async def ensure_redis_wallet(redis, user_id: int) -> int:
@@ -145,10 +301,14 @@ def _persist_batch(stream_events: list[tuple[str, str]]) -> dict[str, int]:
             # RETURNING. Use the returned key to distinguish a new event from
             # an idempotent replay; otherwise every round event is discarded.
             if inserted.scalar_one_or_none() is None:
+                logger.debug("aviator_projection.event_skipped event_id=%s op=%s reason=duplicate",
+                    event_id, op)
                 counts["duplicate"] += 1
                 continue
 
             if event_epoch != current_epoch:
+                logger.error("aviator_projection.event_skipped event_id=%s op=%s reason=stale_epoch event_epoch=%s current_epoch=%s",
+                    event_id, op, event_epoch, current_epoch)
                 db.execute(update(AviatorProjectionEvent).where(
                     AviatorProjectionEvent.event_id == event_id).values(status="stale_epoch"))
                 stale_events.append((event_id, event_epoch, current_epoch))
@@ -187,6 +347,8 @@ def _persist_batch(stream_events: list[tuple[str, str]]) -> dict[str, int]:
                 user_id, rid = int(event["uid"]), int(event["rid"])
                 wallet_mode = str(event.get("wallet_mode") or "legacy")
                 if user_id <= 0:  # guest virtual wallets are ephemeral and not FK-backed
+                    logger.info("aviator_projection.event_skipped event_id=%s op=%s reason=guest_wallet user_id=%s",
+                        event_id, op, user_id)
                     db.execute(update(AviatorProjectionEvent).where(
                         AviatorProjectionEvent.event_id == event_id).values(status="ignored"))
                     counts["ignored"] += 1
@@ -233,6 +395,8 @@ def _persist_batch(stream_events: list[tuple[str, str]]) -> dict[str, int]:
                         wallet.balance_minor = int(event["balance_after_minor"])
                         wallet.updated_at = now
             else:
+                logger.error("aviator_projection.event_skipped event_id=%s op=%s reason=unsupported_operation",
+                    event_id, op)
                 db.execute(update(AviatorProjectionEvent).where(
                     AviatorProjectionEvent.event_id == event_id).values(status="ignored"))
                 counts["ignored"] += 1
@@ -277,7 +441,11 @@ async def consume_stream(redis, consumer_name: str) -> None:
                 stream_id = message_id.decode() if isinstance(message_id, bytes) else str(message_id)
                 values.append((stream_id,
                     raw.decode() if isinstance(raw, bytes) else raw if raw is not None else "{}"))
-            await asyncio.to_thread(_persist_batch, values)
+            try:
+                await asyncio.to_thread(_persist_batch, values)
+            except Exception:
+                logger.exception("aviator_projection.batch_failed event_ids=%s; entries remain pending", ids)
+                raise
             if ids:
                 await redis.xack(STREAM_KEY, STREAM_GROUP, *ids)
             now = asyncio.get_running_loop().time()
@@ -319,6 +487,9 @@ async def update_projection_metrics(redis) -> dict[str, int]:
         pending_count = int(pending_summary.get("pending", pending_summary.get(b"pending", 0)))
         now_seconds, now_microseconds = await redis.time()
         now_ms = int(now_seconds) * 1000 + int(now_microseconds) // 1000
+        latest_round_projection = await asyncio.to_thread(_latest_projected_round_event_at)
+        round_event_age_seconds = (max(0, int(datetime.utcnow().timestamp() - latest_round_projection.timestamp()))
+            if latest_round_projection is not None else None)
 
         oldest_ids: list[int] = []
         pending_first = await redis.xpending_range(STREAM_KEY, STREAM_GROUP, "-", "+", 1)
@@ -331,7 +502,11 @@ async def update_projection_metrics(redis) -> dict[str, int]:
         oldest_pending_age = max(0, now_ms - _stream_id_ms(pending_first[0].get(
             "message_id", pending_first[0].get(b"message_id")))) if pending_first else 0
         metrics = {
+            "projection_status": "up",
             "projection_lag_ms": int(lag_ms),
+            "projection_lag_seconds": int(lag_ms // 1000),
+            "projection_round_event_age_seconds": (round_event_age_seconds
+                if round_event_age_seconds is not None else -1),
             "projection_pending_entries": pending_count,
             "projection_unread_entries": int(lag_count) if lag_count is not None else int(bool(unread)),
             "projection_oldest_pending_age_ms": int(oldest_pending_age),
@@ -341,6 +516,15 @@ async def update_projection_metrics(redis) -> dict[str, int]:
         await redis.hset(aviator_redis.PROJECTION_METRICS_KEY, mapping=metrics)
         await redis.set(aviator_redis.PROJECTION_LAG_KEY, int(lag_ms),
             ex=PROJECTION_HEARTBEAT_TTL_SECONDS)
+        await redis.set(aviator_redis.PROJECTION_HEALTH_KEY, "up",
+            ex=PROJECTION_HEARTBEAT_TTL_SECONDS)
+        global _last_projection_health_log
+        monotonic_now = time.monotonic()
+        if monotonic_now - _last_projection_health_log >= PROJECTION_HEALTH_LOG_INTERVAL_SECONDS:
+            logger.info("aviator_projection.health lag_seconds=%.3f round_event_age_seconds=%s pending=%d unread=%d",
+                lag_ms / 1000, round_event_age_seconds, pending_count,
+                metrics["projection_unread_entries"])
+            _last_projection_health_log = monotonic_now
         if lag_ms > aviator_redis.PROJECTION_MAX_LAG_MS:
             should_alert = await redis.set("aviator:projection:lag-alert", "1", nx=True, ex=60)
             logger.error("aviator_projection.lag_exceeded lag_ms=%d pending=%d unread=%d",
@@ -354,9 +538,27 @@ async def update_projection_metrics(redis) -> dict[str, int]:
         return metrics
     except Exception:
         try:
+            await redis.hset(aviator_redis.PROJECTION_METRICS_KEY, mapping={
+                "projection_status": "down",
+                "projection_error": "projection_metrics_failed",
+            })
+            await redis.set(aviator_redis.PROJECTION_HEALTH_KEY, "down",
+                ex=PROJECTION_HEARTBEAT_TTL_SECONDS)
             await redis.set(aviator_redis.PROJECTION_LAG_KEY,
                 aviator_redis.PROJECTION_MAX_LAG_MS + 1,
                 ex=PROJECTION_HEARTBEAT_TTL_SECONDS)
         except Exception:
             logger.exception("Could not assert Aviator projection backpressure")
         raise
+
+
+def _latest_projected_round_event_at() -> datetime | None:
+    with SessionLocal() as db:
+        return db.execute(select(func.max(AviatorProjectionEvent.projected_at)).where(
+            AviatorProjectionEvent.event_type.in_(("round_open", "round_start", "crash", "promote_round")),
+            AviatorProjectionEvent.status == "projected")).scalar_one_or_none()
+
+
+def latest_projected_round_id() -> int | None:
+    with SessionLocal() as db:
+        return db.execute(select(func.max(AviatorRedisRound.round_id))).scalar_one_or_none()

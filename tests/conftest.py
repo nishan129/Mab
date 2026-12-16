@@ -54,6 +54,7 @@ from app.main import app
 from app.database import Base, get_db
 from app.init_seed import seed_database
 from app.models.payment import PaymentMethod
+from app.models.aviator_redis import AviatorEngineEpoch
 test_engine = create_engine(test_database_url, pool_pre_ping=True)
 
 TestSessionLocal = sessionmaker(
@@ -71,6 +72,10 @@ def setup_test_db():
     Base.metadata.create_all(bind=test_engine)
     with TestSessionLocal() as session:
         seed_database(session)
+        if session.get(AviatorEngineEpoch, 1) is None:
+            from datetime import datetime
+            session.add(AviatorEngineEpoch(id=1, epoch=0, wallet_stream_anchor=None,
+                updated_at=datetime.utcnow()))
         if not session.query(PaymentMethod).filter_by(code="UPI_PAYTM").first():
             from decimal import Decimal
             session.add_all([
@@ -80,7 +85,7 @@ def setup_test_db():
                 for code, name in (("UPI_PAYTM", "Test Paytm"), ("UPI_PHONEPE", "Test PhonePe"),
                     ("UPI_GPAY", "Test Google Pay"))
             ])
-            session.commit()
+        session.commit()
     yield
     test_engine.dispose()
 
