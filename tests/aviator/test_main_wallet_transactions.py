@@ -36,13 +36,14 @@ def main_wallet_player(monkeypatch):
     rid = 1 + (uuid.uuid4().int % 2_000_000_000)
     class RedisRoundSnapshot:
         """Keep legacy registration-helper tests isolated from a real Redis service."""
+        async def get(self, _key):
+            return "up"
         def hgetall(self, _key):
             return {"state": "BETTING", "round_id": str(rid), "epoch": "0"}
 
     monkeypatch.setattr(aviator_games.ws_manager, "_redis", RedisRoundSnapshot())
     now = datetime.utcnow()
     original_anchor = None
-    epoch_created = False
     with factory() as db:
         user = User(mobile=f"avm{uuid.uuid4().hex[:17]}", nickname="Aviator Main Test",
             role="PLAYER", status="ACTIVE", age_verified=True, state="Maharashtra")
@@ -55,7 +56,6 @@ def main_wallet_player(monkeypatch):
             state="BETTING", betting_ends_at_ms=int(time.time() * 1000) + 30_000))
         epoch = db.get(AviatorEngineEpoch, 1)
         if epoch is None:
-            epoch_created = True
             db.add(AviatorEngineEpoch(id=1, epoch=0, wallet_stream_anchor="1-0|evt-anchor", updated_at=now))
         else:
             original_anchor = epoch.wallet_stream_anchor
@@ -72,10 +72,9 @@ def main_wallet_player(monkeypatch):
         db.query(AviatorRedisRound).filter(AviatorRedisRound.round_id == rid).delete(synchronize_session=False)
         epoch = db.get(AviatorEngineEpoch, 1)
         if epoch:
-            if epoch_created:
-                db.delete(epoch)
-            else:
-                epoch.wallet_stream_anchor = original_anchor
+            epoch.epoch = 0
+            epoch.wallet_stream_anchor = original_anchor
+            epoch.updated_at = datetime.utcnow()
         db.query(Wallet).filter(Wallet.user_id == user_id).delete(synchronize_session=False)
         db.query(User).filter(User.id == user_id).delete(synchronize_session=False)
         db.commit()
@@ -952,3 +951,63 @@ def test_websocket_bet_cashout_flow_uses_postgres_when_redis_is_unreachable(
         assert cashout["ok"]
         _assert_wallet_matches_flow(factory, user_id,
             expected_balance=Decimal("9900.00") + Decimal(str(cashout["payout"])))
+
+
+@pytest.mark.parametrize("health,projected", [("down", 0), ("up", None), ("up", "behind")])
+def test_bet_fails_before_debit_when_projection_is_down_missing_or_behind(
+        main_wallet_player, monkeypatch, health, projected):
+    factory, user_id, round_id = main_wallet_player
+    monkeypatch.setattr(aviator_games.asyncio, "to_thread", _inline_to_thread)
+
+    class ProjectionRedis:
+        async def get(self, _key):
+            return health
+        async def hgetall(self, _key):
+            return {"state": "BETTING", "round_id": str(round_id + 1)}
+
+    monkeypatch.setattr(aviator_games.ws_manager, "_redis", ProjectionRedis())
+    if projected is None:
+        monkeypatch.setattr(aviator_games.aviator_persistence,
+            "latest_projected_round_id", lambda: None)
+    elif projected == "behind":
+        monkeypatch.setattr(aviator_games.aviator_persistence,
+            "latest_projected_round_id", lambda: round_id)
+    result = _finish_without_event_loop(aviator_games._route_player_money_action(user_id, {
+        "t": "bet", "slot": 1, "amount": "100.00", "idempotency_key": _key()
+    }))
+    assert result == {"ok": False,
+        "error": "Aviator game temporarily unavailable. Please retry shortly."}
+    with factory() as db:
+        wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()
+        assert wallet.cash_balance == Decimal("10000.00")
+        assert db.execute(select(WalletLedger.id).where(WalletLedger.user_id == user_id,
+            WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_DEBIT.value)).first() is None
+        assert db.execute(select(AviatorBet.id).where(AviatorBet.user_id == user_id)).first() is None
+
+
+def test_http_bet_returns_projection_unavailable_before_debit(
+        main_wallet_player, client, monkeypatch):
+    factory, user_id, _round_id = main_wallet_player
+    monkeypatch.setattr(aviator_games.asyncio, "to_thread", _inline_to_thread)
+
+    class DownRedis:
+        async def get(self, _key):
+            return "down"
+        async def hgetall(self, _key):
+            return {}
+
+    monkeypatch.setattr(aviator_games.ws_manager, "_redis", DownRedis())
+    from types import SimpleNamespace
+    client.app.dependency_overrides[aviator_games.get_current_user] = lambda: SimpleNamespace(
+        id=user_id, is_guest=False, auth_family_id=None)
+    response = client.post("/api/aviator/bet", json={
+        "slot": 1, "amount": "100.00", "idempotency_key": _key()})
+    assert response.status_code == 200
+    assert response.json()["data"]["error"] == (
+        "Aviator game temporarily unavailable. Please retry shortly.")
+    with factory() as db:
+        wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()
+        assert wallet.cash_balance == Decimal("10000.00")
+        assert db.execute(select(WalletLedger.id).where(WalletLedger.user_id == user_id,
+            WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_DEBIT.value)).first() is None
+        assert db.execute(select(AviatorBet.id).where(AviatorBet.user_id == user_id)).first() is None

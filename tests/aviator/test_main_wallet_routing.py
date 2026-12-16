@@ -32,6 +32,9 @@ def test_new_bet_always_uses_postgres_for_both_wallet_mode_values(monkeypatch, w
     monkeypatch.setattr(aviator_games, "_main_action_record", lambda *_: None)
     monkeypatch.setattr(aviator_games, "_main_bet_cancel_transaction", postgres_bet)
     monkeypatch.setattr(aviator_games.ws_manager, "_redis", None)
+    async def projection_ready():
+        return True, "ready"
+    monkeypatch.setattr(aviator_games, "_main_projection_ready_for_bet", projection_ready)
 
     result = _complete_without_event_loop(aviator_games._route_player_money_action(71, request))
     assert result["ok"] and result["wallet_mode"] == "main"

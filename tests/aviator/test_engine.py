@@ -68,6 +68,13 @@ async def test_projector_worker_exit_is_logged_and_round_authority_released(monk
     class RedisReleaseFake:
         async def eval(self, *_args):
             return 1
+        def __init__(self):
+            self.values = {}
+        async def set(self, key, value, **_kwargs):
+            self.values[key] = value
+            return True
+        async def hset(self, key, mapping):
+            self.values.setdefault(key, {}).update(mapping)
 
     async def failed_projector(*_args):
         raise RuntimeError("projection database unavailable")
@@ -78,7 +85,12 @@ async def test_projector_worker_exit_is_logged_and_round_authority_released(monk
 
     monkeypatch.setattr(aviator_engine, "consume_stream", failed_projector)
     monkeypatch.setattr(aviator_engine, "_process_phase", phase)
+    redis = RedisReleaseFake()
+    monkeypatch.setattr(aviator_engine, "recover_stuck_bets", lambda: {})
     with pytest.raises(RuntimeError, match="projection database unavailable"):
-        await aviator_engine._lead_until_lost(RedisReleaseFake(), "worker:1", 1,
+        await aviator_engine._lead_until_lost(redis, "worker:1", 1,
             asyncio.Event())
     assert "Aviator projection worker stopped" in caplog.text
+    assert "projection database unavailable" in caplog.text
+    assert redis.values[aviator_redis.PROJECTION_HEALTH_KEY] == "down"
+    assert redis.values[aviator_redis.PROJECTION_METRICS_KEY]["projection_status"] == "down"

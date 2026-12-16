@@ -1994,6 +1994,12 @@ async def _route_player_money_action(user_id: int, data: dict) -> dict:
         prior = await asyncio.to_thread(_main_action_record, user_id, key) if user_id > 0 else None
         if prior and isinstance(prior.result, dict) and prior.result.get("_main_state"):
             return await _main_mode_bet(user_id, data, panel, key, allow_replay=True)
+        available, reason = await _main_projection_ready_for_bet()
+        if not available:
+            logger.warning("aviator.bet_rejected user_id=%s reason=projector_unavailable detail=%s",
+                user_id, reason)
+            return {"ok": False,
+                "error": "Aviator game temporarily unavailable. Please retry shortly."}
         return await asyncio.to_thread(_main_bet_cancel_transaction, user_id, data)
     if action == "cancel":
         key = str(data.get("idempotency_key") or data.get("request_id") or "")
@@ -2031,6 +2037,53 @@ async def _route_player_money_action(user_id: int, data: dict) -> dict:
             return await _legacy_redis_settlement(user_id, data, action, panel, key)
         return {"ok": False, "error": "No active Main Balance or legacy bet was found for cash out."}
     return {"ok": False, "error": "Invalid Aviator action."}
+
+
+async def _main_projection_ready_for_bet() -> tuple[bool, str]:
+    """Require a projected round before debit; use Postgres if Redis is offline.
+
+    When Redis responds, its current round and projector health are authoritative
+    for readiness. If Redis cannot be reached at all, a previously projected
+    Postgres round remains sufficient to accept a wager; the engine will resume
+    transitions when Redis returns. This preserves the no-Redis-money-path rule.
+    """
+    redis = ws_manager._redis
+    if redis is None:
+        projected_round_id = await asyncio.to_thread(aviator_persistence.latest_projected_round_id)
+        if projected_round_id is None:
+            return False, "round_not_projected_redis_unavailable"
+        logger.warning("aviator.bet_projection.redis_unavailable_using_postgres_round round_id=%s",
+            projected_round_id)
+        return True, "postgres_round_fallback"
+    try:
+        health = redis.get(aviator_redis.PROJECTION_HEALTH_KEY)
+        if hasattr(health, "__await__"):
+            health = await health
+        raw_round = redis.hgetall(aviator_redis.ROUND_KEY)
+        if hasattr(raw_round, "__await__"):
+            raw_round = await raw_round
+        live_round = {
+            (key.decode() if isinstance(key, bytes) else str(key)):
+                (value.decode() if isinstance(value, bytes) else value)
+            for key, value in raw_round.items()
+        }
+        live_round_id = int(live_round.get("round_id") or 0)
+    except Exception:
+        logger.exception("Aviator projection readiness check failed")
+        projected_round_id = await asyncio.to_thread(aviator_persistence.latest_projected_round_id)
+        if projected_round_id is None:
+            return False, "round_not_projected_redis_unavailable"
+        logger.warning("aviator.bet_projection.redis_unavailable_using_postgres_round round_id=%s",
+            projected_round_id)
+        return True, "postgres_round_fallback"
+    if health not in ("up", b"up") or live_round_id <= 0:
+        return False, "projector_down_or_missing_round"
+    projected_round_id = await asyncio.to_thread(aviator_persistence.latest_projected_round_id)
+    if projected_round_id is None:
+        return False, "round_not_projected"
+    if int(projected_round_id) < live_round_id:
+        return False, "projected_round_behind"
+    return True, "ready"
 
 
 def _main_cashout_fingerprint(slot: int, round_id: int) -> str:
