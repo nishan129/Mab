@@ -22,14 +22,18 @@ def guard_environment():
         raise SystemExit("Refusing repro: set DATABASE_URL = TEST_DATABASE_URL for local sat_test.")
     redis_url = urlsplit(os.environ.get("REDIS_URL", ""))
     if (redis_url.scheme != "redis" or redis_url.hostname not in {"localhost", "127.0.0.1", "::1"}
-            or redis_url.path != "/0"):
-        raise SystemExit("Refusing repro: REDIS_URL must be local Redis DB 0.")
+            or redis_url.path != "/15"):
+        raise SystemExit("Refusing repro: REDIS_URL must be local Redis DB 15.")
     if not os.environ.get("SECRET_KEY"):
         raise SystemExit("Refusing repro: set a harmless local SECRET_KEY.")
+    if not os.environ.get("AVIATOR_REPRO_BASE"):
+        raise SystemExit("Refusing repro: set AVIATOR_REPRO_BASE to the local API URL.")
+    if not os.environ.get("AVIATOR_REPRO_PASSWORD"):
+        raise SystemExit("Refusing repro: set AVIATOR_REPRO_PASSWORD to a disposable local test password.")
 
 
 guard_environment()
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import redis
@@ -42,11 +46,27 @@ from app.models.wallet import Wallet, WalletLedger, WalletEntryType
 from app.services.wallet_ledger_service import WalletLedgerService
 from app.services import aviator_redis as ar
 
-BASE = os.getenv("AVIATOR_REPRO_BASE", "http://127.0.0.1:8000")
-if urlsplit(BASE).hostname not in {"127.0.0.1", "localhost", "::1"}:
+BASE = os.environ["AVIATOR_REPRO_BASE"].rstrip("/")
+BASE_URL = urlsplit(BASE)
+if (BASE_URL.scheme != "http" or BASE_URL.hostname not in {"127.0.0.1", "localhost", "::1"}
+        or BASE_URL.port not in {80, 8000, 8080}):
     raise SystemExit("Refusing repro: AVIATOR_REPRO_BASE must be localhost.")
+WS_BASE = "ws://" + BASE_URL.netloc
+PASSWORD = os.environ["AVIATOR_REPRO_PASSWORD"]
+AGE = int(os.getenv("AVIATOR_REPRO_AGE", "21"))
+SEED_AMOUNT = Decimal(os.getenv("AVIATOR_REPRO_SEED", "10000.00"))
 COOKIE_JAR = CookieJar()
 OPENER = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(COOKIE_JAR))
+
+
+def _safe_for_log(value):
+    if isinstance(value, dict):
+        return {key: ("<redacted>" if str(key).lower() in {
+            "pwd", "password", "token", "acv", "ticket", "access_token"} else _safe_for_log(item))
+            for key, item in value.items()}
+    if isinstance(value, list):
+        return [_safe_for_log(item) for item in value]
+    return value
 
 
 def call(method, path, payload=None, token=None):
@@ -59,27 +79,36 @@ def call(method, path, payload=None, token=None):
         request_headers["Authorization"] = "Bearer " + token
     req = urllib.request.Request(BASE + path, data=body, headers=request_headers, method=method)
     print("\nHTTP_REQUEST", json.dumps({"method": method, "url": BASE + path,
-        "headers": headers, "body": payload}, sort_keys=True))
+        "headers": headers, "body": _safe_for_log(payload)}, sort_keys=True))
     try:
         with OPENER.open(req, timeout=15) as response:
             text = response.read().decode()
-            print("HTTP_RESPONSE", response.status, text)
+            try:
+                rendered = json.dumps(_safe_for_log(json.loads(text)), sort_keys=True)
+            except ValueError:
+                rendered = text
+            print("HTTP_RESPONSE", response.status, rendered)
             return response.status, json.loads(text) if text else None
     except urllib.error.HTTPError as exc:
         text = exc.read().decode()
-        print("HTTP_RESPONSE", exc.code, text)
+        try:
+            rendered = json.dumps(_safe_for_log(json.loads(text)), sort_keys=True)
+        except ValueError:
+            rendered = text
+        print("HTTP_RESPONSE", exc.code, rendered)
         return exc.code, json.loads(text) if text else None
     except Exception as exc:
         print("HTTP_RESPONSE_ERROR", type(exc).__name__, str(exc))
         return 0, {"error": str(exc)}
 
 
-def account(label, seed=10000):
+def account(label, seed=None):
+    seed = SEED_AMOUNT if seed is None else Decimal(seed)
     phone = "98" + str(int(time.time() * 1000) % 10**8).zfill(8)
     _, registered = call("POST", "/api/account/register",
-        {"phone": phone, "pwd": "LocalTestPass123", "age": 21})
+        {"phone": phone, "pwd": PASSWORD, "age": AGE})
     _, login = call("POST", "/api/account/phone/login",
-        {"phone": phone, "pwd": "LocalTestPass123", "age": 21})
+        {"phone": phone, "pwd": PASSWORD, "age": AGE})
     data = (login or {}).get("data", {})
     token = data.get("acv") or next((cookie.value for cookie in COOKIE_JAR
         if cookie.name.lower().endswith("access_token")), "")
@@ -130,8 +159,8 @@ async def wait_phase(wanted, timeout=35):
 async def ws_action(token, payload):
     _, ticket_response = call("GET", "/api/aviator/ws-ticket", token=token)
     ticket = (ticket_response or {}).get("data", {}).get("ticket")
-    url = "ws://127.0.0.1:8000/ws/aviator?ticket=" + str(ticket)
-    print("WS_CONNECT", url.replace(str(ticket), "<ticket>"))
+    url = WS_BASE + "/ws/aviator?ticket=" + str(ticket)
+    print("WS_CONNECT", WS_BASE + "/ws/aviator?ticket=<redacted>")
     async with websockets.connect(url, open_timeout=10, close_timeout=2) as socket:
         snapshot = None
         for _ in range(12):
