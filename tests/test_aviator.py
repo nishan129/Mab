@@ -304,27 +304,34 @@ def test_cashout_pays_once_and_rejects_after_crash(aviator_action_db):
     with factory() as db:
         state = db.get(AviatorGameState, 1)
         state.phase, state.flight_started_at = "FLYING", now - timedelta(seconds=1)
+        round_row = db.get(AviatorRound, rid)
+        round_row.state, round_row.started_at = "FLYING", now - timedelta(seconds=1)
         wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()
         wallet.cash_balance = Decimal("9900.00")
         db.add(AviatorBet(user_id=user_id, round_id=rid, panel=1, amount=Decimal("100.00"),
-            payout=Decimal("0.00"), auto_bet=False, status="active", created_at=now))
+            payout=Decimal("0.00"), auto_bet=False, status="active", wallet_mode="main", created_at=now))
         db.commit()
-    paid = aviator_games._act(user_id, {"t": "cashout", "slot": 1, "idempotency_key": _key()})
+    paid = aviator_games._main_cashout_transaction(user_id,
+        {"t": "cashout", "slot": 1, "rid": rid, "idempotency_key": _key()})
     assert paid["ok"] and paid["payout"] > 100
-    second = aviator_games._act(user_id, {"t": "cashout", "slot": 1, "idempotency_key": _key()})
+    second = aviator_games._main_cashout_transaction(user_id,
+        {"t": "cashout", "slot": 1, "rid": rid, "idempotency_key": _key()})
     assert not second["ok"]
     with factory() as db:
         payouts = db.execute(select(WalletLedger).where(WalletLedger.user_id == user_id,
-            WalletLedger.entry_type == "BET_PAYOUT")).scalars().all()
+            WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_PAYOUT.value)).scalars().all()
         assert len(payouts) == 1
         state = db.get(AviatorGameState, 1)
         state.phase = "CRASHED"
+        round_row = db.get(AviatorRound, rid)
+        round_row.state = "CRASHED"
         db.commit()
-        db.add(AviatorBet(user_id=user_id, round_id=rid + 1, panel=2, amount=Decimal("100.00"),
-            payout=Decimal("0.00"), auto_bet=False, status="active", created_at=now))
+        db.add(AviatorBet(user_id=user_id, round_id=rid, panel=2, amount=Decimal("100.00"),
+            payout=Decimal("0.00"), auto_bet=False, status="active", wallet_mode="main", created_at=now))
         db.commit()
-    late = aviator_games._act(user_id, {"t": "cashout", "slot": 2, "idempotency_key": _key()})
-    assert not late["ok"] and "Too late" in late["error"]
+    late = aviator_games._main_cashout_transaction(user_id,
+        {"t": "cashout", "slot": 2, "rid": rid, "idempotency_key": _key()})
+    assert not late["ok"] and "crashed" in late["error"].lower()
 
 
 def test_main_cashout_uses_server_multiplier_and_credits_once_for_both_retries(aviator_action_db, monkeypatch):
@@ -339,7 +346,7 @@ def test_main_cashout_uses_server_multiplier_and_credits_once_for_both_retries(a
     other_key = aviator_games._main_cashout_transaction(user_id, {**request, "idempotency_key": _key()})
     assert first["ok"] and first["payout"] == 175.0 and first["cashout_multiplier"] == 1.75
     assert replay == first
-    assert other_key["ok"] and other_key["already_cashed_out"] is True
+    assert other_key["ok"] is False and "already been cashed out" in other_key["error"]
     with factory() as db:
         bet = db.get(AviatorBet, bet_id)
         wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()
@@ -409,7 +416,7 @@ def test_parallel_main_cashouts_write_one_payout(aviator_action_db, monkeypatch)
             {"t": "cashout", "slot": 1, "rid": rid, "idempotency_key": _key()})
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(cashout, range(2)))
-    assert all(result["ok"] for result in results)
+    assert sum(bool(result.get("ok")) for result in results) == 1
     with factory() as db:
         payouts = db.execute(select(WalletLedger).where(WalletLedger.reference_id == str(bet_id),
             WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_PAYOUT.value)).scalars().all()
