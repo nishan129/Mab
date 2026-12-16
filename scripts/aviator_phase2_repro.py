@@ -38,6 +38,8 @@ def guard_environment():
         raise SystemExit("Refusing repro: set AVIATOR_REPRO_BASE to the local API URL.")
     if not os.environ.get("AVIATOR_REPRO_PASSWORD"):
         raise SystemExit("Refusing repro: set AVIATOR_REPRO_PASSWORD to a disposable local test password.")
+if not os.environ.get("AVIATOR_REPRO_PHONE"):
+    raise SystemExit("Refusing repro: set AVIATOR_REPRO_PHONE for an existing local test account.")
 
 
 guard_environment()
@@ -50,6 +52,7 @@ from sqlalchemy import select
 from app.database import SessionLocal
 from app.models.aviator import AviatorBet
 from app.models.aviator_redis import AviatorRedisRound
+from app.models.user import User
 from app.models.wallet import Wallet, WalletLedger, WalletEntryType
 from app.services.wallet_ledger_service import WalletLedgerService
 from app.services import aviator_redis as ar
@@ -61,7 +64,7 @@ if (BASE_URL.scheme != "http" or BASE_URL.hostname not in {"127.0.0.1", "localho
     raise SystemExit("Refusing repro: AVIATOR_REPRO_BASE must be localhost.")
 WS_BASE = "ws://" + BASE_URL.netloc
 PASSWORD = os.environ["AVIATOR_REPRO_PASSWORD"]
-AGE = int(os.getenv("AVIATOR_REPRO_AGE", "21"))
+PHONE = os.environ["AVIATOR_REPRO_PHONE"]
 SEED_AMOUNT = Decimal(os.getenv("AVIATOR_REPRO_SEED", "10000.00"))
 COOKIE_JAR = CookieJar()
 OPENER = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(COOKIE_JAR))
@@ -112,18 +115,22 @@ def call(method, path, payload=None, token=None):
 
 def account(label, seed=None):
     seed = SEED_AMOUNT if seed is None else Decimal(seed)
-    phone = "98" + str(int(time.time() * 1000) % 10**8).zfill(8)
-    _, registered = call("POST", "/api/account/register",
-        {"phone": phone, "pwd": PASSWORD, "age": AGE})
+    # Login to an already age-verified local account only. age=0 avoids the
+    # login schema's default age claim; this script never registers or verifies age.
     _, login = call("POST", "/api/account/phone/login",
-        {"phone": phone, "pwd": PASSWORD, "age": AGE})
+        {"phone": PHONE, "pwd": PASSWORD, "age": 0})
     data = (login or {}).get("data", {})
     token = data.get("acv") or next((cookie.value for cookie in COOKIE_JAR
         if cookie.name.lower().endswith("access_token")), "")
-    uid = int(data.get("userId") or (registered or {}).get("data", {}).get("userId"))
+    if not data.get("userId"):
+        raise RuntimeError("Login did not return a user id; use an existing local test account.")
+    uid = int(data["userId"])
     if not token:
         raise RuntimeError("Local login returned no access cookie/token.")
     with SessionLocal() as db:
+        user = db.get(User, uid)
+        if not user or user.is_guest or not user.age_verified:
+            raise RuntimeError("Repro requires an existing non-guest, age-verified local test account.")
         wallet = db.execute(select(Wallet).where(Wallet.user_id == uid)).scalars().one()
         WalletLedgerService.credit(db, wallet.id, "cash_balance", Decimal(seed),
             WalletEntryType.DEPOSIT.value, f"aviator-repro-seed-{uid}-{uuid.uuid4().hex}",
@@ -219,31 +226,6 @@ async def ws_action(token, payload):
         raise RuntimeError("No WebSocket action acknowledgement received.")
 
 
-def current_projection():
-    with SessionLocal() as db:
-        return db.execute(select(AviatorRedisRound).order_by(
-            AviatorRedisRound.round_id.desc()).limit(1)).scalars().one()
-
-
-def force_local_betting_round(round_id):
-    with SessionLocal.begin() as db:
-        row = db.get(AviatorRedisRound, round_id)
-        row.state = "BETTING"
-        row.betting_ends_at_ms = int(time.time() * 1000) + 30_000
-        row.crash_point = Decimal("100.00")
-
-
-def force_local_active_bet(user_id, round_id, slot):
-    with SessionLocal.begin() as db:
-        row = db.get(AviatorRedisRound, round_id)
-        row.state = "RUNNING"
-        row.started_at_ms = int(time.time() * 1000) - 1_000
-        row.crash_point = Decimal("100.00")
-        bet = db.execute(select(AviatorBet).where(AviatorBet.user_id == user_id,
-            AviatorBet.round_id == round_id, AviatorBet.panel == slot).with_for_update()).scalars().one()
-        bet.status = "active"
-
-
 async def running_stack_repro():
     _, token = account("initial-state")
     _, state = call("GET", "/api/aviator/state", token=token)
@@ -325,40 +307,8 @@ async def losing_bet_repro():
     ledger(uid, "loss-after-crash")
 
 
-async def stopped_redis_repro():
-    # Redis is deliberately stopped. The round state is forced in local sat_test
-    # so the real API/socket money handlers can be exercised deterministically.
-    projection = current_projection()
-    rid = int(projection.round_id)
-    force_local_betting_round(rid)
-    uid, token = account("redis-stopped")
-    _, state = call("GET", "/api/aviator/state", token=token)
-    print("STOPPED_REDIS_STATE", json.dumps(state, sort_keys=True))
-    bet_key = uuid.uuid4().hex + "stopped"
-    _, bet_response = call("POST", "/api/aviator/bet", {
-        "slot": 1, "amount": "5.00", "idempotency_key": bet_key}, token)
-    print("STOPPED_REDIS_BET", json.dumps(bet_response, sort_keys=True))
-    ledger(uid, "redis-stopped-after-bet")
-    force_local_active_bet(uid, rid, 1)
-    cashout = await ws_action(token, {"t": "cashout", "slot": 1, "rid": rid,
-        "idempotency_key": uuid.uuid4().hex + "stoppedcash"})
-    print("STOPPED_REDIS_CASHOUT", json.dumps(cashout, sort_keys=True))
-    ledger(uid, "redis-stopped-after-cashout")
-    # Also exercise a WebSocket bet during RUNNING and cancel the queued next-round bet.
-    queued = await ws_action(token, {"t": "bet", "slot": 2, "amount": "5.00",
-        "idempotency_key": uuid.uuid4().hex + "stoppedqueue"})
-    print("STOPPED_REDIS_QUEUED_BET", json.dumps(queued, sort_keys=True))
-    canceled = call("POST", "/api/aviator/cancel", {"slot": 2,
-        "idempotency_key": uuid.uuid4().hex + "stoppedcancel"}, token)[1]
-    print("STOPPED_REDIS_CANCEL", json.dumps(canceled, sort_keys=True))
-    ledger(uid, "redis-stopped-final")
-
-
 if __name__ == "__main__":
-    if os.getenv("AVIATOR_REDIS_STOPPED") == "1":
-        asyncio.run(stopped_redis_repro())
-    else:
-        async def live_run():
-            await running_stack_repro()
-            await losing_bet_repro()
-        asyncio.run(live_run())
+    async def live_run():
+        await running_stack_repro()
+        await losing_bet_repro()
+    asyncio.run(live_run())

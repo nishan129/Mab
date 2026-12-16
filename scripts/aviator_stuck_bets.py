@@ -1,4 +1,4 @@
-"""Read-only report for Aviator bets that can no longer enter a live round."""
+"""Read-only report of Aviator queued stakes and bets needing recovery."""
 import argparse
 import os
 
@@ -40,7 +40,7 @@ WITH current_round AS (
     SELECT max(round_id) AS round_id FROM aviator_round_history
 )
 SELECT b.id AS bet_id, b.user_id, b.round_id, r.state AS round_state, b.status,
-       b.amount, b.created_at, now() - b.created_at AS age,
+       b.wallet_mode, b.amount, b.created_at, now() - b.created_at AS age,
        EXISTS (
            SELECT 1 FROM wallet_ledger l
            WHERE l.user_id = b.user_id
@@ -51,22 +51,28 @@ SELECT b.id AS bet_id, b.user_id, b.round_id, r.state AS round_state, b.status,
        ) AS stake_debited,
        CASE
            WHEN b.status IN ('queued', 'pending')
-             AND (r.state = 'CRASHED' OR b.round_id < current_round.round_id)
-               THEN 'queued_round_crashed_or_obsolete'
+               THEN 'removed_queued_bet'
            WHEN b.status = 'active'
-             AND (r.state = 'CRASHED' OR b.round_id < current_round.round_id)
-               THEN 'active_round_crashed'
+             AND (r.state IN ('CRASHED', 'VOID', 'CANCELLED', 'CANCELED')
+                  OR b.round_id < current_round.round_id
+                  OR r.round_id IS NULL OR
+                  (r.state = 'BETTING' AND r.started_at_ms IS NULL
+                   AND r.betting_ends_at_ms + 60000 <
+                       floor(extract(epoch from clock_timestamp()) * 1000)::bigint))
+               THEN CASE WHEN r.started_at_ms IS NULL THEN 'refund_never_started'
+                         ELSE 'settle_finished_round' END
        END AS recovery_candidate
 FROM aviator_bets b
 LEFT JOIN aviator_round_history r ON r.round_id = b.round_id
 CROSS JOIN current_round
-WHERE b.wallet_mode = 'main'
-  AND (
-      (b.status IN ('queued', 'pending')
-       AND (r.state = 'CRASHED' OR b.round_id < current_round.round_id))
-      OR (b.status = 'active'
-          AND (r.state = 'CRASHED' OR b.round_id < current_round.round_id))
-  )
+WHERE b.status IN ('queued', 'pending')
+   OR (b.wallet_mode = 'main' AND b.status = 'active'
+       AND (r.state IN ('CRASHED', 'VOID', 'CANCELLED', 'CANCELED')
+            OR b.round_id < current_round.round_id
+            OR r.round_id IS NULL OR
+            (r.state = 'BETTING' AND r.started_at_ms IS NULL
+             AND r.betting_ends_at_ms + 60000 <
+                 floor(extract(epoch from clock_timestamp()) * 1000)::bigint)))
 ORDER BY b.round_id, b.id
 """)
 with engine.connect() as conn:
