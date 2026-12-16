@@ -45,7 +45,7 @@ from app.services.game_service import GameService
 from app.services.aviator_games import (router as aviator_router, ws_router as aviator_ws_router,
     start_game_loop, stop_game_loop, start_event_fanout, stop_event_fanout)
 from app.services.aviator_engine import (engine_mode as aviator_engine_mode,
-    engine_status as aviator_engine_status, monitor_worker_leader)
+    engine_status as aviator_engine_status, git_commit_hash, monitor_worker_leader)
 from app.core.websocket_manager import ws_manager
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
@@ -134,7 +134,7 @@ async def lifespan(app: FastAPI):
     aviator_fanout_task = None
     aviator_leader_monitor_task = None
     logger.info("startup.aviator_runtime commit=%s engine_mode=%s wallet_mode=%s projector_started=%s",
-        aviator_engine.git_commit_hash(), aviator_mode, settings.AVIATOR_WALLET_MODE,
+        git_commit_hash(), aviator_mode, settings.AVIATOR_WALLET_MODE,
         aviator_mode == "api")
     if not settings.TESTING:
         if aviator_mode == "api":
