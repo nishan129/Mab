@@ -73,7 +73,7 @@ class WalletLedgerService:
         """Transfer between wallets while acquiring both wallet locks by user id."""
         amount = money(amount)
         wallets = session.execute(select(Wallet).where(Wallet.id.in_((source_wallet_id, target_wallet_id)))
-            .order_by(Wallet.user_id).with_for_update()).scalars().all()
+            .order_by(Wallet.user_id.asc()).with_for_update()).scalars().all()
         if len(wallets) != 2 or source_wallet_id == target_wallet_id:
             raise BadRequestException("Two distinct wallets are required")
         source = next(w for w in wallets if w.id == source_wallet_id)
@@ -128,10 +128,8 @@ class WalletLedgerService:
             txid = f"wallet:{wallet_id}:{idempotency_key}:{field}"
             # Keep a unique-key race inside a savepoint so caller work survives.
             with session.begin_nested():
-                row = WalletLedgerService.post(session, wallet_id, field, delta, entry_type, txid,
-                    reference_type, reference_id, idempotency_key)
-                row.request_hash = request_hash
-                session.flush()
+                row = WalletLedgerService._post_locked(session, wallet, field, delta, entry_type,
+                    txid, reference_type, reference_id, idempotency_key, request_hash)
             result = _result(row)
             logger.info("wallet.operation operation=%s user_id=%s amount=%s key=%s result=committed",
                 entry_type, wallet.user_id, delta, idempotency_key)
@@ -144,6 +142,41 @@ class WalletLedgerService:
             if row:
                 raise BadRequestException("Idempotency key was already used with a different payload") from exc
             raise BadRequestException("Wallet operation conflicted; retry with the same key") from exc
+
+    @staticmethod
+    def _post_locked(session: Session, wallet: Wallet, field: str, delta: Decimal,
+                     entry_type: str, transaction_id: str, reference_type: str | None,
+                     reference_id: str | None, idempotency_key: str,
+                     request_hash: str) -> WalletLedger:
+        """Append movement for a wallet already locked by _move.
+
+        Keep legacy post() unchanged for existing callers. _move has already
+        serialized same-wallet operations and checked the idempotency key, so it
+        only needs the transaction-id constraint check before writing.
+        """
+        existing = session.execute(select(WalletLedger).where(
+            WalletLedger.transaction_id == transaction_id,
+            WalletLedger.field == field,
+        )).scalars().first()
+        if existing:
+            if (existing.wallet_id != wallet.id or existing.amount != delta
+                    or existing.entry_type != entry_type):
+                raise BadRequestException("Wallet ledger transaction conflict")
+            existing.request_hash = request_hash
+            return existing
+        before = Decimal(getattr(wallet, field)).quantize(Decimal("0.01"))
+        after = (before + delta).quantize(Decimal("0.01"))
+        if after < 0:
+            raise BadRequestException("Insufficient wallet balance")
+        setattr(wallet, field, after)
+        row = WalletLedger(user_id=wallet.user_id, wallet_id=wallet.id,
+            transaction_id=transaction_id, field=field, entry_type=entry_type,
+            amount=delta, balance_before=before, balance_after=after,
+            reference_type=reference_type, reference_id=reference_id,
+            idempotency_key=idempotency_key, request_hash=request_hash)
+        session.add(row)
+        session.flush()
+        return row
 
     @staticmethod
     def debit(session: Session, wallet_id: int, field: str, amount, entry_type: str,
@@ -181,14 +214,18 @@ class WalletLedgerService:
     @staticmethod
     def hold(session: Session, wallet_id: int, amount, idempotency_key: str,
              field: str = "cash_balance", reference_type=None, reference_id=None) -> dict:
-        """Reserve S: debit S from field and credit S to frozen_withdrawal.
+        """Reserve stake S by moving it from the spendable field to frozen_game.
+
+        For a win, payout P is the gross return (stake plus profit). Settlement
+        consumes the reserved stake and credits P as a separate movement; it does
+        not add the stake to P a second time.
 
         | Operation | Ledger movements | Terminal rule |
         |---|---|---|
         | hold(S) | field -S; frozen_game +S | available reduced by S |
         | release | frozen_game -S; field +S | once; only ACTIVE |
         | settle loss | frozen_game -S | consumes hold; no payout |
-        | settle win(P) | frozen_game -S; cash +P | consumes hold and credits P |
+        | settle win(P) | frozen_game -S; cash +P | P is gross stake + profit |
         """
         amount = money(amount)
         wallet = session.execute(select(Wallet).where(Wallet.id == wallet_id).with_for_update()).scalars().one()
