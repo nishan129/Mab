@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy import create_engine
 
@@ -412,11 +412,21 @@ def test_parallel_main_cashouts_write_one_payout(aviator_action_db, monkeypatch,
     factory, user_id, rid = aviator_action_db
     bet_id = _seed_main_active_bet(factory, user_id, rid)
     monkeypatch.setattr(aviator_games, "_multiplier", lambda _elapsed: 1.5)
+    locked_bet_selects = []
+    def observe_bet_lock(_conn, _cursor, statement, _params, _context, _many):
+        if "aviator_bets" in statement.lower() and "FOR UPDATE" in statement.upper():
+            locked_bet_selects.append(statement)
+    engine = factory.kw["bind"]
+    event.listen(engine, "before_cursor_execute", observe_bet_lock)
     def cashout(_):
         return aviator_games._main_cashout_transaction(user_id,
             {"t": "cashout", "slot": 1, "rid": rid, "idempotency_key": _key()})
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        results = list(pool.map(cashout, range(workers)))
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            results = list(pool.map(cashout, range(workers)))
+    finally:
+        event.remove(engine, "before_cursor_execute", observe_bet_lock)
+    assert locked_bet_selects, "cashout path must lock the bet before paying"
     assert sum(bool(result.get("ok")) for result in results) == 1
     with factory() as db:
         payouts = db.execute(select(WalletLedger).where(WalletLedger.reference_id == str(bet_id),

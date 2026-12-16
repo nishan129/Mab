@@ -8,7 +8,7 @@ from datetime import datetime
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.orm import sessionmaker
 
 from app.models.aviator import AviatorAction, AviatorBet
@@ -527,9 +527,19 @@ def test_twenty_concurrent_bets_cannot_spend_same_wallet_twice(main_wallet_playe
             idempotency_key="aviator-concurrency-opening-" + _key()))
     payloads = [{"t": "bet", "slot": 1 + index % 2, "amount": "5000.00",
         "idempotency_key": _key()} for index in range(20)]
-    with ThreadPoolExecutor(max_workers=20) as pool:
-        results = list(pool.map(lambda payload: aviator_games._main_bet_cancel_transaction(
-            user_id, payload), payloads))
+    locked_wallet_selects = []
+    def observe_wallet_lock(_conn, _cursor, statement, _params, _context, _many):
+        if "wallets" in statement.lower() and "FOR UPDATE" in statement.upper():
+            locked_wallet_selects.append(statement)
+    engine = factory.kw["bind"]
+    event.listen(engine, "before_cursor_execute", observe_wallet_lock)
+    try:
+        with ThreadPoolExecutor(max_workers=20) as pool:
+            results = list(pool.map(lambda payload: aviator_games._main_bet_cancel_transaction(
+                user_id, payload), payloads))
+    finally:
+        event.remove(engine, "before_cursor_execute", observe_wallet_lock)
+    assert locked_wallet_selects, "bet path must acquire a wallet row lock"
     assert sum(bool(result.get("ok")) for result in results) == 1
     with factory() as db:
         wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()
@@ -549,12 +559,22 @@ def test_cancel_racing_projected_round_start_has_one_wallet_outcome(main_wallet_
     })
     assert placed["ok"]
     cancel_request = {"t": "cancel", "slot": 1, "idempotency_key": _key()}
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        cancel_future = pool.submit(aviator_games._main_bet_cancel_transaction,
-            user_id, cancel_request)
-        start_future = pool.submit(lambda: _promote_round_bets_in_transaction(factory, round_id))
-        cancel_result = cancel_future.result()
-        promoted = start_future.result()
+    locked_bet_selects = []
+    def observe_bet_lock(_conn, _cursor, statement, _params, _context, _many):
+        if "aviator_bets" in statement.lower() and "FOR UPDATE" in statement.upper():
+            locked_bet_selects.append(statement)
+    engine = factory.kw["bind"]
+    event.listen(engine, "before_cursor_execute", observe_bet_lock)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            cancel_future = pool.submit(aviator_games._main_bet_cancel_transaction,
+                user_id, cancel_request)
+            start_future = pool.submit(lambda: _promote_round_bets_in_transaction(factory, round_id))
+            cancel_result = cancel_future.result()
+            promoted = start_future.result()
+    finally:
+        event.remove(engine, "before_cursor_execute", observe_bet_lock)
+    assert locked_bet_selects, "cancel path must lock the bet before refunding it"
     assert cancel_result.get("ok") or promoted == 1
     with factory() as db:
         bet = db.query(AviatorBet).filter_by(user_id=user_id, round_id=round_id, panel=1).one()
