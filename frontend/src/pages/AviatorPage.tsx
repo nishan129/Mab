@@ -6,6 +6,7 @@ import { actionMessage, actionState, applyWalletSnapshot, formatWalletCash, show
 import type { MainWalletSnapshot } from '../services/aviatorWallet.mjs';
 import { aviatorServerNow } from '../services/aviator_clockSync.mjs';
 import { useAviatorGameSocket } from './aviator_useGameSocket';
+import { AviatorPanelAction } from './AviatorPanelAction';
 import './AviatorPage.css';
 
 type AnyRow = Record<string, any>;
@@ -59,7 +60,6 @@ const dedupeRows = (rows: AnyRow[]) => {
 const Avatars: React.FC<{ names?: string[] }> = ({ names = ['a', 'b', 'c'] }) => <span className="av-avatars">{names.slice(0, 3).map((n, i) => <i key={i} style={{ background: avatarBg(n) }}>{(n[0] || '?').toUpperCase()}</i>)}</span>;
 
 type PanelBet = { id?: string | number; panel: number; round_id: number; amount: number; auto_cashout?: number | null; cashout_multiplier?: number | null; payout?: number; status: string };
-type PanelKind = 'bet' | 'cancel' | 'cashout' | 'done';
 type PanelProps = { panel: 1 | 2; phase: Phase; rid: number; wagering: boolean; bet?: PanelBet; potentialRef: React.Ref<HTMLSpanElement>; onAction: (action: 'bet' | 'cancel' | 'cashout', panel: 1 | 2, amount: number, auto: number | null) => void; onAuto: (panel: 1 | 2, payload: AnyRow) => void; auto?: AnyRow };
 const BetPanel = React.memo(function BetPanel({ panel, phase, rid, wagering, bet, potentialRef, onAction, onAuto, auto }: PanelProps) {
   const [amount, setAmount] = useState(panel === 1 ? 1000 : 100);
@@ -72,29 +72,21 @@ const BetPanel = React.memo(function BetPanel({ panel, phase, rid, wagering, bet
   const updateAmount = (v: number) => setAmount(Math.max(1, Math.min(5000, Math.round(v * 100) / 100)));
 
   // The button is a pure function of (bet status, round, phase) so colour and label can never disagree.
-  const status = bet?.status;
-  const flying = phase === 'flying';
-  const inCurrentRound = !!bet && bet.round_id === rid;
-  // A bet that is still "pending" when its round takes off is treated as live so Cash Out appears instantly.
-  const cashable = flying && inCurrentRound && (status === 'active' || status === 'pending');
-  const cancellable = !cashable && (status === 'pending' || status === 'queued');
-  const kind: PanelKind = cashable ? 'cashout' : cancellable ? 'cancel' : bet ? 'done' : 'bet';
-  const label = kind === 'cashout' ? 'Cash Out' : kind === 'cancel' ? 'Cancel' : kind === 'bet' ? 'Bet'
-    : status === 'won' ? 'Cashed Out' : status === 'lost' ? 'Round Lost' : 'Round Ended';
-  const canAct = wagering && kind !== 'done';
-  const potential = kind === 'done'
-    ? inr(status === 'won' ? Number(bet?.payout ?? 0) : Number(bet?.amount ?? 0))
-    : kind === 'bet' ? inr(amount) : inr(Number(bet?.amount ?? 0));
-  const doAction = () => { if (!canAct ) return; onAction(kind, panel, amount, mode === 'Auto' && autoCashout ? Number(autoCashout) : null); };
+  const cashable = phase === 'flying' && !!bet && bet.round_id === rid
+    && (bet.status === 'active' || bet.status === 'pending');
+  const finished = !!bet && !cashable && bet.status !== 'queued' && bet.status !== 'pending';
+  const potential = finished
+    ? inr(bet?.status === 'won' ? Number(bet?.payout ?? 0) : Number(bet?.amount ?? 0))
+    : inr(bet ? Number(bet.amount) : amount);
   const toggleAuto = (enabled: boolean) => { setAutoEnabled(enabled); onAuto(panel, { enabled, amount, auto_cashout: autoCashout ? Number(autoCashout) : null, stop_on_win: stopOnWin ? Number(stopOnWin) : null, stop_on_loss: stopOnLoss ? Number(stopOnLoss) : null, rounds: rounds ? Number(rounds) : null }); };
   return <section className="av-panel">
     <div className="av-seg av-seg-mode">{(['Bet', 'Auto'] as const).map(x => <button key={x} className={mode === x ? 'on' : ''} onClick={() => setMode(x)}>{x}</button>)}</div>
     <div className="av-panel-row"><div className="av-stake">
       <div className="av-stepper"><button disabled={!!bet} aria-label="Decrease bet by 100" onClick={() => updateAmount(amount - 100)}>−</button><strong>{fmt(bet?.amount ?? amount)}</strong><button disabled={!!bet} aria-label="Increase bet by 100" onClick={() => updateAmount(amount + 100)}>+</button></div>
       <div className="av-quick">{[100, 500, 1000, 2000].map(v => <button key={v} disabled={!!bet} onClick={() => updateAmount(v)}>{v}</button>)}</div>
-    </div><div className="av-bet-wrap">{status === 'queued' && <div className="av-queued-note">Waiting for Next Round</div>}<button className={`av-bet av-bet--${kind}`} disabled={!canAct} onClick={doAction}>
-      <span>{label}</span><span ref={potentialRef} className="av-potential" data-stake={kind === 'cashout' ? bet!.amount : undefined}>{potential}</span>
-    </button></div></div>
+    </div><AviatorPanelAction panel={panel} phase={phase} rid={rid} wagering={wagering} bet={bet}
+      amount={amount} autoCashout={mode === 'Auto' && autoCashout ? Number(autoCashout) : null}
+      potential={potential} potentialRef={potentialRef} onAction={onAction} /></div>
     {mode === 'Auto' && <div className="av-auto-controls">
       <label><input type="checkbox" checked={autoEnabled || !!auto?.enabled} onChange={e => toggleAuto(e.target.checked)} /> Auto Bet</label>
       <label>Auto Cash Out <input aria-label="Auto cashout multiplier" value={autoCashout} onChange={e => setAutoCashout(e.target.value)} onBlur={() => autoEnabled && toggleAuto(true)} inputMode="decimal" /> x</label>
