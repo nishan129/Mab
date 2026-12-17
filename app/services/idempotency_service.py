@@ -31,15 +31,16 @@ def request_fingerprint(body: Any) -> str:
 def execute_idempotent(
     session: Session, *, user_id: int, command_type: str, key: str | None,
     body: Any, request_path: str, operation: Callable[[], Any],
+    durable: bool = False,
 ) -> Any:
     """Run an operation and persist its response in the same caller transaction.
 
     `operation` must not commit. Concurrent unique-key inserts serialize in the
     database; the losing request loads and returns the winner's committed result.
     """
-    if not settings.IDEMPOTENCY_ENABLED or not key:
+    if not durable and (not settings.IDEMPOTENCY_ENABLED or not key):
         return operation()
-    if len(key) > 128 or not key.strip():
+    if not key or len(key) > 128 or not key.strip():
         raise HTTPException(status_code=422, detail="Idempotency-Key must be 1 to 128 characters")
 
     now = datetime.utcnow()
@@ -64,7 +65,7 @@ def execute_idempotent(
         idempotency_key=key, request_path=request_path, request_hash=fingerprint,
         response_status=200, response_body="null", status="in_progress",
         created_at=now,
-        expires_at=now + timedelta(hours=max(1, settings.IDEMPOTENCY_RETENTION_HOURS)),
+        expires_at=None if durable else now + timedelta(hours=max(1, settings.IDEMPOTENCY_RETENTION_HOURS)),
     )
     session.add(record)
     try:
@@ -76,7 +77,7 @@ def execute_idempotent(
             session.delete(winner)
             session.commit()
             return execute_idempotent(session, user_id=user_id, command_type=command_type,
-                key=key, body=body, request_path=request_path, operation=operation)
+                key=key, body=body, request_path=request_path, operation=operation, durable=durable)
         if winner and winner.request_hash != fingerprint:
             raise IdempotencyConflict()
         if winner and winner.status == "completed":
@@ -93,3 +94,14 @@ def execute_idempotent(
     except Exception:
         session.rollback()
         raise
+
+
+def execute_wallet_command(session: Session, user_id: int, path: str, key: str | None,
+                           body: Any, operation: Callable[[str], Any]) -> Any:
+    """Persist the original draw or transfer result alongside its ledger movements."""
+    # Older callers without a request key submit a distinct command on each call.
+    if key is None:
+        key = uuid.uuid4().hex
+    reference = uuid.uuid5(uuid.NAMESPACE_URL, f"{user_id}:{path}:{key}").hex
+    return execute_idempotent(session, user_id=user_id, command_type=path, key=key,
+        body=body, request_path=path, operation=lambda: operation(reference), durable=True)

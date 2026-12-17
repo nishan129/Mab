@@ -85,20 +85,15 @@ def test_withdrawal_step_up_is_password_checked_single_use_and_expires(auth_db):
         AuthService.consume_step_up_token(session, user.id, expired, ip="127.0.0.1")
 
 
-def test_concurrent_refresh_only_rotates_once_and_revokes_family(tmp_path):
-    engine = create_engine(f"sqlite:///{tmp_path / 'refresh-race.db'}",
-                           connect_args={"check_same_thread": False, "timeout": 15})
-    Base.metadata.create_all(engine)
-    sessions = sessionmaker(bind=engine, expire_on_commit=False)
-    raw = "race-refresh-token-" + uuid.uuid4().hex
-    token_hash = hashlib.sha256(raw.encode()).hexdigest()
+def test_concurrent_refresh_only_rotates_once_and_revokes_family():
+    from conftest import TestSessionLocal as sessions
+
+    family_id = str(uuid.uuid4())
     with sessions() as session:
         user = User(mobile=f"919{uuid.uuid4().int % 10**9:09d}", status="ACTIVE")
         session.add(user)
         session.flush()
-        session.add(RefreshToken(token_hash=token_hash, user_id=user.id, family_id=str(uuid.uuid4()),
-                                 expires_at=datetime.utcnow() + timedelta(days=30)))
-        session.commit()
+        raw = AuthService.issue_refresh_token(session, user.id, family_id, None, None)
 
     barrier = threading.Barrier(2)
 
@@ -110,13 +105,10 @@ def test_concurrent_refresh_only_rotates_once_and_revokes_family(tmp_path):
             except UnauthorizedException:
                 return None
 
-    try:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            results = list(pool.map(lambda _: rotate(), range(2)))
-        assert sum(result is not None for result in results) == 1
-        with sessions() as session:
-            rows = session.execute(select(RefreshToken)).scalars().all()
-            assert all(row.revoked_at is not None for row in rows)
-    finally:
-        Base.metadata.drop_all(engine)
-        engine.dispose()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: rotate(), range(2)))
+    assert sum(result is not None for result in results) == 1
+    with sessions() as session:
+        rows = session.execute(select(RefreshToken).where(RefreshToken.family_id == family_id)).scalars().all()
+        assert len(rows) == 2
+        assert all(row.revoked_at is not None for row in rows)

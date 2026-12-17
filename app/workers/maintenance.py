@@ -1,4 +1,4 @@
-"""Bounded, read-only one-off reconciliation and reporting commands.
+"""Bounded maintenance reports. Only wallet scan progress is persisted.
 
 Examples: python -m app.workers.maintenance wallet-reconciliation --limit 100
           python -m app.workers.maintenance market-report --since 2026-01-01T00:00:00
@@ -11,28 +11,73 @@ import signal
 import time
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
+from sqlalchemy.dialects.postgresql import insert
 
 from app.config import settings
 from app.database import SessionLocal
-from app.models.wallet import Wallet
+from app.models.wallet import Wallet, WalletReconciliationProgress
 from app.services.market_analysis_service import MarketAnalysisService
 from app.services.wallet_ledger_service import WalletLedgerService
 
 
+# Check the time budget between groups even when --limit is large.
+_SCAN_GROUP_SIZE = 100
+
+
 def wallet_reconciliation(limit: int, timeout_seconds: int) -> dict:
-    deadline = time.monotonic() + timeout_seconds
-    report = []
-    with SessionLocal() as session:
+    """Scan one ID-ordered page. A failed transaction retries from its previous cursor."""
+    if not 1 <= limit <= 1000 or not 1 <= timeout_seconds <= 300:
+        raise ValueError("limit must be 1..1000 and timeout_seconds must be 1..300")
+    # Leave time to commit a partially scanned page before the CLI's hard alarm.
+    deadline = time.monotonic() + timeout_seconds - min(1, timeout_seconds / 10)
+    mismatches = []
+    checked = 0
+    with SessionLocal() as session, session.begin():
         session.execute(text("SELECT set_config('statement_timeout', :timeout, true)"),
                         {"timeout": f"{timeout_seconds * 1000}ms"})
-        wallet_ids = session.execute(select(Wallet.id).order_by(Wallet.id).limit(limit)).scalars().all()
-        for wallet_id in wallet_ids:
+        # Serialize overlapping jobs without taking locks on wallets or ledger rows.
+        session.execute(insert(WalletReconciliationProgress).values(id=1).on_conflict_do_nothing())
+        progress = session.get(WalletReconciliationProgress, 1, with_for_update=True)
+        if progress.pass_max_id is None:
+            # Freeze this pass's upper bound so growth cannot postpone completion.
+            progress.pass_total, progress.pass_max_id = session.execute(
+                select(func.count(Wallet.id), func.coalesce(func.max(Wallet.id), 0))
+            ).one()
+            progress.pass_checked = 0
+
+        wallet_ids = session.scalars(select(Wallet.id).where(
+            Wallet.id > progress.cursor_wallet_id, Wallet.id <= progress.pass_max_id
+        ).order_by(Wallet.id).limit(limit + 1)).all()
+        page = wallet_ids[:limit]
+        for start in range(0, len(page), _SCAN_GROUP_SIZE):
             if time.monotonic() >= deadline:
                 break
-            report.extend(WalletLedgerService.reconcile(session, wallet_id))
-    return {"kind": "wallet_reconciliation", "checked": len(report), "truncated": len(report) >= limit,
-            "mismatches": [row for row in report if row["mismatches"]]}
+            group = page[start:start + _SCAN_GROUP_SIZE]
+            results = WalletLedgerService.reconcile(session, wallet_ids=group)
+            mismatches.extend(row for row in results if row["mismatches"])
+            checked += len(results)
+            progress.cursor_wallet_id = group[-1]
+
+        progress.pass_checked += checked
+        complete = not wallet_ids or progress.cursor_wallet_id == wallet_ids[-1]
+        now = session.scalar(select(func.clock_timestamp()))
+        if complete:
+            progress.last_full_pass_at = now
+            progress.pass_max_id = None
+            progress.cursor_wallet_id = 0
+
+        last = progress.last_full_pass_at
+        total = progress.pass_total
+        coverage = {"checked": progress.pass_checked, "total": total,
+                    "percent": round(100 * progress.pass_checked / total, 2) if total else 100}
+        return {
+            "kind": "wallet_reconciliation", "checked": checked, "truncated": not complete,
+            "cursor_wallet_id": progress.cursor_wallet_id, "pass_complete": complete,
+            "coverage": coverage, "mismatches": mismatches,
+            "last_full_pass_at": last.isoformat() if last else None,
+            "last_full_pass_age_seconds": max(0, int((now - last).total_seconds())) if last else None,
+        }
 
 
 def market_report(start: datetime | None, end: datetime | None, timeout_seconds: int) -> dict:
@@ -43,7 +88,7 @@ def market_report(start: datetime | None, end: datetime | None, timeout_seconds:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Bounded read-only maintenance reports")
+    parser = argparse.ArgumentParser(description="Bounded maintenance reports")
     parser.add_argument("command", choices=("wallet-reconciliation", "market-report"))
     parser.add_argument("--limit", type=int, default=100)
     parser.add_argument("--timeout-seconds", type=int, default=30)

@@ -9,6 +9,7 @@ from decimal import Decimal
 from app.models.fantasy import FantasyMatch, FantasyContest, FantasyEntry
 from app.models.wallet import Wallet, WalletEntryType
 from app.services.wallet_ledger_service import WalletLedgerService
+from app.services.idempotency_service import execute_wallet_command
 from app.schemas.fantasy import (
     FantasyLobbyResponse,
     MatchCardData,
@@ -135,7 +136,7 @@ class FantasyService:
         }
 
     @classmethod
-    def spin_free_pass(cls, session: Session, user_id: int) -> Dict[str, Any]:
+    def spin_free_pass(cls, session: Session, user_id: int, idempotency_key: str | None = None) -> Dict[str, Any]:
         import random
         prizes = [
             {"type": "FREE_PASS", "value": 5.0, "text": "₹5 Free Cricket Pass"},
@@ -143,17 +144,17 @@ class FantasyService:
             {"type": "DISCOUNT_VOUCHER", "value": 2.0, "text": "50% Entry Discount"},
             {"type": "FREE_PASS", "value": 25.0, "text": "Mega Contest Free Pass"}
         ]
-        won_prize = random.choice(prizes)
+        def draw(reference: str):
+            won_prize = random.choice(prizes)
+            if won_prize["type"] == "BONUS_CASH":
+                wallet = WalletLedgerService.lock_for_user(session, user_id)
+                WalletLedgerService.credit(session, wallet.id, "bonus_balance", Decimal(str(won_prize["value"])),
+                    WalletEntryType.FANTASY_PRIZE, f"fantasy:{reference}", "FANTASY_SPIN", reference)
+            return {
+                "status": 200,
+                "prize": won_prize,
+                "message": f"Congratulations! You won: {won_prize['text']}"
+            }
 
-        if won_prize["type"] == "BONUS_CASH":
-            wallet_stmt = select(Wallet).where(Wallet.user_id == user_id)
-            wallet = session.execute(wallet_stmt).scalars().first()
-            if wallet:
-                wallet.bonus_balance = float(wallet.bonus_balance) + won_prize["value"]
-                session.commit()
-
-        return {
-            "status": 200,
-            "prize": won_prize,
-            "message": f"Congratulations! You won: {won_prize['text']}"
-        }
+        return execute_wallet_command(session, user_id, "/api/og/game/dream11/free-pass/spin",
+                                      idempotency_key, {}, draw)

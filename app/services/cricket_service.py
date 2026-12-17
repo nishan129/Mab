@@ -21,7 +21,8 @@ from app.models.betting import Bet
 from app.models.cricket import CricketBet, CricketMatch, CricketFantasySnapshot
 from app.models.user import User
 from app.models.vip import UserVipProgress
-from app.models.wallet import Wallet
+from app.models.wallet import Wallet, WalletEntryType
+from app.services.wallet_ledger_service import WalletLedgerService
 from app.services.cricket_exchange import calculate as calculate_exchange_bet, predict_match, prices as exchange_prices
 # Live-score engine: _score_for, _to_match_dict, sync_live_matches and their helpers live here.
 from app.services.cricket_live_mixin import CricketLiveMixin 
@@ -411,9 +412,14 @@ class CricketService(CricketLiveMixin):
         bets = session.execute(select(CricketBet).where(
             CricketBet.match_id == match.id, CricketBet.market_type == market_type,
             CricketBet.status == "PENDING").order_by(CricketBet.user_id, CricketBet.id).with_for_update()).scalars().all()
+        master_ids = [bet.master_bet_id for bet in bets if bet.master_bet_id]
+        masters = session.scalars(select(Bet).where(Bet.id.in_(master_ids))
+            .order_by(Bet.id).with_for_update()).all() if master_ids else []
+        masters_by_id = {master.id: master for master in masters}
         wallet_users = sorted({bet.user_id for bet in bets})
         wallets = session.execute(select(Wallet).where(Wallet.user_id.in_(wallet_users))
-                                  .order_by(Wallet.user_id).with_for_update()).scalars().all() if wallet_users else []
+            .order_by(Wallet.user_id).with_for_update()
+            .execution_options(populate_existing=True)).scalars().all() if wallet_users else []
         wallets_by_user = {wallet.user_id: wallet for wallet in wallets}
         for bet in bets:
             wallet = wallets_by_user.get(bet.user_id)
@@ -423,8 +429,10 @@ class CricketService(CricketLiveMixin):
             now, stake = datetime.utcnow(), Decimal(bet.bet_amount)
             if void:
                 refund = void_refund(bet.cash_stake, bet.bonus_stake)      # exactly what was debited (LAY: liability!)
-                wallet.cash_balance = Decimal(wallet.cash_balance) + Decimal(bet.cash_stake)
-                wallet.bonus_balance = Decimal(wallet.bonus_balance) + Decimal(bet.bonus_stake)
+                for field, amount in (("cash_balance", bet.cash_stake), ("bonus_balance", bet.bonus_stake)):
+                    if amount:
+                        WalletLedgerService.refund(session, wallet.id, field, amount, WalletEntryType.BET_REFUND,
+                            f"cricket:{bet.id}:refund", "CRICKET_BET", str(bet.id))
                 wallet.wager_requirement = Decimal(wallet.wager_requirement) + stake
                 wallet.lifetime_bet = max(Decimal("0.00"), Decimal(wallet.lifetime_bet) - stake)
                 bet.refund_amount, bet.win_amount, bet.multiplier = refund, Decimal("0.00"), 0
@@ -433,7 +441,8 @@ class CricketService(CricketLiveMixin):
                 selection_won = bet.selected_team.casefold() == str(winning_team).casefold()
                 pnl, payout = settle_bet(bet.bet_type, stake, Decimal(str(bet.odds)), Decimal(bet.liability), selection_won)
                 if payout:
-                    wallet.cash_balance = Decimal(wallet.cash_balance) + payout
+                    WalletLedgerService.credit(session, wallet.id, "cash_balance", payout, WalletEntryType.BET_PAYOUT,
+                        f"cricket:{bet.id}:payout", "CRICKET_BET", str(bet.id))
                 if pnl > 0:
                     wallet.lifetime_win = Decimal(wallet.lifetime_win) + pnl
                     wallet.best_win = max(Decimal(wallet.best_win), pnl)
@@ -443,7 +452,7 @@ class CricketService(CricketLiveMixin):
                 bet.status, bet.winning_team, master_status = ("WON" if pnl > 0 else "LOST"), winning_team, "SETTLED"
             bet.settled_at = now
             if bet.master_bet_id:
-                master = session.execute(select(Bet).where(Bet.id == bet.master_bet_id).with_for_update()).scalars().first()
+                master = masters_by_id.get(bet.master_bet_id)
                 if master:
                     master.status, master.win_amount, master.refund_amount = master_status, bet.win_amount, bet.refund_amount
                     master.actual_profit_loss, master.multiplier, master.settled_at = pnl, bet.multiplier, now
@@ -462,6 +471,10 @@ class CricketService(CricketLiveMixin):
                                  "bonus": round(float(wallet.bonus_balance), 2),
                                  "wagerReq": round(float(wallet.wager_requirement), 2),
                                  "balance": round(float(wallet.cash_balance + wallet.bonus_balance), 2)}}})
+        # The caller can settle again before committing with autoflush disabled.
+        # Persist the final statuses alongside the ledger rows within its transaction.
+        if events:
+            session.flush()
         return events
 
     @classmethod
@@ -541,9 +554,7 @@ class CricketService(CricketLiveMixin):
                 message_code="ERR_CRICKET_PRICE_CHANGED",
             )
 
-        wallet = session.execute(select(Wallet).where(Wallet.user_id == user_id).with_for_update()).scalars().first()
-        if not wallet:
-            raise BadRequestException("Player wallet not found")
+        wallet = WalletLedgerService.lock_for_user(session, user_id)
         amount = Decimal(str(bet_amount)).quantize(Decimal("0.01"))
         # calculation = calculate_exchange_bet(bet_type, float(amount), float(market_odds))
         calculation = calculate_exact(bet_type, amount, Decimal(str(market_odds)))
@@ -555,8 +566,6 @@ class CricketService(CricketLiveMixin):
         bonus_stake = reserved - cash_stake
         if cash_stake + Decimal(wallet.bonus_balance) < reserved:
             raise BadRequestException("Insufficient wallet funds")
-        wallet.cash_balance = Decimal(wallet.cash_balance) - cash_stake
-        wallet.bonus_balance = Decimal(wallet.bonus_balance) - bonus_stake
         wallet.wager_requirement = max(Decimal("0.00"), Decimal(wallet.wager_requirement) - amount)
         wallet.lifetime_bet = Decimal(wallet.lifetime_bet) + amount
         vip = session.execute(select(UserVipProgress).where(UserVipProgress.user_id == user_id).with_for_update()).scalars().first()
@@ -596,6 +605,10 @@ class CricketService(CricketLiveMixin):
         session.add(master)
         session.flush()
         bet.master_bet_id = master.id
+        for field, stake in (("cash_balance", cash_stake), ("bonus_balance", bonus_stake)):
+            if stake:
+                WalletLedgerService.debit(session, wallet.id, field, stake, WalletEntryType.BET_DEBIT,
+                    f"cricket:{bet.id}:stake", "CRICKET_BET", str(bet.id))
         try:
             if commit:
                 session.commit()

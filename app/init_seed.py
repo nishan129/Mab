@@ -5,7 +5,8 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.models.user import User, UserCredential
-from app.models.wallet import Wallet
+from app.models.wallet import Wallet, WalletEntryType
+from app.services.wallet_ledger_service import WalletLedgerService
 from app.models.vip import VipLevel, UserVipProgress
 from app.models.game import Game
 from app.models.fantasy import FantasyMatch, FantasyContest
@@ -124,8 +125,11 @@ def seed_database(session: Session):
         )
         session.add(admin_cred)
 
-        admin_wallet = Wallet(user_id=admin.id, cash_balance=100000.00)
+        admin_wallet = Wallet(user_id=admin.id)
         session.add(admin_wallet)
+        session.flush()
+        WalletLedgerService.credit(session, admin_wallet.id, "cash_balance", "100000.00",
+            WalletEntryType.OPENING_BALANCE, f"seed:admin:{admin.id}", "ADMIN_SEED", str(admin.id))
 
         admin_vip = UserVipProgress(user_id=admin.id, current_level=5, current_experience=5000000)
         session.add(admin_vip)

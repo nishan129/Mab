@@ -26,6 +26,7 @@ from sqlalchemy import delete, select  # noqa: E402
 
 from app.database import Base, SessionLocal, engine  # noqa: E402
 from app.models import AviatorAction, AviatorBet, AviatorGameState, AviatorRound, User, Wallet, WalletLedger  # noqa: E402
+from app.services.wallet_ledger_service import WalletLedgerService  # noqa: E402
 from app.services import aviator_games  # noqa: E402
 
 
@@ -55,7 +56,11 @@ def main():
         db.add(user)
         db.flush()
         user_id = user.id
-        db.add(Wallet(user_id=user_id, cash_balance=Decimal("100000.00")))
+        wallet = Wallet(user_id=user_id)
+        db.add(wallet)
+        db.flush()
+        WalletLedgerService.credit(db, wallet.id, "cash_balance", Decimal("100000.00"),
+            "OPENING_BALANCE", f"bench:{user_id}:open", "AVIATOR_BENCH", str(user_id))
         db.add(AviatorGameState(id=1, round_id=starting_round, phase="WAITING",
             crash=Decimal("100.00"), phase_started_at=now,
             phase_ends_at=now + timedelta(seconds=60), flight_started_at=None,
@@ -92,13 +97,8 @@ def main():
                         status="queued" if queued else "active", created_at=datetime.utcnow())
                     db.add(bet)
                     db.flush()
-                    before = Decimal(wallet.cash_balance)
-                    wallet.cash_balance = before - amount
-                    txid = f"bench:{uuid.uuid4().hex}"
-                    db.add(WalletLedger(user_id=user_id, wallet_id=wallet.id, transaction_id=txid,
-                        field="cash_balance", entry_type="BET_DEBIT", amount=-amount,
-                        balance_before=before, balance_after=before - amount,
-                        reference_type="AVIATOR_BET", reference_id=str(bet.id), idempotency_key=txid))
+                    WalletLedgerService.debit(db, wallet.id, "cash_balance", amount,
+                        "BET_DEBIT", f"bench:{bet.id}:stake", "AVIATOR_BET", str(bet.id))
                     data = {"t": action, "slot": 1, "idempotency_key": make_key()}
                 db.commit()
             started = time.perf_counter()
@@ -126,13 +126,8 @@ def main():
                     db.add(bet)
                     db.flush()
                     wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id).with_for_update()).scalars().one()
-                    before = Decimal(wallet.cash_balance)
-                    wallet.cash_balance = before - Decimal("1.00")
-                    txid = f"bench:{uuid.uuid4().hex}"
-                    db.add(WalletLedger(user_id=user_id, wallet_id=wallet.id, transaction_id=txid,
-                        field="cash_balance", entry_type="BET_DEBIT", amount=Decimal("-1.00"),
-                        balance_before=before, balance_after=before - Decimal("1.00"),
-                        reference_type="AVIATOR_BET", reference_id=str(bet.id), idempotency_key=txid))
+                    WalletLedgerService.debit(db, wallet.id, "cash_balance", bet.amount,
+                        "BET_DEBIT", f"bench:{bet.id}:stake", "AVIATOR_BET", str(bet.id))
                 db.commit()
             request = {"t": action, "slot": 2, "idempotency_key": idem}
             if action == "bet": request["amount"] = "1.00"

@@ -5,9 +5,9 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from fastapi import Depends, HTTPException
-from jose import jwt, JWTError
+from jose import jwt
 from starlette.concurrency import run_in_threadpool
-from app.core.security import decode_token
+from app.core.security import SOCKET_TICKET_PURPOSE, decode_credential, decode_token
 from app.core.dependencies import get_current_user
 from app.core.websocket_manager import ws_manager
 from app.database import SessionLocal
@@ -45,7 +45,7 @@ async def issue_generic_ws_ticket(user: User = Depends(get_current_user)):
     ticket = jwt.encode({
         "sub": str(user.id),
         "aud": GENERIC_WS_AUDIENCE,
-        "purpose": "ws_ticket",
+        "purpose": SOCKET_TICKET_PURPOSE,
         "family_id": user.auth_family_id,
         "iat": now,
         "exp": now + timedelta(seconds=GENERIC_WS_TICKET_TTL_SECONDS),
@@ -59,14 +59,8 @@ async def issue_generic_ws_ticket(user: User = Depends(get_current_user)):
 
 
 def decode_generic_ws_ticket(ticket: str) -> dict | None:
-    try:
-        payload = jwt.decode(ticket, settings.SECRET_KEY.get_secret_value(),
-            algorithms=[settings.ALGORITHM], options={"verify_aud": False})
-    except (JWTError, ValueError, TypeError):
-        return None
-    if payload.get("aud") != GENERIC_WS_AUDIENCE or payload.get("purpose") != "ws_ticket":
-        return None
-    if not payload.get("jti") or not payload.get("sub"):
+    payload = decode_credential(ticket, purpose=SOCKET_TICKET_PURPOSE, audience=GENERIC_WS_AUDIENCE)
+    if not payload or not payload.get("jti") or not payload.get("sub"):
         return None
     return payload
 

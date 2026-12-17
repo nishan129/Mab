@@ -354,19 +354,18 @@ class AdminService:
 
     @classmethod
     def adjust_wallet(cls, session: Session, admin_id: int, user_id: int, amount: Decimal, reason: str, request_key: str) -> Dict[str, Any]:
+        wallet = WalletLedgerService.lock_for_user(session, user_id)
         prior = session.execute(select(WalletTransaction).where(WalletTransaction.request_key == request_key)).scalars().first()
         if prior:
             if prior.user_id != user_id or Decimal(prior.amount) != amount or prior.reason != reason.strip() or prior.admin_id != admin_id:
                 raise BadRequestException("Adjustment request key was already used for a different request")
             return {"userId": user_id, "cashBalance": float(prior.balance_after), "adjustment": float(prior.amount), "duplicate": True}
-        user = session.execute(select(User).where(User.id == user_id)).scalars().first()
-        wallet = session.execute(select(Wallet).where(Wallet.user_id == user_id).with_for_update()).scalars().first()
-        if not user or not wallet:
-            raise BadRequestException("User wallet not found")
-        new_balance = Decimal(wallet.cash_balance) + amount
-        if new_balance < 0:
+        if Decimal(wallet.cash_balance) + amount < 0:
             raise BadRequestException("Adjustment would make the cash wallet negative")
-        wallet.cash_balance = new_balance
+        movement = WalletLedgerService.adjust(session, wallet.id, "cash_balance", amount,
+            WalletEntryType.ADMIN_ADJUST, f"adj:{request_key}", actor_id=admin_id,
+            reason=reason, reference_id=request_key)
+        new_balance = movement["balance_after"]
         ledger = cls._record_wallet_transaction(session, user_id, admin_id, amount, "ADMIN_CREDIT" if amount > 0 else "ADMIN_DEBIT", reason.strip())
         ledger.request_key = request_key
         cls.log_action(session, admin_id, "WALLET_ADJUSTMENT", "USER", str(user_id), f"Cash balance adjusted by {amount:+.2f}; reason: {reason.strip()}")
@@ -562,19 +561,19 @@ class AdminService:
 
     @classmethod
     def mark_withdrawal_paid(cls, session: Session, admin_id: int, order_id: str) -> Dict[str, Any]:
-        order = session.execute(select(WithdrawalOrder).where(WithdrawalOrder.order_id == order_id).with_for_update()).scalars().first()
+        order = session.scalar(select(WithdrawalOrder).where(WithdrawalOrder.order_id == order_id)
+            .with_for_update().execution_options(populate_existing=True))
         if not order:
             raise BadRequestException("Withdrawal order not found")
         if order.status not in {"APPROVED", "PROCESSING"}:
             raise BadRequestException("Only approved or processing withdrawals can be marked paid")
-        wallet = session.execute(select(Wallet).where(Wallet.user_id == order.user_id).with_for_update()).scalars().first()
-        if not wallet:
-            raise BadRequestException("User wallet not found")
+        wallet = WalletLedgerService.lock_for_user(session, order.user_id)
         amount = Decimal(order.amount)
+        WalletLedgerService.debit(session, wallet.id, "frozen_withdrawal", amount,
+            WalletEntryType.WITHDRAW_FINALIZE, f"withdraw:{order_id}:paid", "WITHDRAWAL", order_id)
         order.status = "PAID"
         order.paid_at = datetime.utcnow()
         order.settled_at = order.paid_at
-        wallet.frozen_withdrawal = max(Decimal("0.00"), Decimal(wallet.frozen_withdrawal) - amount)
         wallet.total_withdrawn = Decimal(wallet.total_withdrawn) + amount
         wallet.withdrawal_count += 1
         cls.log_action(session=session, admin_id=admin_id, action="MARK_WITHDRAWAL_PAID", target_type="WITHDRAWAL_ORDER",
@@ -597,26 +596,31 @@ class AdminService:
 
     @classmethod
     def fail_withdrawal(cls, session: Session, admin_id: int, order_id: str, reason: str) -> Dict[str, Any]:
-        order = session.execute(select(WithdrawalOrder).where(WithdrawalOrder.order_id == order_id).with_for_update()).scalars().first()
+        order = session.scalar(select(WithdrawalOrder).where(WithdrawalOrder.order_id == order_id)
+            .with_for_update().execution_options(populate_existing=True))
         if not order:
             raise BadRequestException("Withdrawal order not found")
         if order.status not in {"APPROVED", "PROCESSING"}:
             raise BadRequestException("Only approved or processing withdrawals can be failed")
         if not reason or len(reason.strip()) < 5:
             raise BadRequestException("A payment failure reason of at least five characters is required")
-        wallet = session.execute(select(Wallet).where(Wallet.user_id == order.user_id).with_for_update()).scalars().first()
-        if not wallet:
-            raise BadRequestException("User wallet not found")
+        wallet = WalletLedgerService.lock_for_user(session, order.user_id)
         amount = Decimal(order.amount)
+        cash_refund = Decimal(order.cash_reserved_amount if order.cash_reserved_amount is not None else order.amount)
+        bonus_refund = Decimal(order.bonus_reserved_amount or 0)
+        if min(cash_refund, bonus_refund) < 0 or cash_refund + bonus_refund != amount:
+            raise BadRequestException("Withdrawal reserve does not match the order amount")
+        key = f"withdraw:{order_id}:failed"
+        WalletLedgerService.debit(session, wallet.id, "frozen_withdrawal", amount,
+            WalletEntryType.WITHDRAW_RELEASE, key, "WITHDRAWAL", order_id)
+        for field, refund in (("cash_balance", cash_refund), ("bonus_balance", bonus_refund)):
+            if refund:
+                WalletLedgerService.refund(session, wallet.id, field, refund,
+                    WalletEntryType.WITHDRAW_RELEASE, key, "WITHDRAWAL", order_id)
         order.status = "FAILED"
         order.rejection_reason = reason.strip()
         order.reviewed_at = datetime.utcnow()
         order.reviewed_by = admin_id
-        cash_refund = Decimal(order.cash_reserved_amount if order.cash_reserved_amount is not None else order.amount)
-        bonus_refund = Decimal(order.bonus_reserved_amount or 0)
-        wallet.frozen_withdrawal = max(Decimal("0.00"), Decimal(wallet.frozen_withdrawal) - amount)
-        wallet.cash_balance = Decimal(wallet.cash_balance) + cash_refund
-        wallet.bonus_balance = Decimal(wallet.bonus_balance) + bonus_refund
         session.add(WithdrawalLedger(user_id=order.user_id, withdrawal_id=order_id, transaction_type="REFUND",
             amount=amount, balance_after=Decimal(wallet.cash_balance) + Decimal(wallet.bonus_balance), description=f"Failed withdrawal transfer refunded: {reason.strip()}"))
         cls.log_action(session=session, admin_id=admin_id, action="FAIL_WITHDRAWAL", target_type="WITHDRAWAL_ORDER",

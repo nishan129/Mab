@@ -24,7 +24,8 @@ from app.schemas.auth import (
     WalletSnapshot,
     VipInfo
 )
-from app.core.security import verify_password, get_password_hash, create_access_token, revoke_token, decode_token
+from app.core.security import (verify_password, get_password_hash, create_access_token,
+    create_refresh_token, decode_refresh_token, revoke_token, decode_token)
 from app.core.exceptions import (
     AppException,
     BadRequestException,
@@ -44,10 +45,12 @@ class AuthService:
     @classmethod
     def issue_refresh_token(cls, session: Session, user_id: int, family_id: str,
                             ip: Optional[str], user_agent: Optional[str]) -> str:
-        token = secrets.token_urlsafe(48)
+        now = datetime.utcnow()
+        expires_at = now + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
+        token = create_refresh_token(user_id, issued_at=now, expires_at=expires_at)
         session.add(RefreshToken(
             token_hash=cls._token_hash(token), user_id=user_id, family_id=family_id,
-            expires_at=datetime.utcnow() + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
+            expires_at=expires_at,
             ip=ip, user_agent=(user_agent or "")[:512] or None,
         ))
         session.commit()
@@ -56,11 +59,14 @@ class AuthService:
     @classmethod
     def rotate_refresh_token(cls, session: Session, raw_token: str, ip: Optional[str],
                              user_agent: Optional[str]) -> Dict[str, Any]:
+        claims = decode_refresh_token(raw_token)
+        if claims is None:
+            raise UnauthorizedException("Refresh token is invalid or expired")
         token_hash = cls._token_hash(raw_token)
         row = session.execute(select(RefreshToken).where(
             RefreshToken.token_hash == token_hash
         ).with_for_update()).scalars().first()
-        if row is None:
+        if row is None or str(row.user_id) != claims["sub"]:
             raise UnauthorizedException("Refresh token is invalid")
         now = datetime.utcnow()
         if row.used_at is not None or row.revoked_at is not None:
@@ -72,7 +78,8 @@ class AuthService:
         if row.expires_at <= now:
             raise UnauthorizedException("Refresh token has expired")
 
-        replacement = secrets.token_urlsafe(48)
+        expires_at = now + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
+        replacement = create_refresh_token(row.user_id, issued_at=now, expires_at=expires_at)
         replacement_hash = cls._token_hash(replacement)
         changed = session.execute(update(RefreshToken).where(
             RefreshToken.token_hash == token_hash,
@@ -97,7 +104,7 @@ class AuthService:
             raise UnauthorizedException("Account cannot refresh this session")
         session.add(RefreshToken(
             token_hash=replacement_hash, user_id=row.user_id, family_id=row.family_id,
-            expires_at=now + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
+            expires_at=expires_at,
             ip=ip, user_agent=(user_agent or "")[:512] or None,
         ))
         session.commit()
@@ -455,13 +462,6 @@ class AuthService:
         payload = decode_token(token)
         if payload:
             cls.revoke_refresh_family(session, payload.get("family_id"))
-        else:
-            try:
-                from jose import jwt
-                payload = jwt.decode(token, settings.SECRET_KEY.get_secret_value(), algorithms=[settings.ALGORITHM], options={"verify_exp": False})
-                cls.revoke_refresh_family(session, payload.get("family_id"))
-            except Exception:
-                payload = None
         revoke_token(token, session)
         session.commit()
         return True

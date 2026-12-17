@@ -1,4 +1,5 @@
 import { api } from './api';
+import { commandKey, completeCommand } from './commandIdempotency';
 import { FantasyMatchCard } from '../types';
 
 export const fantasyService = {
@@ -29,6 +30,11 @@ export const fantasyService = {
   },
 
   async spinFreePass(): Promise<{ prize: string; amount: number; message: string }> {
-    return api.post('/api/og/game/dream11/free-pass/spin', {});
+    const result = await api.post<{ prize: string; amount: number; message: string }>(
+      '/api/og/game/dream11/free-pass/spin', {}, {
+        'Idempotency-Key': commandKey('fantasy.free-pass.spin', {})
+      });
+    completeCommand('fantasy.free-pass.spin', {});
+    return result;
   }
 };

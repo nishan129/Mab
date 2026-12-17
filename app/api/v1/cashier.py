@@ -6,9 +6,9 @@ import logging
 import json
 from decimal import Decimal, InvalidOperation
 from sqlalchemy.orm import Session
-from sqlalchemy import func, select
+from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
-from app.models.wallet import Wallet, WalletLedger
+from app.models.wallet import Wallet
 from app.models.payment import PaymentOrder, WithdrawalOrder, PayoutMethod
 from app.models.inventory import MailMessage
 
@@ -64,13 +64,12 @@ async def stub_payment_webhook(request: Request, x_gateway_signature: str = Head
 
 @router.get("/api/wallet/balance")
 def wallet_balance(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    wallet = db.execute(select(Wallet).where(Wallet.user_id == current_user.id)).scalars().first()
+    wallet = db.scalar(select(Wallet).where(Wallet.user_id == current_user.id)
+                       .execution_options(populate_existing=True))
     eligible_balance = (wallet.cash_balance + wallet.bonus_balance) if wallet and wallet.wager_requirement <= 0 else 0
-    version = db.execute(select(func.coalesce(func.max(WalletLedger.id), 0)).where(
-        WalletLedger.wallet_id == wallet.id, WalletLedger.field == "cash_balance")).scalar_one() if wallet else 0
     return success_response(data={"available": float(eligible_balance),
         "cash": float(wallet.cash_balance) if wallet else 0.0,
-        "version": int(version),
+        "version": wallet.balance_version if wallet else 0,
         "bonus": float(wallet.bonus_balance) if wallet else 0.0,
         "frozen": float(wallet.frozen_withdrawal) if wallet else 0.0,
         "wagerRequirementRemaining": float(wallet.wager_requirement) if wallet else 0.0})
@@ -243,7 +242,8 @@ async def apply_withdrawal(
             wallet = db.execute(select(Wallet).where(Wallet.user_id == current_user.id)).scalars().first()
             if wallet:
                 await ws_manager.push_balance_update(current_user.id, float(wallet.cash_balance), float(wallet.deposit_balance),
-                    float(wallet.bonus_balance), float(wallet.wager_requirement), float(wallet.total_balance))
+                    float(wallet.bonus_balance), float(wallet.wager_requirement), float(wallet.total_balance),
+                    version=wallet.balance_version)
             await ws_manager.push_free_notice(current_user.id, "Withdrawal submitted", result["message"])
         except Exception:
             db.rollback()
@@ -281,7 +281,9 @@ async def cancel_withdrawal(
     result = response.get("data", {})
     wallet = await run_in_threadpool(lambda: db.execute(select(Wallet).where(Wallet.user_id == current_user.id)).scalars().first())
     if wallet:
-        await ws_manager.push_balance_update(current_user.id, float(wallet.cash_balance), float(wallet.deposit_balance), float(wallet.bonus_balance), float(wallet.wager_requirement), float(wallet.total_balance))
+        await ws_manager.push_balance_update(current_user.id, float(wallet.cash_balance), float(wallet.deposit_balance),
+            float(wallet.bonus_balance), float(wallet.wager_requirement), float(wallet.total_balance),
+            version=wallet.balance_version)
     message = f"Withdrawal {req.orderId} was cancelled and the reserved funds were returned to your wallet."
     db.add(MailMessage(user_id=current_user.id, title="Withdrawal cancelled", content=message))
     db.commit()
@@ -300,19 +302,21 @@ def get_vault_info(
 
 @router.post("/api/pay/vault/transfer-in")
 def transfer_to_vault(
-    amount: float = Query(..., ge=1.0),
+    amount: Decimal = Query(..., ge=1),
+    idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    res = WalletService.transfer_to_vault(db, current_user.id, amount)
+    res = WalletService.transfer_to_vault(db, current_user.id, amount, idempotency_key)
     return success_response(data=res, message=res["message"])
 
 
 @router.post("/api/pay/vault/transfer-out")
 def transfer_from_vault(
-    amount: float = Query(..., ge=1.0),
+    amount: Decimal = Query(..., ge=1),
+    idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    res = WalletService.transfer_from_vault(db, current_user.id, amount)
+    res = WalletService.transfer_from_vault(db, current_user.id, amount, idempotency_key)
     return success_response(data=res, message=res["message"])

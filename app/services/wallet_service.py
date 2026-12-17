@@ -31,7 +31,8 @@ from app.core.exceptions import AppException, BadRequestException
 from app.core.websocket_manager import ws_manager
 from app.core.compliance_guard import compliance_guard
 from app.config import settings
-from app.services.wallet_ledger_service import WalletLedgerService
+from app.services.idempotency_service import execute_wallet_command
+from app.services.wallet_ledger_service import WalletLedgerService, money
 
 QR_CODES_DIR = Path(__file__).resolve().parents[2] / "Qr Codes"
 
@@ -569,45 +570,47 @@ class WalletService:
         }
 
     @classmethod
-    def transfer_to_vault(cls, session: Session, user_id: int, amount: float) -> Dict[str, Any]:
-        if amount <= 0:
-            raise BadRequestException("Amount must be greater than zero")
-
-        stmt = select(Wallet).where(Wallet.user_id == user_id)
-        wallet = session.execute(stmt).scalars().first()
-        if not wallet or float(wallet.cash_balance) < amount:
-            raise BadRequestException("Insufficient cash balance to transfer to Safe Vault")
-
-        wallet.cash_balance = float(wallet.cash_balance) - amount
-        wallet.gullak_balance = float(wallet.gullak_balance) + amount
-        session.commit()
-        session.refresh(wallet)
-
-        return {
-            "vaultBalance": float(wallet.gullak_balance),
-            "cashBalance": float(wallet.cash_balance),
-            "transferred": amount,
-            "message": f"Successfully deposited ₹{amount:.2f} into Total Savings Vault!"
-        }
+    def transfer_to_vault(cls, session: Session, user_id: int, amount: Decimal,
+                          idempotency_key: str | None = None) -> Dict[str, Any]:
+        return cls._move_vault(session, user_id, money(amount), idempotency_key, deposit=True)
 
     @classmethod
-    def transfer_from_vault(cls, session: Session, user_id: int, amount: float) -> Dict[str, Any]:
-        if amount <= 0:
-            raise BadRequestException("Amount must be greater than zero")
+    def transfer_from_vault(cls, session: Session, user_id: int, amount: Decimal,
+                            idempotency_key: str | None = None) -> Dict[str, Any]:
+        return cls._move_vault(session, user_id, money(amount), idempotency_key, deposit=False)
 
-        stmt = select(Wallet).where(Wallet.user_id == user_id)
-        wallet = session.execute(stmt).scalars().first()
-        if not wallet or float(wallet.gullak_balance) < amount:
-            raise BadRequestException("Insufficient funds in Safe Vault")
+    @classmethod
+    def claim_gullak(cls, session: Session, user_id: int, idempotency_key: str | None = None):
+        return cls._move_vault(session, user_id, None, idempotency_key, deposit=False)
 
-        wallet.gullak_balance = float(wallet.gullak_balance) - amount
-        wallet.cash_balance = float(wallet.cash_balance) + amount
-        session.commit()
-        session.refresh(wallet)
+    @staticmethod
+    def _move_vault(session: Session, user_id: int, amount: Decimal | None,
+                    key: str | None, *, deposit: bool) -> Dict[str, Any]:
+        path = "/api/pay/vault/transfer-in" if deposit else "/api/pay/vault/transfer-out"
+        if amount is None:
+            path = "/api/account/get/gullak"
 
-        return {
-            "vaultBalance": float(wallet.gullak_balance),
-            "cashBalance": float(wallet.cash_balance),
-            "transferred": amount,
-            "message": f"Successfully transferred ₹{amount:.2f} from Safe Vault back to active balance!"
-        }
+        def transfer(reference: str):
+            wallet = WalletLedgerService.lock_for_user(session, user_id)
+            value = wallet.gullak_balance if amount is None else amount
+            if value == 0:
+                return {"claimed": 0.0}
+            source, target = ("cash_balance", "gullak_balance") if deposit else ("gullak_balance", "cash_balance")
+            if getattr(wallet, source) < value:
+                raise BadRequestException("Insufficient cash balance to transfer to Safe Vault"
+                                          if deposit else "Insufficient funds in Safe Vault")
+            entry = WalletEntryType.GULLAK_DEPOSIT if deposit else WalletEntryType.GULLAK_RELEASE
+            movement = (value, entry, f"vault:{reference}", "GULLAK_TRANSFER", reference)
+            WalletLedgerService.debit(session, wallet.id, source, *movement)
+            WalletLedgerService.credit(session, wallet.id, target, *movement)
+            if amount is None:
+                return {"claimed": float(value)}
+            return {
+                "vaultBalance": float(wallet.gullak_balance),
+                "cashBalance": float(wallet.cash_balance),
+                "transferred": float(value),
+                "message": (f"Successfully deposited ₹{value:.2f} into Total Savings Vault!" if deposit
+                            else f"Successfully transferred ₹{value:.2f} from Safe Vault back to active balance!")
+            }
+
+        return execute_wallet_command(session, user_id, path, key, {"amount": amount}, transfer)

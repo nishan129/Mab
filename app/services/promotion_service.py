@@ -6,7 +6,8 @@ from sqlalchemy.orm import Session
 from sqlalchemy import select, func, desc
 
 from app.models.user import User
-from app.models.wallet import Wallet
+from app.models.wallet import WalletEntryType
+from app.services.wallet_ledger_service import WalletLedgerService
 from app.models.promotion import AffiliateCommission
 from app.schemas.promotion import PromotionSummaryResponse, SubordinateItem, ClaimCommissionResponse
 from app.core.exceptions import BadRequestException
@@ -96,21 +97,21 @@ class PromotionService:
             AffiliateCommission.user_id == user_id,
             AffiliateCommission.status == "UNCLAIMED"
         )
-        unclaimed = session.execute(stmt).scalars().all()
+        unclaimed = session.scalars(stmt.order_by(AffiliateCommission.id)
+            .with_for_update().execution_options(populate_existing=True)).all()
         if not unclaimed:
             raise BadRequestException("No unclaimed commission available to claim.")
 
-        total_to_claim = sum(float(c.commission_amount) for c in unclaimed)
+        total_to_claim = sum((c.commission_amount for c in unclaimed), Decimal("0.00"))
+        # The first locked commission uniquely identifies this atomic batch.
+        reference = str(unclaimed[0].id)
+        wallet = WalletLedgerService.lock_for_user(session, user_id)
+        WalletLedgerService.credit(session, wallet.id, "cash_balance", total_to_claim,
+            WalletEntryType.PROMOTION_CREDIT, f"commission:{reference}", "COMMISSION_CLAIM", reference)
         now = datetime.utcnow()
         for c in unclaimed:
             c.status = "CLAIMED"
             c.claimed_at = now
-
-        # Credit wallet cash balance
-        w_stmt = select(Wallet).where(Wallet.user_id == user_id)
-        wallet = session.execute(w_stmt).scalars().first()
-        if wallet:
-            wallet.cash_balance += Decimal(str(round(total_to_claim, 2)))
 
         session.commit()
         session.refresh(wallet)

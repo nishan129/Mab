@@ -5,7 +5,8 @@ from sqlalchemy import select, func
 
 from app.database import get_db
 from app.models.user import User
-from app.models.wallet import Wallet
+from app.models.wallet import WalletEntryType
+from app.services.wallet_ledger_service import WalletLedgerService
 from app.models.inventory import MailMessage, UserBagItem
 from app.schemas.common import success_response
 from app.schemas.mail_bag import MailListRequest, ReadMailRequest, ClaimMailRewardRequest
@@ -79,26 +80,26 @@ def claim_mail_reward(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    stmt = select(MailMessage).where(MailMessage.id == req.mailId)
+    stmt = select(MailMessage).where(MailMessage.id == req.mailId,
+        (MailMessage.user_id == current_user.id) | MailMessage.user_id.is_(None)
+    ).with_for_update().execution_options(populate_existing=True)
     mail = db.execute(stmt).scalars().first()
     if not mail:
         raise BadRequestException("Mail not found")
     if mail.is_reward_claimed:
         raise BadRequestException("Reward already claimed")
-    if float(mail.reward_amount) <= 0:
+    if not mail.reward_amount or mail.reward_amount <= 0:
         raise BadRequestException("No reward attached to this mail")
 
-    amount = float(mail.reward_amount)
+    amount = mail.reward_amount
+    wallet = WalletLedgerService.lock_for_user(db, current_user.id)
+    WalletLedgerService.credit(db, wallet.id, "bonus_balance", amount, WalletEntryType.BONUS_CREDIT,
+        f"mail:{mail.id}", "MAIL_REWARD", str(mail.id))
     mail.is_reward_claimed = True
     mail.is_read = True
 
-    wallet_stmt = select(Wallet).where(Wallet.user_id == current_user.id)
-    wallet = db.execute(wallet_stmt).scalars().first()
-    if wallet:
-        wallet.bonus_balance = float(wallet.bonus_balance) + amount
-        db.commit()
-
-    return success_response(data={"rewardAmount": amount}, message=f"Claimed ₹{amount:.2f} bonus reward!")
+    db.commit()
+    return success_response(data={"rewardAmount": float(amount)}, message=f"Claimed ₹{amount:.2f} bonus reward!")
 
 
 @router.post("/api/col/item")
@@ -110,20 +111,19 @@ def claim_bag_item(
     stmt = select(UserBagItem).where(
         UserBagItem.item_unique_id == req.itemUniqueId,
         UserBagItem.user_id == current_user.id
-    )
+    ).with_for_update().execution_options(populate_existing=True)
     item = db.execute(stmt).scalars().first()
     if not item:
         raise BadRequestException("Item not found in inventory bag")
     if item.is_claimed:
         raise BadRequestException("Item has already been claimed")
 
+    val = item.value
+    if val:
+        wallet = WalletLedgerService.lock_for_user(db, current_user.id)
+        WalletLedgerService.credit(db, wallet.id, "bonus_balance", val, WalletEntryType.BONUS_CREDIT,
+            f"bag:{item.id}", "BAG_ITEM", str(item.id))
     item.is_claimed = True
-    val = float(item.value)
+    db.commit()
 
-    wallet_stmt = select(Wallet).where(Wallet.user_id == current_user.id)
-    wallet = db.execute(wallet_stmt).scalars().first()
-    if wallet:
-        wallet.bonus_balance = float(wallet.bonus_balance) + val
-        db.commit()
-
-    return success_response(data={"claimedValue": val}, message=f"Item {item.item_name} claimed successfully!")
+    return success_response(data={"claimedValue": float(val)}, message=f"Item {item.item_name} claimed successfully!")

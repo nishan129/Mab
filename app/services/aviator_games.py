@@ -25,12 +25,12 @@ from app.config import settings
 from app.core.compliance_guard import compliance_guard
 from app.core.dependencies import get_current_user
 from app.core.exceptions import AppException
-from app.core.security import decode_token
+from app.core.security import SOCKET_TICKET_PURPOSE, credential_is_revoked, decode_credential
 from app.core.websocket_manager import ws_manager
 from app.database import SessionLocal
 from app.models.aviator import AviatorAction, AviatorAutoBetSetting, AviatorBet, AviatorGameState, AviatorRound
 from app.models.user import User
-from app.models.wallet import Wallet, WalletEntryType, WalletLedger
+from app.models.wallet import Wallet, WalletEntryType
 from app.services.aviator_money import main_amount_to_minor, minor_to_main_amount
 from app.services.aviator_rounds import betting_cutoff_ms, round_fields
 from app.services.wallet_ledger_service import WalletLedgerService, assert_lock_order
@@ -43,6 +43,7 @@ from app.services import aviator_fair, aviator_persistence, aviator_redis, aviat
 router = APIRouter(prefix="/api/aviator", tags=["Aviator"])
 ws_router = APIRouter(tags=["Aviator"])
 logger = logging.getLogger("sat_gaming.aviator")
+AVIATOR_WS_AUDIENCE = "aviator_ws"
 
 
 def _main_bet_unavailable_reason(engine_mode: str, leader_state: str | None = None) -> str | None:
@@ -83,7 +84,8 @@ def aviator_ws_ticket(user: User = Depends(get_current_user)):
     now = datetime.now(timezone.utc)
     ticket = jwt.encode({
         "sub": str(user.id),
-        "purpose": "aviator_ws",
+        "purpose": SOCKET_TICKET_PURPOSE,
+        "aud": AVIATOR_WS_AUDIENCE,
         "family_id": user.auth_family_id,
         "iat": now,
         "exp": now + timedelta(seconds=60),
@@ -239,19 +241,10 @@ def _wallet(db, user_id: int, *, lock: bool = False) -> Wallet | None:
 
 
 def _post_wallet(db, wallet: Wallet, amount: Decimal, entry: str, bet: AviatorBet) -> None:
-    transaction_id = f"aviator:{uuid.uuid4().hex}"
-    delta = Decimal(amount).quantize(CENT)
-    before = Decimal(wallet.cash_balance).quantize(CENT)
-    after = (before + delta).quantize(CENT)
-    if after < 0:
-        raise ValueError("Insufficient cash balance.")
-    wallet.cash_balance = after
-    db.add(WalletLedger(user_id=wallet.user_id, wallet_id=wallet.id,
-        transaction_id=transaction_id, field="cash_balance", entry_type=entry,
-        amount=delta, balance_before=before, balance_after=after,
-        reference_type="AVIATOR_BET", reference_id=str(bet.id),
-        idempotency_key=transaction_id))
-    db.flush()
+    operation = (WalletLedgerService.refund if entry == WalletEntryType.BET_REFUND
+                 else WalletLedgerService.credit)
+    operation(db, wallet.id, "cash_balance", amount, entry,
+        f"aviator:{bet.id}:{entry}", "AVIATOR_BET", str(bet.id))
 
 
 def _auto_setting(db, user_id: int, panel: int, *, lock: bool = True) -> AviatorAutoBetSetting | None:
@@ -567,9 +560,7 @@ async def _push_wallet_updates(user_ids, *, main_mode: bool = False):
                     cash = float(wallet.cash_balance)
                     result = {"cash": cash, "deposit": 0.0, "bonus": 0.0,
                         "wager": 0.0, "balance": cash}
-                    result["version"] = int(db.execute(select(func.coalesce(func.max(WalletLedger.id), 0))
-                        .where(WalletLedger.wallet_id == wallet.id,
-                            WalletLedger.field == "cash_balance")).scalar_one())
+                    result["version"] = wallet.balance_version
                     return result
             wallet = await asyncio.to_thread(read_wallet)
             if wallet:
@@ -653,10 +644,9 @@ def _action_result(action: str, bet: AviatorBet, wallet: Wallet, **extra) -> dic
 
 
 def _main_wallet_snapshot(db, wallet: Wallet) -> dict:
-    version = db.execute(select(func.coalesce(func.max(WalletLedger.id), 0)).where(
-        WalletLedger.wallet_id == wallet.id, WalletLedger.field == "cash_balance")).scalar_one()
+    db.flush([wallet])
     cash = float(wallet.cash_balance)
-    return {"cash": cash, "balance": cash, "version": int(version)}
+    return {"cash": cash, "balance": cash, "version": wallet.balance_version}
 
 
 def _save_action(db, user_id: int, key: str, fingerprint: str, action: str,
@@ -1677,14 +1667,18 @@ def verify_round(round_id: int, _user: User = Depends(get_current_user)):
             "result_valid": calculated == round_row.crash_multiplier}
 
 
-def _authorize_websocket(token: str) -> tuple[int | None, str | None]:
+def _authorize_websocket(ticket: str) -> tuple[int | None, str | None]:
+    payload = decode_credential(ticket, purpose=SOCKET_TICKET_PURPOSE, audience=AVIATOR_WS_AUDIENCE)
+    if not payload or not payload.get("jti"):
+        return None, "invalid_ticket"
+    try:
+        user_id = int(payload["sub"])
+    except (TypeError, ValueError):
+        return None, "invalid_ticket"
     with SessionLocal() as db:
-        payload = decode_token(token, db)
-        try:
-            user_id = int(payload.get("sub")) if payload else 0
-        except (TypeError, ValueError):
-            user_id = 0
-        user = db.get(User, user_id) if user_id else None
+        if credential_is_revoked(ticket, payload, db):
+            return None, "invalid_ticket"
+        user = db.get(User, user_id)
         if not user or user.status != "ACTIVE" or not user.age_verified:
             return None, "inactive_or_unverified_user"
         try:
@@ -1709,25 +1703,21 @@ async def aviator_ws(ws: WebSocket, ticket: str | None = None):
         await ws.send_json({"t": "err", "event": "error", "msg": "This origin is not allowed."})
         await ws.close(code=4403)
         return
-    token = ticket or ws.cookies.get(settings.AUTH_COOKIE_NAME)
-    guest = not bool(token)
-    if ticket:
-        ticket_payload = decode_token(ticket)
-        if not ticket_payload or ticket_payload.get("purpose") != "aviator_ws":
+    if not ticket:
+        await ws.close(code=4401, reason="ticket_required")
+        return
+    try:
+        user_id, rejection = await asyncio.to_thread(_authorize_websocket, ticket)
+        if rejection == "invalid_ticket":
             await ws.close(code=4401, reason="invalid_ticket")
             return
-    try:
+        if rejection:
+            await ws.send_json({"t": "err", "event": "error", "msg": "Your account is not eligible to connect."})
+            await ws.close(code=4403 if rejection.startswith("compliance") else 4401, reason=rejection[:120])
+            return
+        guest = await asyncio.to_thread(_user_is_guest, user_id)
         if guest:
-            user_id = -secrets.randbelow(2**62) - 1
-        else:
-            user_id, rejection = await asyncio.to_thread(_authorize_websocket, token)
-            if rejection:
-                await ws.send_json({"t": "err", "event": "error", "msg": "Your account is not eligible to connect."})
-                await ws.close(code=4403 if rejection.startswith("compliance") else 4401, reason=rejection[:120])
-                return
-            if await asyncio.to_thread(_user_is_guest, user_id):
-                guest = True
-                user_id = -abs(int(user_id))
+            user_id = -abs(user_id)
         redis = ws_manager._redis
         if not guest and await asyncio.to_thread(_main_wallet_balance, user_id) is None:
             await ws.close(code=4403, reason="main_wallet_required")

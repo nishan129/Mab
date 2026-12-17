@@ -22,6 +22,14 @@ test('duplicate and out-of-order wallet events cannot roll back the balance', ()
   assert.deepEqual(applyWalletSnapshot(latest, { cash: 92, version: 13 }), { cash: 92, version: 13 });
 });
 
+test('cash changes from 50 to 150 with a newer wallet timestamp or a tied version', () => {
+  const before = walletSnapshot({ cash: 50, version: 1800000000000000 });
+  const after = walletSnapshot({ data: { cash: 150, version: 1800000000000001 } });
+  assert.equal(applyWalletSnapshot(before, after), after);
+  assert.equal(applyWalletSnapshot(after, before), after);
+  assert.equal(applyWalletSnapshot(before, { cash: 150, version: before.version }).cash, 150);
+});
+
 test('WebSocket UPD_BALANCE payload advances the displayed main wallet snapshot', () => {
   const current = { cash: 100, version: 4 };
   const event = { t: 'wallet', data: { cash: 90, version: 5, balance: 9999 } };

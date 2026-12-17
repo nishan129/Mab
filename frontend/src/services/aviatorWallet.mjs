@@ -22,7 +22,8 @@ export function formatWalletCash(value) {
 }
 
 export function applyWalletSnapshot(current, incoming) {
-  if (!incoming || (current && incoming.version <= current.version)) return current;
+  if (!incoming || (current && incoming.version < current.version)) return current;
+  if (current && incoming.version === current.version && incoming.cash === current.cash) return current;
   return incoming;
 }
 
