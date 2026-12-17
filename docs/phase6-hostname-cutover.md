@@ -2,14 +2,23 @@
 
 ## Routing change staged in this phase
 
-`VITE_API_URL` and `VITE_WS_URL` are public Vercel build variables. Set them only to the
-public HTTPS API origin and WSS gateway origin after those services pass DNS, TLS, and
-health checks. Blank values keep REST calls relative under `/api`; direct API hosts are
-never embedded in the frontend source. `VITE_WS_URL` selects the gateway for both generic
-and Aviator sockets. When blank, the socket uses the configured API origin; if that is also
-blank, it uses the retained legacy rewrite's API destination when present, then falls back
-to the page origin. This keeps the old direct API-host socket available when both variables
-are unset during rollback.
+Set the public build variables in Vercel after DNS, TLS and health checks pass. Use
+origins without paths and rebuild the frontend after changing them.
+
+- `VITE_API_URL=https://api.example.com` selects `sat-api` for REST, including the
+  Aviator ticket request, and `wss://api.example.com/ws/aviator` for the game.
+  Keep `API_WEBSOCKET_ROUTES_ENABLED=true` on `sat-api` even with a dedicated gateway.
+- `VITE_WS_URL=wss://ws.example.com` selects `sat-ws-gateway` for generic `/ws` only.
+
+| Vercel settings | REST | Aviator `/ws/aviator` | Generic `/ws` |
+| --- | --- | --- | --- |
+| Both | API | API | Gateway |
+| API only | API | API | API |
+| Gateway only | Relative `/api` | API fallback | Gateway |
+| Both blank | Relative `/api` | API fallback | API fallback |
+
+The API fallback uses the origin of the `/api/:path*` rewrite destination if present,
+then the page origin. HTTPS origins use WSS and HTTP origins use WS.
 
 The `/api` rewrite is deliberately **retained** in this phase. The SPA fallback also remains.
 The current `frontend/vercel.json` is:

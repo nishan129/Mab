@@ -7,7 +7,7 @@ type Props = {
   phase: Phase;
   rid: number;
   wagering: boolean;
-  canBet?: boolean;
+  canBet: boolean;
   bet?: PanelBet;
   amount: number;
   potential: string;
@@ -15,30 +15,37 @@ type Props = {
   onAction: (action: 'bet' | 'cancel' | 'cashout', panel: 1 | 2, amount: number) => void;
 };
 
+function canPlaceBet({ phase, wagering, canBet, bet }: Props) {
+  return phase === 'waiting' && wagering && canBet && !bet;
+}
+
+function canCancel({ phase, wagering, bet, rid }: Props) {
+  return phase === 'waiting' && wagering && bet?.round_id === rid && bet.status === 'active';
+}
+
+function canCashOut({ phase, bet, rid }: Props) {
+  return phase === 'flying' && bet?.round_id === rid && bet.status === 'active';
+}
+
 /** Renders the current panel action with its existing Aviator design classes. */
-export function AviatorPanelAction({ panel, phase, rid, wagering, canBet = true, bet, amount,
-  potential, potentialRef, onAction }: Props) {
+export function AviatorPanelAction(props: Props) {
+  const { panel, phase, wagering, bet, amount, potential, potentialRef, onAction } = props;
   const status = bet?.status;
-  const cashable = phase === 'flying' && bet?.round_id === rid
-    && status === 'active';
-  const cancellable = phase === 'waiting' && bet?.round_id === rid
-    && status === 'active';
-  const kind = cashable ? 'cashout' : cancellable ? 'cancel' : bet ? 'done' : 'bet';
+  const action = canCashOut(props) ? 'cashout' : canCancel(props) ? 'cancel'
+    : canPlaceBet(props) ? 'bet' : null;
+  const kind = action ?? (bet ? 'done' : 'bet');
   const label = kind === 'cashout' ? 'Cash Out' : kind === 'cancel' ? 'Cancel'
     : kind === 'bet' && phase === 'flying' ? 'Betting closed, plane in flight'
     : kind === 'bet' && phase === 'crashed' ? 'Next betting window'
-    : kind === 'bet' && phase === 'waiting' && !wagering ? 'Takeoff in progress'
+    : phase === 'waiting' && !wagering && (!bet || status === 'active') ? 'Takeoff in progress'
     : kind === 'bet' ? 'Bet'
     : status === 'cancelled' ? 'Cancelled'
     : status === 'won' ? 'Cashed Out' : status === 'lost' ? 'Round Lost' : 'Round Ended';
   const onClick = () => {
-    if (wagering && phase === 'waiting' && canBet && kind === 'bet') onAction('bet', panel, amount);
-    else if (wagering && kind === 'cancel') onAction('cancel', panel, amount);
-    else if (wagering && kind === 'cashout') onAction('cashout', panel, amount);
+    if (action) onAction(action, panel, amount);
   };
   return <div className="av-bet-wrap">
-    <button className={`av-bet av-bet--${kind}`} disabled={!wagering || kind === 'done'
-      || (kind === 'bet' && (phase !== 'waiting' || !canBet))} onClick={onClick}>
+    <button className={`av-bet av-bet--${kind}`} disabled={!action} onClick={onClick}>
       <span>{label}</span><span ref={potentialRef} className="av-potential"
         data-stake={kind === 'cashout' ? bet?.amount : undefined}>{potential}</span>
     </button>

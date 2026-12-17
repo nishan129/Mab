@@ -1,5 +1,6 @@
 """Real Redis engine and Postgres projection tests for deadline-only Aviator betting."""
 import asyncio
+import json
 import os
 import time
 import uuid
@@ -86,6 +87,120 @@ async def _wait_projected(factory, round_id, state, timeout=5):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["BETTING", "RUNNING"])
+async def test_leader_takeover_abandons_redis_only_round_before_new_wagers(phase, caplog):
+    from conftest import TestSessionLocal
+
+    redis = redis_async.Redis.from_url(_test_redis_url(), decode_responses=True)
+    lost = asyncio.Event()
+    worker = None
+    try:
+        await redis.flushdb()
+        await aviator_redis.preload_scripts(redis)
+        now = await aviator_engine.redis_now_ms(redis)
+        # The outgoing leader exposed a round but its projection never committed.
+        await redis.hset(aviator_redis.ROUND_KEY, mapping={
+            "round_id": 41, "state": phase, "epoch": 1,
+            "ends_ts": now + 30000 if phase == "BETTING" else now - 1000,
+            "start_ts": now - 1000 if phase == "RUNNING" else 0,
+            "crash_ts": now + 30000, "crash_point": "30.00"})
+        uid = _make_player(TestSessionLocal, "avtake" + uuid.uuid4().hex[:12])
+        epoch = await aviator_redis.acquire_leader(redis, "replacement", 20)
+        assert aviator_persistence.persist_engine_epoch(epoch) == epoch == 2
+        assert await aviator_redis.reconcile_leader_epoch(redis, "replacement:2", "replacement", epoch, 20)
+        async with redis.pubsub() as subscriber:
+            await subscriber.subscribe(aviator_redis.EVENTS_CHANNEL)
+            assert (await subscriber.get_message(timeout=2))["type"] == "subscribe"
+            worker = asyncio.create_task(aviator_engine._lead_until_lost(
+                redis, "replacement:2", epoch, lost))
+            notification = await subscriber.get_message(timeout=3)
+            assert notification, "takeover slept on a Redis round that has no Postgres row"
+            event = json.loads(notification["data"])
+            assert (event["t"], event["rid"]) == ("betting", 42)
+            with TestSessionLocal() as db:
+                assert db.get(AviatorRedisRound, 41) is None
+                assert db.get(AviatorRedisRound, 42).betting_ends_at_ms == event["ends"]
+            assert "round_abandoned" in caplog.text
+            for rid in (41, 42):
+                result = await aviator_games._route_player_money_action(uid, {
+                    "t": "bet", "slot": 1, "round_id": rid, "amount": "100",
+                    "idempotency_key": uuid.uuid4().hex})
+                if rid == 41:
+                    assert result["reason_code"] == "ROUND_MISMATCH"
+                else:
+                    assert result["ok"]
+            bets, balance, ledger, _ = _snapshot(TestSessionLocal, uid)
+            assert [bet.round_id for bet in bets] == [42]
+            assert balance == sum(entry.amount for entry in ledger) == Decimal("9900")
+    finally:
+        lost.set()
+        if worker:
+            await worker
+        await redis.flushdb()
+        await redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_missing_row_at_takeoff_does_not_poll_forever():
+    from conftest import TestSessionLocal
+
+    redis = redis_async.Redis.from_url(_test_redis_url(), decode_responses=True)
+    try:
+        await redis.flushdb()
+        await aviator_redis.preload_scripts(redis)
+        epoch = await aviator_redis.acquire_leader(redis, "takeoff", 20)
+        assert aviator_persistence.persist_engine_epoch(epoch) == epoch
+        await redis.hset(aviator_redis.ROUND_KEY, mapping={
+            "round_id": 7, "state": "BETTING", "epoch": epoch, "ends_ts": 1})
+        await aviator_engine._process_phase(redis, lease_token=f"takeoff:{epoch}", epoch=epoch)
+        current = await redis.hgetall(aviator_redis.ROUND_KEY)
+        assert int(current["round_id"]) == 8, "missing row would retry every 50 ms"
+        with TestSessionLocal() as db:
+            assert db.get(AviatorRedisRound, 8).betting_ends_at_ms == int(current["ends_ts"])
+    finally:
+        await redis.flushdb()
+        await redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_round_events_follow_postgres_even_without_projector(monkeypatch):
+    from conftest import TestSessionLocal
+    redis = redis_async.Redis.from_url(_test_redis_url(), decode_responses=True)
+    monkeypatch.setattr(aviator_engine, "BETTING_SECONDS", 1.5)
+    monkeypatch.setattr(aviator_engine.aviator_fair, "generate_crash_point", lambda *_: 1.05)
+    monkeypatch.setattr(aviator_engine, "CRASH_PAUSE_SECONDS", .1)
+    try:
+        await redis.flushdb()
+        await aviator_redis.preload_scripts(redis)
+        epoch = await aviator_redis.acquire_leader(redis, "round-order", 20)
+        assert aviator_persistence.persist_engine_epoch(epoch) == epoch
+        uid = _make_player(TestSessionLocal, "avord" + uuid.uuid4().hex[:12])
+        async with redis.pubsub() as subscriber:
+            await subscriber.subscribe(aviator_redis.EVENTS_CHANNEL)
+            assert (await subscriber.get_message(timeout=2))["type"] == "subscribe"
+            for rid, seq, phase in [(1, 1, "waiting"), (1, 2, "flying"), (1, 3, "crashed"), (2, 1, "waiting")]:
+                delay = await aviator_engine._process_phase(redis,
+                    lease_token=f"round-order:{epoch}", epoch=epoch)
+                event = json.loads((await subscriber.get_message(timeout=2))["data"])
+                assert (event["rid"], event["phase_seq"], event["phase"]) == (rid, seq, phase)
+                snapshot = aviator_games._postgres_personal_state(uid)
+                assert (snapshot["rid"], snapshot["phase_seq"], snapshot["phase"]) == (rid, seq, phase)
+                assert snapshot["wagering_enabled"] is (phase == "waiting")
+                if phase != "crashed":
+                    assert "crash_point" not in event and "seed" not in event and "server_seed" not in event
+                if phase == "waiting":
+                    assert snapshot["ends_ts"] == event["ends"]
+                    placed = aviator_games._act(uid, {"t": "bet", "slot": 1, "round_id": rid,
+                        "amount": "100", "idempotency_key": uuid.uuid4().hex})
+                    assert placed["ok"] and placed["bet"]["round_id"] == rid
+                if rid == 1:
+                    await asyncio.sleep(delay + .05)
+    finally:
+        await redis.flushdb()
+        await redis.aclose()
+
+
+@pytest.mark.asyncio
 async def test_real_engine_deadline_bets_cancel_cashout_crash_and_restart(
         monkeypatch, caplog):
     """Exercise player actions while the real scheduler and projector advance rounds."""
@@ -119,13 +234,13 @@ async def test_real_engine_deadline_bets_cancel_cashout_crash_and_restart(
         deadline_ms = int(betting["ends_ts"])
 
         winner_bet = await aviator_games._route_player_money_action(winner_id, {
-            "t": "bet", "slot": 1, "amount": "100.00",
+            "t": "bet", "round_id": round_id, "slot": 1, "amount": "100.00",
             "idempotency_key": "engine-winner-" + uuid.uuid4().hex})
         loser_bet = await aviator_games._route_player_money_action(loser_id, {
-            "t": "bet", "slot": 1, "amount": "100.00",
+            "t": "bet", "round_id": round_id, "slot": 1, "amount": "100.00",
             "idempotency_key": "engine-loser-" + uuid.uuid4().hex})
         cancel_bet = await aviator_games._route_player_money_action(cancel_id, {
-            "t": "bet", "slot": 1, "amount": "100.00",
+            "t": "bet", "round_id": round_id, "slot": 1, "amount": "100.00",
             "idempotency_key": "engine-cancel-bet-" + uuid.uuid4().hex})
         assert winner_bet["ok"] and winner_bet["bet"]["status"] == "active"
         assert loser_bet["ok"] and loser_bet["bet"]["status"] == "active"
@@ -141,11 +256,11 @@ async def test_real_engine_deadline_bets_cancel_cashout_crash_and_restart(
             assert int(result["bet"]["round_id"]) == round_id
 
         cancelled = await aviator_games._route_player_money_action(cancel_id, {
-            "t": "cancel", "slot": 1,
+            "t": "cancel", "round_id": round_id, "slot": 1,
             "idempotency_key": "engine-cancel-" + uuid.uuid4().hex})
         assert cancelled["ok"] and cancelled["bet"]["status"] == "cancelled"
         cancel_replay = await aviator_games._route_player_money_action(cancel_id, {
-            "t": "cancel", "slot": 1,
+            "t": "cancel", "round_id": round_id, "slot": 1,
             "idempotency_key": "engine-cancel-again-" + uuid.uuid4().hex})
         assert not cancel_replay["ok"]
         _bets, cancel_balance, cancel_ledger, _legacy = _snapshot(factory, cancel_id)
@@ -156,7 +271,7 @@ async def test_real_engine_deadline_bets_cancel_cashout_crash_and_restart(
         running = await _wait_redis_state(redis, "RUNNING")
         await _wait_projected(factory, round_id, "RUNNING")
         rejected = await aviator_games._route_player_money_action(winner_id, {
-            "t": "bet", "slot": 2, "amount": "100.00",
+            "t": "bet", "round_id": round_id, "slot": 2, "amount": "100.00",
             "idempotency_key": "engine-running-" + uuid.uuid4().hex})
         assert not rejected["ok"] and rejected["reason_code"] == "BETTING_CLOSED"
         assert rejected["error"] == "Betting is closed. Place your bet in the next betting window."
@@ -201,7 +316,7 @@ async def test_real_engine_deadline_bets_cancel_cashout_crash_and_restart(
                 [(bet.round_id, bet.status, str(bet.amount)) for bet in bets])
 
         gap_bet = await aviator_games._route_player_money_action(loser_id, {
-            "t": "bet", "slot": 2, "amount": "100.00",
+            "t": "bet", "round_id": round_id, "slot": 2, "amount": "100.00",
             "idempotency_key": "engine-crash-gap-" + uuid.uuid4().hex})
         assert not gap_bet["ok"] and gap_bet["reason_code"] == "BETTING_CLOSED"
         assert len(_snapshot(factory, loser_id)[0]) == 1

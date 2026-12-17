@@ -1,4 +1,5 @@
 import asyncio
+import time
 
 import pytest
 
@@ -16,7 +17,7 @@ class RedisRoundFake:
         return dict(self.hashes.get(key, {}))
 
     async def time(self):
-        return 1_800_000_000, 0
+        return divmod(time.time_ns() // 1000, 1_000_000)
 
     async def incr(self, _key):
         self.sequence += 1
@@ -34,33 +35,69 @@ class RedisRoundFake:
     async def xadd(self, _stream, data):
         self.stream_events.append(data["event"])
 
-def run_immediate(coroutine):
-    try:
-        coroutine.send(None)
-    except StopIteration as done:
-        return done.value
-    raise AssertionError("Fake Redis unexpectedly performed pending async I/O")
+@pytest.mark.asyncio
+async def test_first_round_is_betting_and_public_event_hides_crash_point(monkeypatch):
+    from conftest import TestSessionLocal
+    from app.models.aviator_redis import AviatorRedisRound
 
-
-def test_first_round_is_betting_and_public_event_hides_crash_point(monkeypatch):
+    assert aviator_engine.persist_engine_epoch(1) == 1
     redis = RedisRoundFake()
     async def open_round(_redis, fields, *, stream_event, event, expected_round_id,
                          expected_state, lease_token, epoch):
         assert expected_round_id == 0 and expected_state == ""
         assert lease_token == "worker:1" and epoch == 1
+        # A different transaction must already see the exact round before Lua
+        # can HSET, append round_open to the stream or publish to subscribers.
+        with TestSessionLocal() as db:
+            row = db.get(AviatorRedisRound, fields["round_id"])
+            assert row is not None, "Redis opened betting before the PostgreSQL commit"
+            assert row.state == "BETTING"
+            assert row.betting_ends_at_ms == fields["ends_ts"] == event["ends"]
+            assert row.server_seed_hash == event["hash"]
+            assert float(row.crash_point) == float(fields["crash_point"])
         redis.hashes[aviator_redis.ROUND_KEY] = dict(fields)
         redis.stream_events.append(stream_event)
         redis.events.append(event)
         return {"ok": True}
     monkeypatch.setattr(aviator_redis, "open_round", open_round)
-    delay = run_immediate(aviator_engine._process_phase(redis, lease_token="worker:1", epoch=1))
+    delay = await aviator_engine._process_phase(redis, lease_token="worker:1", epoch=1)
     snapshot = redis.hashes[aviator_redis.ROUND_KEY]
-    assert delay == aviator_engine.BETTING_SECONDS
+    assert 0 < delay <= aviator_engine.BETTING_SECONDS
     assert snapshot["state"] == "BETTING"
     assert snapshot["epoch"] == 1
     assert 1.0 <= float(snapshot["crash_point"]) <= 50.0
     assert "crash_point" not in redis.events[0]
+    assert "server_seed" not in redis.events[0]
     assert redis.events[0]["t"] == "betting"
+    assert redis.events[0]["phase_seq"] == 1
+
+
+@pytest.mark.asyncio
+async def test_open_retry_reuses_committed_round_and_rejects_stale_leader(monkeypatch):
+    from conftest import TestSessionLocal
+    from app.models.aviator_redis import AviatorRedisRound
+
+    redis = RedisRoundFake()
+    epoch = aviator_engine.persist_engine_epoch(1)
+    attempts = []
+
+    async def open_round(_redis, fields, **kwargs):
+        attempts.append(dict(fields))
+        if len(attempts) == 1:
+            raise ConnectionError("publish interrupted")
+        return {"ok": True}
+
+    monkeypatch.setattr(aviator_redis, "open_round", open_round)
+    with pytest.raises(ConnectionError):
+        await aviator_engine._process_phase(redis, lease_token="leader:1", epoch=epoch)
+    await aviator_engine._process_phase(redis, lease_token="leader:1", epoch=epoch)
+    assert attempts[1] == attempts[0]
+    aviator_engine.persist_engine_epoch(epoch + 1)
+    with pytest.raises(RuntimeError, match="stale_epoch"):
+        await aviator_engine._process_phase(redis, lease_token="leader:1", epoch=epoch)
+    assert len(attempts) == 2
+    with TestSessionLocal() as db:
+        assert db.query(AviatorRedisRound).count() == 1
 
 
 @pytest.mark.asyncio

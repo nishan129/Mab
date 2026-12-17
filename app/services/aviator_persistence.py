@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import secrets
 import time
 import uuid
 from datetime import datetime
@@ -18,7 +19,7 @@ from app.models.aviator_redis import (AviatorRedisBet, AviatorRedisRound,
     AviatorRedisWallet, AviatorRedisWalletLedger, AviatorEngineEpoch,
     AviatorProjectionEvent)
 from app.models.aviator import AviatorBet
-from app.services import aviator_redis
+from app.services import aviator_fair, aviator_redis
 
 logger = logging.getLogger("sat_gaming.aviator.persistence")
 STREAM_KEY = f"{aviator_redis.PREFIX}stream:events"
@@ -38,6 +39,31 @@ def postgres_now_ms(db) -> int:
     """Read the database clock used to arbitrate Aviator betting deadlines."""
     return int(db.execute(select(func.floor(
         func.extract("epoch", func.clock_timestamp()) * 1000))).scalar_one())
+
+
+def prepare_round(previous_id: int, epoch: int, window_ms: int, client_seed: str) -> dict:
+    """Commit before publishing. A lease handover or failed publish reuses the same draw."""
+    with SessionLocal.begin() as db:
+        durable_epoch = db.execute(select(AviatorEngineEpoch.epoch)
+            .where(AviatorEngineEpoch.id == 1).with_for_update()).scalar_one()
+        if durable_epoch != epoch:
+            raise RuntimeError("Aviator cannot open a round: stale_epoch")
+        row = db.execute(select(AviatorRedisRound).order_by(AviatorRedisRound.round_id.desc())
+            .limit(1).with_for_update()).scalars().first()
+        if row is None or row.state == "CRASHED":
+            rid = max(previous_id, row.round_id if row else 0) + 1
+            seed = secrets.token_hex(32)
+            row = AviatorRedisRound(round_id=rid, state="BETTING", server_seed=seed,
+                server_seed_hash=aviator_fair.commitment(seed), client_seed=client_seed, nonce=rid,
+                crash_point=aviator_fair.generate_crash_point(seed, client_seed, rid),
+                betting_ends_at_ms=postgres_now_ms(db) + window_ms)
+            db.add(row)
+        elif row.round_id <= previous_id or not row.server_seed or not row.betting_ends_at_ms:
+            raise RuntimeError("Aviator cannot publish an inconsistent round")
+        return {"round_id": row.round_id, "state": row.state, "start_ts": row.started_at_ms or 0,
+            "ends_ts": row.betting_ends_at_ms, "server_seed": row.server_seed,
+            "server_seed_hash": row.server_seed_hash, "client_seed": row.client_seed,
+            "nonce": row.nonce, "crash_point": f"{row.crash_point:.2f}", "epoch": epoch}
 
 
 def start_round_if_due(round_id: int) -> dict[str, int | bool | str]:
@@ -380,14 +406,10 @@ def _persist_batch(stream_events: list[tuple[str, str]]) -> dict[str, int]:
 
             if op == "round_open":
                 row = _round_from_event(db, event)
-                row.server_seed = event["server_seed"]
-                row.server_seed_hash = event["server_seed_hash"]
-                row.client_seed, row.nonce = event["client_seed"], int(event["nonce"])
-                row.crash_point = event["crash_point"]
-                # The engine claims takeoff directly under this row lock. A delayed
-                # round_open event must never move an already-running round backward.
-                if row.state == "BETTING":
-                    row.betting_ends_at_ms = int(event["betting_ends_at_ms"])
+                # Older streams may be the first source for a historical row.
+                # Never replace the engine's committed deadline or draw on replay.
+                if row in db.new:
+                    row.server_seed = event["server_seed"]
             elif op == "round_start":
                 row = _round_from_event(db, event)
                 # Projection is display/history data and must not regress a round

@@ -14,6 +14,7 @@ from typing import Any
 
 from app.services import aviator_fair, aviator_redis
 from app.services import aviator_persistence
+from app.services.aviator_rounds import round_fields
 from app.services.aviator_persistence import (consume_stream, persist_engine_epoch,
     recover_stuck_bets)
 from app.config import settings
@@ -133,35 +134,31 @@ async def _subscribe(redis: Any, handler: EventHandler) -> None:
                 pass
 
 
-async def _new_betting_round(redis: Any, previous: dict[str, Any], now_ms: int,
+async def _new_betting_round(redis: Any, previous: dict[str, Any],
                              lease_token: str, epoch: int) -> dict:
     previous_id = int(previous.get("round_id") or 0)
     previous_state = _bytes(previous.get("state", "")) if previous else ""
-    round_id = previous_id + 1 if previous_id else int(await redis.incr(f"{aviator_redis.PREFIX}round:counter"))
-    server_seed = secrets.token_hex(32)
-    client_seed = CLIENT_SEED
-    nonce = round_id
-    crash_point = aviator_fair.generate_crash_point(server_seed, client_seed, nonce)
-    ends = now_ms + int(BETTING_SECONDS * 1000)
-    result = await aviator_redis.open_round(redis, {
-        "round_id": round_id, "state": "BETTING", "start_ts": 0, "ends_ts": ends,
-        "crash_point": f"{crash_point:.2f}", "server_seed": server_seed,
-        "server_seed_hash": aviator_fair.commitment(server_seed), "client_seed": client_seed,
-        "nonce": nonce, "epoch": epoch,
-    }, stream_event=json.dumps({
-        "op": "round_open", "rid": round_id, "server_seed": server_seed,
-        "server_seed_hash": aviator_fair.commitment(server_seed), "client_seed": client_seed,
-        "nonce": nonce, "crash_point": crash_point, "betting_ends_at_ms": ends,
-        "epoch": epoch,
-    }, separators=(",", ":")), event={"t": "betting", "rid": round_id, "ends": ends,
-        "hash": aviator_fair.commitment(server_seed)}, expected_round_id=previous_id,
+    fields = await asyncio.to_thread(aviator_persistence.prepare_round, previous_id, epoch,
+        int(BETTING_SECONDS * 1000), CLIENT_SEED)
+    rid = fields["round_id"]
+    public = round_fields(rid, fields["state"])
+    if fields["state"] == "RUNNING":
+        # A lost Redis hash must not reopen a flight that Postgres already started.
+        fields["crash_ts"] = fields["start_ts"] + int(
+            aviator_fair.time_to_crash(float(fields["crash_point"])) * 1000)
+        public.update(t="start", ts=fields["start_ts"], k=aviator_fair.AVIATOR_GROWTH_RATE)
+        stream = {"op": "round_start", "rid": rid, "started_at_ms": fields["start_ts"]}
+    else:
+        public.update(t="betting", ends=fields["ends_ts"], hash=fields["server_seed_hash"])
+        stream = {"op": "round_open", "rid": rid, "betting_ends_at_ms": fields["ends_ts"],
+            **{key: fields[key] for key in ("server_seed", "server_seed_hash", "client_seed",
+                "nonce", "crash_point")}}
+    result = await aviator_redis.open_round(redis, fields,
+        stream_event=json.dumps(stream, separators=(",", ":")), event=public, expected_round_id=previous_id,
         expected_state=previous_state, lease_token=lease_token, epoch=epoch)
     if not result.get("ok"):
         raise RuntimeError(f"Aviator new-round transition rejected: {result.get('error', 'unknown')}")
-    return {"round_id": round_id, "state": "BETTING", "start_ts": 0,
-        "ends_ts": ends, "crash_point": crash_point, "server_seed": server_seed,
-        "server_seed_hash": aviator_fair.commitment(server_seed), "client_seed": client_seed,
-        "nonce": nonce, "epoch": epoch}
+    return fields
 
 
 async def _start_flight(redis: Any, current: dict[str, Any], now_ms: int,
@@ -188,14 +185,9 @@ async def _process_phase(redis: Any, *, lease_token: str, epoch: int) -> float:
     """Advance at a phase boundary, returning seconds until the next boundary."""
     current = await redis.hgetall(aviator_redis.ROUND_KEY)
     current = {_bytes(key): value for key, value in current.items()}
-    if not current:
-        now_ms = await redis_now_ms(redis)
-        await _new_betting_round(redis, {}, now_ms, lease_token, epoch)
-        return BETTING_SECONDS
-
-    state = _bytes(current["state"])
+    state = _bytes(current.get("state", ""))
     now_ms = await redis_now_ms(redis)
-    rid = int(current["round_id"])
+    rid = int(current.get("round_id", 0))
     if state == "BETTING":
         ends = int(current["ends_ts"])
         if now_ms < ends:
@@ -227,12 +219,11 @@ async def _process_phase(redis: Any, *, lease_token: str, epoch: int) -> float:
         resume_at = crashed + int(CRASH_PAUSE_SECONDS * 1000)
         if now_ms < resume_at:
             return (resume_at - now_ms) / 1000
-        await _new_betting_round(redis, current, now_ms, lease_token, epoch)
-        return BETTING_SECONDS
-
-    logger.error("Unexpected Aviator round state=%s; restarting betting state", state)
-    await _new_betting_round(redis, current, now_ms, lease_token, epoch)
-    return BETTING_SECONDS
+    elif current:
+        logger.error("Unexpected Aviator round state=%s; restarting betting state", state)
+    opened = await _new_betting_round(redis, current, lease_token, epoch)
+    boundary = opened.get("crash_ts", opened["ends_ts"])
+    return max(0.0, (boundary - await redis_now_ms(redis)) / 1000)
 
 
 async def _renew_leader(redis: Any, token: str, lost: asyncio.Event) -> None:

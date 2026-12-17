@@ -18,6 +18,7 @@ from app.models.aviator_redis import AviatorRedisRound
 from app.models.user import User
 from app.models.wallet import Wallet, WalletEntryType, WalletLedger
 from app.services import aviator_games
+from app.services.aviator_rounds import BETTING_SAFETY_MARGIN_MS
 from app.services.aviator_games import MIN_BET, MAX_BET, _crash_point, _money, _multiplier, _public_crash_point, _public_round_reveal, _state_msg
 from app.init_seed import _seed_games
 
@@ -26,7 +27,7 @@ def test_round_result_and_state_are_server_generated():
     # The published crash distribution has a long, unbounded tail.
     assert all(_crash_point() >= 1.0 for _ in range(100))
     state = _state_msg()
-    assert state["wagering_enabled"] is True
+    assert state["wagering_enabled"] is False  # no committed betting round
     assert state["event"] in {"round_waiting", "round_start", "round_crash"}
 
 
@@ -143,6 +144,57 @@ def _key():
     return uuid.uuid4().hex + uuid.uuid4().hex[:16]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state,kind,phase,seq,remaining,enabled", [
+    ("BETTING", "betting", "waiting", 1, 10000, True),
+    ("BETTING", "betting", "waiting", 1, 0, False),
+    ("BETTING", "betting", "waiting", 1, 50, False),
+    ("RUNNING", "start", "flying", 2, 10000, False),
+    ("CRASHED", "crash", "crashed", 3, 10000, False),
+])
+async def test_broadcast_and_snapshot_match_locked_betting_gate(
+        aviator_action_db, monkeypatch, state, kind, phase, seq, remaining, enabled):
+    factory, user_id, rid = aviator_action_db
+    now = int(time.time() * 1000)
+    with factory.begin() as db:
+        row = db.get(AviatorRedisRound, rid)
+        row.state = state
+        row.betting_ends_at_ms = now + remaining if remaining else 0
+        row.started_at_ms = now if state != "BETTING" else None
+        row.crashed_at_ms = now if state == "CRASHED" else None
+    messages = []
+    async def capture(message):
+        messages.append(message)
+    monkeypatch.setattr(aviator_games, "_broadcast", capture)
+    # Even a delayed Redis notification with a future deadline cannot reopen betting.
+    await aviator_games._aviator_fanout_event({"t": kind, "rid": rid, "ends": now + 30000, "ts": now})
+    snapshot = aviator_games._postgres_personal_state(user_id)
+    display = next(m for m in messages if m["t"] == "state")
+    assert display["wagering_enabled"] is snapshot["wagering_enabled"] is enabled
+    assert display["ends_ts"] == snapshot["ends_ts"]
+    for message in [*messages, snapshot, aviator_games._me_msg(user_id), aviator_games._bets_msg()]:
+        assert (message["rid"], message["phase_seq"]) == (rid, seq)
+        assert message["phase"] == phase
+    assert aviator_games._postgres_personal_state(-1)["wagering_enabled"] is False
+    assert display["betting_closes_at_ms"] == (
+        now + remaining - BETTING_SAFETY_MARGIN_MS if state == "BETTING" and remaining else 0)
+    result = aviator_games._act(user_id, {"t": "bet", "round_id": rid, "slot": 1, "amount": "100",
+        "idempotency_key": _key()})
+    assert result["ok"] is enabled
+    with factory() as db:
+        assert db.query(WalletLedger).filter_by(user_id=user_id).count() == int(enabled)
+
+
+@pytest.mark.asyncio
+async def test_missing_round_and_late_betting_event_cannot_open_the_display(monkeypatch):
+    messages = []
+    async def capture(message):
+        messages.append(message)
+    monkeypatch.setattr(aviator_games, "_broadcast", capture)
+    await aviator_games._aviator_fanout_event({"t": "betting", "rid": 11, "ends": int(time.time()*1000) + 8000})
+    assert not any(message.get("wagering_enabled") for message in messages)
+
+
 def _seed_main_active_bet(factory, user_id, rid, *, panel=1, crash=Decimal("10.00"),
         started_at=None, status="active", auto_cashout=None):
     now = datetime.utcnow()
@@ -185,7 +237,7 @@ def _assert_cash_wallet_ledger_balanced(db, user_id):
 
 def test_bet_in_betting_window_is_active_immediately(aviator_action_db):
     factory, user_id, rid = aviator_action_db
-    result = aviator_games._act(user_id, {"t": "bet", "slot": 1, "amount": "100",
+    result = aviator_games._act(user_id, {"t": "bet", "round_id": rid, "slot": 1, "amount": "100",
         "idempotency_key": _key()})
     assert result["ok"] and result["round_id"] == rid
     assert result["bet"]["status"] == "active"
@@ -204,7 +256,7 @@ def test_flight_bet_is_rejected_without_debit_or_bet_row(aviator_action_db):
         row = db.get(AviatorRedisRound, rid)
         row.state = "RUNNING"
         row.started_at_ms = int(time.time() * 1000)
-    result = aviator_games._act(user_id, {"t": "bet", "slot": 1, "amount": "100",
+    result = aviator_games._act(user_id, {"t": "bet", "round_id": rid, "slot": 1, "amount": "100",
         "idempotency_key": _key()})
     assert result["ok"] is False and result["reason_code"] == "BETTING_CLOSED"
     with factory() as db:
@@ -216,17 +268,17 @@ def test_flight_bet_is_rejected_without_debit_or_bet_row(aviator_action_db):
 
 def test_cancel_before_deadline_refunds_once_and_after_takeoff_is_rejected(aviator_action_db):
     factory, user_id, rid = aviator_action_db
-    bet = aviator_games._act(user_id, {"t": "bet", "slot": 1, "amount": "100",
+    bet = aviator_games._act(user_id, {"t": "bet", "round_id": rid, "slot": 1, "amount": "100",
         "idempotency_key": _key()})
     cancel_key = _key()
-    request = {"t": "cancel", "slot": 1, "idempotency_key": cancel_key}
+    request = {"t": "cancel", "round_id": rid, "slot": 1, "idempotency_key": cancel_key}
     first = aviator_games._act(user_id, request)
     replay = aviator_games._act(user_id, request)
     assert first["ok"] and first == replay and first["refunded"] == 100.0
     with factory.begin() as db:
         row = db.get(AviatorRedisRound, rid)
         row.state, row.started_at_ms = "RUNNING", int(time.time() * 1000)
-    late = aviator_games._act(user_id, {"t": "cancel", "slot": 1, "idempotency_key": _key()})
+    late = aviator_games._act(user_id, {"t": "cancel", "round_id": rid, "slot": 1, "idempotency_key": _key()})
     assert late["ok"] is False and late["reason_code"] == "BETTING_CLOSED"
     with factory() as db:
         wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()
@@ -239,7 +291,7 @@ def test_cancel_before_deadline_refunds_once_and_after_takeoff_is_rejected(aviat
 
 def test_cancel_and_engine_takeoff_race_never_refunds_after_deadline(aviator_action_db):
     factory, user_id, rid = aviator_action_db
-    bet = aviator_games._act(user_id, {"t": "bet", "slot": 1, "amount": "100",
+    bet = aviator_games._act(user_id, {"t": "bet", "round_id": rid, "slot": 1, "amount": "100",
         "idempotency_key": _key()})
     with factory.begin() as db:
         row = db.get(AviatorRedisRound, rid)
@@ -254,7 +306,7 @@ def test_cancel_and_engine_takeoff_race_never_refunds_after_deadline(aviator_act
     def cancel_bet():
         barrier.wait()
         time.sleep(0.2)
-        return aviator_games._act(user_id, {"t": "cancel", "slot": 1, "idempotency_key": _key()})
+        return aviator_games._act(user_id, {"t": "cancel", "round_id": rid, "slot": 1, "idempotency_key": _key()})
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         start_future = pool.submit(start_flight)
@@ -273,8 +325,8 @@ def test_cancel_and_engine_takeoff_race_never_refunds_after_deadline(aviator_act
         assert wallet.cash_balance == Decimal("9900.00") and refunds == 0
 
 def test_parallel_duplicate_bets_return_same_idempotent_result(aviator_action_db):
-    _factory, user_id, _rid = aviator_action_db
-    request = {"t": "bet", "slot": 1, "amount": "100", "idempotency_key": _key()}
+    _factory, user_id, rid = aviator_action_db
+    request = {"t": "bet", "round_id": rid, "slot": 1, "amount": "100", "idempotency_key": _key()}
     with ThreadPoolExecutor(max_workers=8) as pool:
         results = list(pool.map(lambda _: aviator_games._act(user_id, request), range(8)))
     assert all(result == results[0] and result["ok"] for result in results)
@@ -526,7 +578,7 @@ def test_redis_down_does_not_block_database_bet(aviator_action_db, monkeypatch):
     monkeypatch.setattr(aviator_games.ws_manager, "_redis", RedisDown())
     assert asyncio.run(aviator_games._read_cached_round_state()) is None
     _factory, user_id, rid = aviator_action_db
-    result = aviator_games._act(user_id, {"t": "bet", "slot": 1, "amount": "100",
+    result = aviator_games._act(user_id, {"t": "bet", "round_id": rid, "slot": 1, "amount": "100",
         "idempotency_key": _key()}, state_hint=None)
     assert result["ok"] and result["round_id"] == rid
     assert result["bet"]["status"] == "active"

@@ -238,7 +238,7 @@ async def running_stack_repro():
         uid, token = account(f"{wanted}-{transport}")
         rid = await wait_phase(wanted)
         slot = 1 if transport == "http" else 2
-        payload = {"slot": slot, "amount": "5.00", "idempotency_key": uuid.uuid4().hex + "aviator"}
+        payload = {"round_id": rid, "slot": slot, "amount": "5.00", "idempotency_key": uuid.uuid4().hex + "aviator"}
         if transport == "http":
             _, response = call("POST", "/api/aviator/bet", payload, token)
             result = (response or {}).get("data", {})
@@ -248,7 +248,7 @@ async def running_stack_repro():
         print("BET_RESULT", wanted, transport, json.dumps(result, sort_keys=True))
         lifecycle(uid, wanted + "-" + transport + "-after-bet")
         ledger(uid, wanted + "-" + transport + "-after-bet")
-        cancel_payload = {"slot": slot, "idempotency_key": uuid.uuid4().hex + "cancel"}
+        cancel_payload = {"round_id": rid, "slot": slot, "idempotency_key": uuid.uuid4().hex + "cancel"}
         if transport == "http":
             _, cancel_response = call("POST", "/api/aviator/cancel", cancel_payload, token)
             cancel_result = (cancel_response or {}).get("data", {})
@@ -264,7 +264,7 @@ async def running_stack_repro():
         rid = await wait_phase("BETTING")
         key = uuid.uuid4().hex + "cashout"
         _, bet_response = call("POST", "/api/aviator/bet", {
-            "slot": 1, "amount": "5.00", "idempotency_key": key}, token)
+            "round_id": rid, "slot": 1, "amount": "5.00", "idempotency_key": key}, token)
         bet_result = (bet_response or {}).get("data", {})
         ledger(uid, "cashout-attempt-after-bet")
         if not bet_result.get("ok"):
@@ -295,7 +295,7 @@ async def losing_bet_repro():
     rid = await wait_phase("BETTING")
     key = uuid.uuid4().hex + "loss"
     _, response = call("POST", "/api/aviator/bet", {
-        "slot": 1, "amount": "5.00", "idempotency_key": key}, token)
+        "round_id": rid, "slot": 1, "amount": "5.00", "idempotency_key": key}, token)
     result = (response or {}).get("data", {})
     print("LOSING_BET_RESULT", json.dumps(result, sort_keys=True))
     lifecycle(uid, "loss-after-bet")

@@ -1,5 +1,6 @@
 local rid, start_ts, crash_ts = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3])
 local epoch = tonumber(ARGV[6])
+local transition = cjson.decode(ARGV[7])
 if redis.call('GET', KEYS[5]) ~= ARGV[5] or
    tonumber(redis.call('GET', KEYS[6]) or '0') ~= epoch or
    tonumber(redis.call('HGET', KEYS[1], 'epoch') or '0') > epoch then
@@ -21,10 +22,11 @@ for i=1,#entries,2 do
     redis.call('HSET', KEYS[2], entries[i], cjson.encode(bet))
     promoted = promoted + 1
     redis.call('PUBLISH', KEYS[4], cjson.encode({t='promote', u=tonumber(bet.user_id),
-      p=tonumber(bet.panel), rid=rid, status='active'}))
+      p=tonumber(bet.panel), rid=rid, phase=transition.phase, phase_seq=transition.phase_seq, status='active'}))
   end
 end
-local event = cjson.encode({t='start', rid=rid, ts=start_ts, k=tonumber(ARGV[4])})
+transition.t, transition.ts, transition.k = 'start', start_ts, tonumber(ARGV[4])
+local event = cjson.encode(transition)
 redis.call('PUBLISH', KEYS[4], event)
 local persisted = cjson.encode({op='round_start', rid=rid, started_at_ms=start_ts,
   crash_at_ms=crash_ts, growth=tonumber(ARGV[4]), epoch=epoch,

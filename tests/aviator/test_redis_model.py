@@ -38,7 +38,7 @@ def test_bet_cancel_and_cashout_each_use_one_atomic_evalsha():
     run_immediate(ar.preload_scripts(redis))
     run_immediate(ar.place_bet(redis, user_id=4, panel=1, amount_minor=1250,
         request_key="request-bet"))
-    run_immediate(ar.cancel_bet(redis, user_id=4, panel=1, request_key="request-cancel"))
+    run_immediate(ar.cancel_bet(redis, user_id=4, panel=1, round_id=5, request_key="request-cancel"))
     run_immediate(ar.cashout(redis, user_id=4, panel=1, round_id=5,
         request_key="request-cash", growth_rate=0.1))
     assert len(redis.calls) == 3

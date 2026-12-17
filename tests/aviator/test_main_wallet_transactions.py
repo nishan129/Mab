@@ -34,7 +34,7 @@ def main_wallet_player(monkeypatch):
     monkeypatch.setattr(aviator_games, "_check_rate_limit", lambda *_args: None)
     monkeypatch.setattr(aviator_games.settings, "AVIATOR_WALLET_MODE", "main")
     # Aviator round IDs map to PostgreSQL INTEGER, not BIGINT.
-    rid = 1 + (uuid.uuid4().int % 2_000_000_000)
+    rid = 2 + (uuid.uuid4().int % 2_000_000_000)
     class RedisRoundSnapshot:
         """Keep legacy registration-helper tests isolated from a real Redis service."""
         async def get(self, _key):
@@ -155,7 +155,7 @@ def test_http_state_and_websocket_snapshot_use_main_cash_without_any_bet(main_wa
 
 
 def test_guests_have_no_balance_and_new_users_get_no_legacy_wallet(main_wallet_player, monkeypatch):
-    _factory, user_id, _rid = main_wallet_player
+    _factory, user_id, rid = main_wallet_player
     monkeypatch.setattr(aviator_games.asyncio, "to_thread", _inline_to_thread)
 
     async def guest_snapshot(_redis, user_id):
@@ -167,7 +167,7 @@ def test_guests_have_no_balance_and_new_users_get_no_legacy_wallet(main_wallet_p
     assert "balance" not in snapshot
     assert snapshot["wagering_enabled"] is False
     wager = _finish_without_event_loop(aviator_games._route_player_money_action(-123, {
-        "t": "bet", "slot": 1, "amount": "10", "idempotency_key": _key()
+        "t": "bet", "round_id": rid, "slot": 1, "amount": "10", "idempotency_key": _key()
     }))
     assert wager["ok"] is False
     with _factory() as db:
@@ -186,18 +186,18 @@ def test_bet_cancel_and_cashout_responses_match_main_cash(main_wallet_player, mo
 
     bet_key = _key()
     bet = _finish_without_event_loop(aviator_games._route_player_money_action(user_id, {
-        "t": "bet", "slot": 1, "amount": "100", "idempotency_key": bet_key
+        "t": "bet", "round_id": rid, "slot": 1, "amount": "100", "idempotency_key": bet_key
     }))
     assert_balance(bet)
     cancel = _finish_without_event_loop(aviator_games._route_player_money_action(user_id, {
-        "t": "cancel", "slot": 1, "idempotency_key": _key()
+        "t": "cancel", "round_id": rid, "slot": 1, "idempotency_key": _key()
     }))
     assert_balance(cancel)
     with factory() as db:
         assert db.execute(select(Wallet.cash_balance).where(Wallet.user_id == user_id)).scalar_one() == Decimal("10000.00")
 
     second_bet = _finish_without_event_loop(aviator_games._route_player_money_action(user_id, {
-        "t": "bet", "slot": 2, "amount": "100", "idempotency_key": _key()
+        "t": "bet", "round_id": rid, "slot": 2, "amount": "100", "idempotency_key": _key()
     }))
     assert_balance(second_bet)
     target_round = second_bet["round_id"]
@@ -227,7 +227,7 @@ def test_bet_during_betting_window_is_active_immediately_and_debits_once(
     factory, user_id, round_id = main_wallet_player
     key = _key()
     result = aviator_games._main_bet_cancel_transaction(user_id, {
-        "t": "bet", "slot": 1, "amount": "100", "idempotency_key": key
+        "t": "bet", "round_id": round_id, "slot": 1, "amount": "100", "idempotency_key": key
     })
     assert result["ok"] and result["bet"]["round_id"] == round_id
     assert result["bet"]["status"] == "active" and result["balance"] == 9900.0
@@ -249,7 +249,7 @@ def test_bet_during_running_round_is_rejected_without_money_or_bet_row(main_wall
         state.started_at_ms = int(time.time() * 1000) - 1000
     key = _key()
     result = aviator_games._main_bet_cancel_transaction(user_id, {
-        "t": "bet", "slot": 1, "amount": "100", "idempotency_key": key
+        "t": "bet", "round_id": round_id, "slot": 1, "amount": "100", "idempotency_key": key
     })
     assert result["ok"] is False and result["reason_code"] == "BETTING_CLOSED"
     assert result["error"] == "Betting is closed. Place your bet in the next betting window."
@@ -262,9 +262,9 @@ def test_bet_during_running_round_is_rejected_without_money_or_bet_row(main_wall
 
 
 def test_twenty_concurrent_new_bets_with_same_key_write_one_debit(main_wallet_player):
-    factory, user_id, _round_id = main_wallet_player
+    factory, user_id, round_id = main_wallet_player
     key = _key()
-    payload = {"t": "bet", "slot": 1, "amount": "100.00", "idempotency_key": key}
+    payload = {"t": "bet", "round_id": round_id, "slot": 1, "amount": "100.00", "idempotency_key": key}
     with ThreadPoolExecutor(max_workers=20) as pool:
         results = list(pool.map(lambda _index: aviator_games._main_bet_cancel_transaction(
             user_id, payload), range(20)))
@@ -279,7 +279,7 @@ def test_twenty_concurrent_new_bets_with_same_key_write_one_debit(main_wallet_pl
 
 
 def test_twenty_concurrent_bets_cannot_spend_same_wallet_twice(main_wallet_player):
-    factory, user_id, _round_id = main_wallet_player
+    factory, user_id, round_id = main_wallet_player
     with factory.begin() as db:
         wallet = db.query(Wallet).filter_by(user_id=user_id).one()
         wallet.cash_balance = Decimal("9000.00")
@@ -288,7 +288,7 @@ def test_twenty_concurrent_bets_cannot_spend_same_wallet_twice(main_wallet_playe
             entry_type=WalletEntryType.DEPOSIT.value, amount=Decimal("9000.00"),
             balance_before=Decimal("0.00"), balance_after=Decimal("9000.00"),
             idempotency_key="aviator-concurrency-opening-" + _key()))
-    payloads = [{"t": "bet", "slot": 1 + index % 2, "amount": "5000.00",
+    payloads = [{"t": "bet", "round_id": round_id, "slot": 1 + index % 2, "amount": "5000.00",
         "idempotency_key": _key()} for index in range(20)]
     locked_wallet_selects = []
     def observe_wallet_lock(_conn, _cursor, statement, _params, _context, _many):
@@ -325,7 +325,7 @@ def test_bet_at_takeoff_races_on_the_locked_round_and_never_debits_without_activ
         row = db.get(AviatorRedisRound, round_id)
         row.betting_ends_at_ms = int(time.time() * 1000) + 200
     time.sleep(0.25)
-    payload = {"t": "bet", "slot": 2, "amount": "100", "idempotency_key": _key()}
+    payload = {"t": "bet", "round_id": round_id, "slot": 2, "amount": "100", "idempotency_key": _key()}
     with ThreadPoolExecutor(max_workers=2) as pool:
         barrier = threading.Barrier(2)
         def start():
@@ -539,12 +539,12 @@ async def test_engine_restart_crashes_expired_round_once_and_projects_main_bet_l
 
 
 def test_new_money_path_cancel_replay_and_different_key_refund_once(main_wallet_player):
-    factory, user_id, _round_id = main_wallet_player
+    factory, user_id, round_id = main_wallet_player
     bet = aviator_games._main_bet_cancel_transaction(user_id, {
-        "t": "bet", "slot": 1, "amount": "100", "idempotency_key": _key()
+        "t": "bet", "round_id": round_id, "slot": 1, "amount": "100", "idempotency_key": _key()
     })
     key = _key()
-    request = {"t": "cancel", "slot": 1, "idempotency_key": key}
+    request = {"t": "cancel", "round_id": round_id, "slot": 1, "idempotency_key": key}
     first = aviator_games._main_bet_cancel_transaction(user_id, request)
     replay = aviator_games._main_bet_cancel_transaction(user_id, request)
     again = aviator_games._main_bet_cancel_transaction(user_id,
@@ -561,13 +561,13 @@ def test_new_money_path_cancel_replay_and_different_key_refund_once(main_wallet_
 def test_cancelled_slot_cannot_be_reused_in_same_round(main_wallet_player):
     factory, user_id, round_id = main_wallet_player
     placed = aviator_games._main_bet_cancel_transaction(user_id, {
-        "t": "bet", "slot": 1, "amount": "100", "idempotency_key": _key()
+        "t": "bet", "round_id": round_id, "slot": 1, "amount": "100", "idempotency_key": _key()
     })
     cancelled = aviator_games._main_bet_cancel_transaction(user_id, {
-        "t": "cancel", "slot": 1, "idempotency_key": _key()
+        "t": "cancel", "round_id": round_id, "slot": 1, "idempotency_key": _key()
     })
     again = aviator_games._main_bet_cancel_transaction(user_id, {
-        "t": "bet", "slot": 1, "amount": "100", "idempotency_key": _key()
+        "t": "bet", "round_id": round_id, "slot": 1, "amount": "100", "idempotency_key": _key()
     })
     assert placed["ok"] and cancelled["ok"] and again["ok"] is False
     assert "already exists" in again["error"]
@@ -584,9 +584,9 @@ def test_cancelled_slot_cannot_be_reused_in_same_round(main_wallet_player):
 
 @pytest.mark.parametrize("amount", ["0", "-1", "0.99", "5000.01", "not-money"])
 def test_new_money_path_rejects_invalid_bet_amount_without_writes(main_wallet_player, amount):
-    factory, user_id, _round_id = main_wallet_player
+    factory, user_id, round_id = main_wallet_player
     result = aviator_games._main_bet_cancel_transaction(user_id, {
-        "t": "bet", "slot": 1, "amount": amount, "idempotency_key": _key()
+        "t": "bet", "round_id": round_id, "slot": 1, "amount": amount, "idempotency_key": _key()
     })
     assert result["ok"] is False
     with factory() as db:
@@ -597,16 +597,16 @@ def test_new_money_path_rejects_invalid_bet_amount_without_writes(main_wallet_pl
 
 
 def test_new_money_path_same_key_replay_and_payload_mismatch(main_wallet_player):
-    factory, user_id, _round_id = main_wallet_player
+    factory, user_id, round_id = main_wallet_player
     key = _key()
     first = aviator_games._main_bet_cancel_transaction(user_id, {
-        "t": "bet", "slot": 1, "amount": "100", "idempotency_key": key
+        "t": "bet", "round_id": round_id, "slot": 1, "amount": "100", "idempotency_key": key
     })
     replay = aviator_games._main_bet_cancel_transaction(user_id, {
-        "t": "bet", "slot": 1, "amount": Decimal("100.00"), "idempotency_key": key
+        "t": "bet", "round_id": round_id, "slot": 1, "amount": Decimal("100.00"), "idempotency_key": key
     })
     mismatch = aviator_games._main_bet_cancel_transaction(user_id, {
-        "t": "bet", "slot": 1, "amount": "101", "idempotency_key": key
+        "t": "bet", "round_id": round_id, "slot": 1, "amount": "101", "idempotency_key": key
     })
     assert first["ok"] and replay == first
     assert mismatch["ok"] is False and "different action" in mismatch["error"]
@@ -618,11 +618,11 @@ def test_new_money_path_same_key_replay_and_payload_mismatch(main_wallet_player)
 
 
 def test_guest_account_cannot_wager_on_new_money_path(main_wallet_player):
-    factory, user_id, _round_id = main_wallet_player
+    factory, user_id, round_id = main_wallet_player
     with factory.begin() as db:
         db.get(User, user_id).is_guest = True
     result = aviator_games._main_bet_cancel_transaction(user_id, {
-        "t": "bet", "slot": 1, "amount": "10", "idempotency_key": _key()
+        "t": "bet", "round_id": round_id, "slot": 1, "amount": "10", "idempotency_key": _key()
     })
     assert result["ok"] is False and "not eligible" in result["error"].lower()
     with factory() as db:
@@ -657,6 +657,116 @@ def _assert_wallet_matches_flow(factory, user_id, *, expected_balance):
         assert db.get(AviatorRedisWallet, user_id) is None
 
 
+def _socket_reply(socket, action, payload):
+    request_id = payload["idempotency_key"]
+    socket.send_json({"t": action, "request_id": request_id, **payload})
+    response = socket.receive_json()
+    while response.get("request_id") != request_id:
+        response = socket.receive_json()
+    return response
+
+
+@pytest.mark.parametrize("transport", ["http", "ws"])
+@pytest.mark.parametrize("action", ["bet", "cancel"])
+def test_stale_round_cannot_change_current_slot_or_wallet(
+        main_wallet_player, client, monkeypatch, transport, action):
+    from types import SimpleNamespace
+    factory, user_id, current = main_wallet_player
+    monkeypatch.setattr(aviator_games.ws_manager, "_redis", None)
+    client.app.dependency_overrides[aviator_games.get_current_user] = lambda: SimpleNamespace(
+        id=user_id, is_guest=False, auth_family_id=None)
+    if action == "cancel":
+        placed = aviator_games._main_bet_cancel_transaction(user_id, {
+            "t": "bet", "slot": 1, "round_id": current, "amount": 100, "idempotency_key": _key()})
+        assert placed["ok"]
+    payload = {"slot": 1, "round_id": current - 1, "idempotency_key": _key()}
+    if action == "bet":
+        payload["amount"] = 100
+    if transport == "http":
+        response = client.post(f"/api/aviator/{action}", json=payload).json()
+        assert response["status"] == 409, response
+        assert response["messageCode"] == "ROUND_MISMATCH"
+    else:
+        ticket = client.get("/api/aviator/ws-ticket").json()["data"]["ticket"]
+        with client.websocket_connect(f"/ws/aviator?ticket={ticket}") as socket:
+            response = _socket_reply(socket, action, payload)
+            assert response["t"] == "err", response
+    assert response["data"]["reason_code"] == "ROUND_MISMATCH"
+    with factory() as db:
+        expected = 1 if action == "cancel" else 0
+        bets = db.query(AviatorBet).filter_by(user_id=user_id).all()
+        assert len(bets) == expected and all(b.status == "active" for b in bets)
+        assert db.query(AviatorAction).filter_by(user_id=user_id).count() == expected
+        assert db.query(WalletLedger).filter_by(user_id=user_id).count() == expected
+        assert db.query(Wallet).filter_by(user_id=user_id).one().cash_balance == 10000 - expected * 100
+
+
+def test_http_fallback_replays_socket_bet_and_cancel_only_for_original_round(
+        main_wallet_player, client, monkeypatch):
+    from types import SimpleNamespace
+    factory, user_id, rid = main_wallet_player
+    monkeypatch.setattr(aviator_games.ws_manager, "_redis", None)
+    client.app.dependency_overrides[aviator_games.get_current_user] = lambda: SimpleNamespace(
+        id=user_id, is_guest=False, auth_family_id=None)
+    ticket = client.get("/api/aviator/ws-ticket").json()["data"]["ticket"]
+    with client.websocket_connect(f"/ws/aviator?ticket={ticket}") as socket:
+        for action in ("bet", "cancel"):
+            payload = {"round_id": rid, "slot": 1, "idempotency_key": _key()}
+            if action == "bet":
+                payload["amount"] = 100
+            ack = _socket_reply(socket, action, payload)
+            assert ack["t"] == "ack" and ack["data"]["round_id"] == rid
+            replay = client.post(f"/api/aviator/{action}", json=payload).json()
+            assert replay["data"] == ack["data"]
+            conflict = client.post(f"/api/aviator/{action}", json=dict(payload, round_id=rid + 1)).json()
+            assert conflict["status"] == 409 and conflict["messageCode"] == "IDEMPOTENCY_CONFLICT"
+    with factory() as db:
+        entries = db.query(WalletLedger).filter_by(user_id=user_id).order_by(WalletLedger.id).all()
+        assert [entry.amount for entry in entries] == [-100, 100]
+        assert db.query(Wallet).filter_by(user_id=user_id).one().cash_balance == 10000
+
+
+@pytest.mark.parametrize("action", ["bet", "cancel"])
+def test_round_bound_replay_and_key_conflict_after_rollover(main_wallet_player, action):
+    factory, user_id, rid = main_wallet_player
+    transact = aviator_games._main_bet_cancel_transaction
+    request = {"t": "bet", "slot": 1, "round_id": rid, "amount": 100, "idempotency_key": _key()}
+    first = transact(user_id, request)
+    assert first["ok"]
+    if action == "cancel":
+        request = {"t": "cancel", "slot": 1, "round_id": rid, "idempotency_key": _key()}
+        first = transact(user_id, request)
+        assert first["ok"]
+    assert transact(user_id, request) == first
+    with factory.begin() as db:
+        db.get(AviatorRedisRound, rid).state = "CRASHED"
+        db.add(AviatorRedisRound(round_id=rid + 1, server_seed_hash="b" * 64,
+            client_seed="next", nonce=rid + 1, crash_point=Decimal("2.00"),
+            state="BETTING", betting_ends_at_ms=int(time.time() * 1000) + 30_000))
+    assert transact(user_id, request) == first
+    conflict = transact(user_id, dict(request, round_id=rid + 1))
+    assert not conflict["ok"] and conflict["reason_code"] == "IDEMPOTENCY_CONFLICT", conflict
+    with factory() as db:
+        entries = db.query(WalletLedger).filter_by(user_id=user_id).order_by(WalletLedger.id).all()
+        types = [WalletEntryType.AVIATOR_BET_DEBIT.value]
+        if action == "cancel":
+            types.append(WalletEntryType.AVIATOR_BET_REFUND.value)
+        assert [row.entry_type for row in entries] == types
+        assert db.query(Wallet).filter_by(user_id=user_id).one().cash_balance == first["balance"]
+        assert db.query(AviatorBet).filter_by(user_id=user_id).one().round_id == rid
+
+
+def test_missing_round_cannot_default_to_latest(main_wallet_player):
+    factory, user_id, _ = main_wallet_player
+    for action in ("bet", "cancel"):
+        result = aviator_games._main_bet_cancel_transaction(user_id, {
+            "t": action, "slot": 1, "amount": 100, "idempotency_key": _key()})
+        assert not result["ok"] and result["reason_code"] == "ROUND_MISMATCH", result
+    with factory() as db:
+        assert db.query(WalletLedger).filter_by(user_id=user_id).count() == 0
+        assert db.query(AviatorBet).filter_by(user_id=user_id).count() == 0
+
+
 def test_http_bet_cashout_flow_uses_postgres_when_redis_is_unreachable(
         main_wallet_player, client, monkeypatch, caplog):
     factory, user_id, round_id = main_wallet_player
@@ -683,7 +793,7 @@ def test_http_bet_cashout_flow_uses_postgres_when_redis_is_unreachable(
 
     bet_key = _key()
     bet_response = client.post("/api/aviator/bet", json={
-        "slot": 1, "amount": 100, "idempotency_key": bet_key})
+        "round_id": round_id, "slot": 1, "amount": 100, "idempotency_key": bet_key})
     assert bet_response.status_code == 200, bet_response.text
     bet = bet_response.json()["data"]
     assert bet["ok"] and bet["balance"] == 9900.0
@@ -726,7 +836,7 @@ def test_websocket_bet_cashout_flow_uses_postgres_when_redis_is_unreachable(
             record.getMessage() for record in caplog.records)
         assert snapshot["crash"] is None and snapshot["server_seed"] is None
         bet_key = _key()
-        socket.send_json({"t": "bet", "slot": 1, "amount": "100", "idempotency_key": bet_key})
+        socket.send_json({"t": "bet", "round_id": round_id, "slot": 1, "amount": "100", "idempotency_key": bet_key})
         bet_ack = socket.receive_json()
         while bet_ack.get("t") != "ack" or bet_ack.get("action") != "bet":
             bet_ack = socket.receive_json()
@@ -755,7 +865,7 @@ def test_bet_fails_before_debit_when_postgres_round_is_missing_or_has_no_deadlin
         else:
             db.get(AviatorRedisRound, round_id).betting_ends_at_ms = 0
     result = _finish_without_event_loop(aviator_games._route_player_money_action(user_id, {
-        "t": "bet", "slot": 1, "amount": "100.00", "idempotency_key": _key()
+        "t": "bet", "round_id": round_id, "slot": 1, "amount": "100.00", "idempotency_key": _key()
     }))
     assert result["ok"] is False and result["reason_code"] == "GAME_TEMPORARILY_UNAVAILABLE"
     with factory() as db:
@@ -777,7 +887,7 @@ def test_http_bet_returns_database_round_unavailable_before_debit(
     client.app.dependency_overrides[aviator_games.get_current_user] = lambda: SimpleNamespace(
         id=user_id, is_guest=False, auth_family_id=None)
     response = client.post("/api/aviator/bet", json={
-        "slot": 1, "amount": "100.00", "idempotency_key": _key()})
+        "round_id": round_id, "slot": 1, "amount": "100.00", "idempotency_key": _key()})
     assert response.status_code == 200
     assert response.json()["data"]["reason_code"] == "GAME_TEMPORARILY_UNAVAILABLE"
     assert "temporarily unavailable" in response.json()["data"]["error"].lower()

@@ -36,7 +36,7 @@ For the frontend, create `frontend/.env.local`:
 
 ```dotenv
 VITE_API_URL=http://localhost:8000
-VITE_WS_URL=ws://localhost:8000
+VITE_WS_URL=
 ```
 
 Then run:
@@ -47,7 +47,7 @@ npm install
 npm run dev
 ```
 
-When the frontend and backend are hosted separately, set `VITE_API_URL` to the backend HTTPS origin and `VITE_WS_URL` to the backend WebSocket origin (`wss://...`). These are build-time frontend variables; rebuild the frontend after changing them. For example, the Aviator HTTP API should resolve to `https://<backend-host>/api/aviator/...`, and the socket to `wss://<backend-host>/ws/aviator`. Configure the backend’s CORS allowlist and auth cookie domain/secure settings for the frontend origin in your existing deployment configuration.
+With these local settings, Aviator uses `ws://localhost:8000/ws/aviator`. For a separate frontend deployment, set `VITE_API_URL` to the public HTTPS origin of `sat-api`. Aviator requests its ticket there and connects to `/ws/aviator` on the same host over WSS. Keep `API_WEBSOCKET_ROUTES_ENABLED=true` on the API. Set `VITE_WS_URL` only for a dedicated generic `/ws` gateway. Rebuild the frontend after changing either variable. See the [endpoint settings and fallbacks](docs/phase6-hostname-cutover.md).
 
 ## Architecture
 
