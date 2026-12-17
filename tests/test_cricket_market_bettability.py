@@ -7,7 +7,7 @@ from app.core.exceptions import AppException
 from app.models.betting import Bet
 from app.models.cricket import CricketBet, CricketMatch
 from app.models.user import User
-from app.models.wallet import Wallet
+from app.models.wallet import Wallet, WalletLedger
 from app.services.cricket_service import CricketService
 
 
@@ -40,6 +40,7 @@ def make_cricket_fixture(db_session):
     yield make
 
     for user, wallet, match in created:
+        db_session.query(WalletLedger).filter_by(wallet_id=wallet.id).delete()
         cricket_bets = db_session.query(CricketBet).filter(CricketBet.match_id == match.id).all()
         for bet in cricket_bets:
             if bet.master_bet_id:
@@ -65,6 +66,39 @@ def _place(session, match, user_id, odds, *, market_type="MATCH_WINNER", bet_typ
         idempotency_key=uuid4().hex,
         bet_type=bet_type,
     )
+
+
+@pytest.mark.parametrize("outcome", ["win", "void", "loss"])
+def test_cricket_ledger_per_bucket_on_stake_and_settlement(make_cricket_fixture, db_session, outcome):
+    user, wallet, match = make_cricket_fixture()
+    wallet.cash_balance, wallet.bonus_balance = 60, 40
+    db_session.commit()
+    market = CricketService.get_match_by_id(db_session, match.id)["markets"]["matchWinner"]
+    key = uuid4().hex
+    args = (db_session, user.id, match.id, "MATCH_WINNER", match.home_code,
+            market["exchangeQuotes"]["home"]["back"], 100, key)
+    result = CricketService.place_bet(*args)
+    assert CricketService.place_bet(*args)["betId"] == result["betId"]
+    winner = match.home_code if outcome == "win" else match.away_code
+    def settle():
+        return CricketService._settle_market(db_session, match, "MATCH_WINNER", winner, void=outcome == "void")
+
+    assert len(settle()) == 1
+    assert settle() == []
+    db_session.commit()
+    assert settle() == []
+    rows = db_session.query(WalletLedger).filter_by(wallet_id=wallet.id).order_by(WalletLedger.id).all()
+    expected = [("BET_DEBIT", "cash_balance", -60), ("BET_DEBIT", "bonus_balance", -40)]
+    if outcome == "void":
+        expected += [("BET_REFUND", "cash_balance", 60), ("BET_REFUND", "bonus_balance", 40)]
+    elif outcome == "win":
+        payout = db_session.get(CricketBet, result["betId"]).win_amount
+        assert payout > 100
+        expected.append(("BET_PAYOUT", "cash_balance", payout))
+    assert [(r.entry_type, r.field, r.amount) for r in rows] == expected
+    assert all(r.idempotency_key and r.reference_type == "CRICKET_BET"
+               and r.reference_id == str(result["betId"]) for r in rows)
+    assert wallet.cash_balance + wallet.bonus_balance == 100 + sum(r.amount for r in rows)
 
 
 @pytest.mark.parametrize("bet_type", ["BACK", "LAY"])

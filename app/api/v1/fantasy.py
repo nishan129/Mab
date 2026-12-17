@@ -52,8 +52,9 @@ def join_fantasy_contest(
 
 @router.post("/api/og/game/dream11/free-pass/spin")
 def spin_free_pass(
+    idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    result = FantasyService.spin_free_pass(db, current_user.id)
+    result = FantasyService.spin_free_pass(db, current_user.id, idempotency_key)
     return success_response(data=result)

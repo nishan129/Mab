@@ -1,9 +1,10 @@
 from datetime import datetime
+from decimal import Decimal
 from sqlalchemy.orm import Session
 from app.database import engine, Base, SessionLocal
 from app.init_seed import seed_database
 from app.models.user import User
-from app.models.wallet import Wallet
+from app.services.wallet_ledger_service import WalletLedgerService
 from app.services.auth_service import AuthService
 from app.services.wallet_service import WalletService
 from app.services.lottery_service import LotteryService
@@ -28,9 +29,11 @@ def test_bdg_features():
         print(f"Logged in Player ID: {user_id}, Initial Balance: ₹{player.info.balance:.2f}")
 
         # Top up wallet for testing if balance is low
-        wallet = db.query(Wallet).filter(Wallet.user_id == user_id).first()
+        wallet = WalletLedgerService.lock_for_user(db, user_id)
         if wallet.cash_balance < 1000:
-            wallet.cash_balance = 5000.00
+            reference = f"{user_id}:{wallet.balance_version}"
+            WalletLedgerService.credit(db, wallet.id, "cash_balance", Decimal("5000.00") - wallet.cash_balance,
+                "DEPOSIT", f"verify:{reference}", "TEST_TOPUP", reference)
             db.commit()
             print(f"Updated Wallet Balance to: ₹{wallet.cash_balance:.2f}")
 

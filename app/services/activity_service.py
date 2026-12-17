@@ -6,7 +6,10 @@ from sqlalchemy.orm import Session
 from sqlalchemy import select
 
 from app.models.activity import DailyAttendance, GiftCode, UserGiftRedemption
-from app.models.wallet import Wallet
+from app.models.user import User
+from app.models.wallet import WalletEntryType
+from app.services.idempotency_service import execute_wallet_command
+from app.services.wallet_ledger_service import WalletLedgerService
 from app.schemas.activity import AttendanceStatusResponse, CheckInResponse, SpinWheelResponse, RedeemCodeResponse
 from app.core.exceptions import BadRequestException
 
@@ -50,7 +53,10 @@ class ActivityService:
     @classmethod
     def check_in(cls, session: Session, user_id: int) -> CheckInResponse:
         today = date.today()
-        stmt = select(DailyAttendance).where(DailyAttendance.user_id == user_id)
+        # Serialize the first check-in too, when there is no attendance row to lock.
+        session.execute(select(User.id).where(User.id == user_id).with_for_update())
+        stmt = (select(DailyAttendance).where(DailyAttendance.user_id == user_id)
+                .with_for_update().execution_options(populate_existing=True))
         att = session.execute(stmt).scalars().first()
 
         if att and att.last_checkin_date == today:
@@ -68,13 +74,11 @@ class ActivityService:
 
         reward = ATTENDANCE_REWARDS[att.streak_days - 1]
         reward_dec = Decimal(str(reward))
-        att.total_claimed_bonus += reward_dec
-
-        # Credit wallet bonus
-        w_stmt = select(Wallet).where(Wallet.user_id == user_id)
-        wallet = session.execute(w_stmt).scalars().first()
-        if wallet:
-            wallet.bonus_balance += reward_dec
+        att.total_claimed_bonus = (att.total_claimed_bonus or Decimal(0)) + reward_dec
+        wallet = WalletLedgerService.lock_for_user(session, user_id)
+        reference = f"{user_id}:{today.isoformat()}"
+        WalletLedgerService.credit(session, wallet.id, "bonus_balance", reward_dec,
+            WalletEntryType.BONUS_CREDIT, f"attendance:{reference}", "ATTENDANCE", reference)
 
         session.commit()
         session.refresh(wallet)
@@ -87,7 +91,7 @@ class ActivityService:
         )
 
     @classmethod
-    def spin_wheel(cls, session: Session, user_id: int) -> SpinWheelResponse:
+    def spin_wheel(cls, session: Session, user_id: int, idempotency_key: str | None = None) -> SpinWheelResponse:
         prizes = [
             {"index": 0, "amount": 5.0, "title": "₹5 Bonus"},
             {"index": 1, "amount": 10.0, "title": "₹10 Bonus"},
@@ -98,28 +102,25 @@ class ActivityService:
         ]
         # Weighted random
         weights = [45, 30, 15, 7, 2.5, 0.5]
-        chosen = random.choices(prizes, weights=weights, k=1)[0]
+        def draw(reference: str):
+            chosen = random.choices(prizes, weights=weights, k=1)[0]
+            wallet = WalletLedgerService.lock_for_user(session, user_id)
+            WalletLedgerService.credit(session, wallet.id, "cash_balance", Decimal(str(chosen["amount"])),
+                WalletEntryType.BONUS_CREDIT, f"wheel:{reference}", "WHEEL_SPIN", reference)
+            return SpinWheelResponse(
+                prizeIndex=chosen["index"], rewardAmount=chosen["amount"],
+                balance=float(wallet.cash_balance + wallet.bonus_balance), rewardTitle=chosen["title"]
+            ).model_dump()
 
-        w_stmt = select(Wallet).where(Wallet.user_id == user_id)
-        wallet = session.execute(w_stmt).scalars().first()
-        if wallet:
-            wallet.cash_balance += Decimal(str(chosen["amount"]))
-
-        session.commit()
-        session.refresh(wallet)
-
-        return SpinWheelResponse(
-            prizeIndex=chosen["index"],
-            rewardAmount=chosen["amount"],
-            balance=float(wallet.cash_balance + wallet.bonus_balance),
-            rewardTitle=chosen["title"]
-        )
+        result = execute_wallet_command(session, user_id, "/api/v1/activity/spin-wheel",
+                                        idempotency_key, {}, draw)
+        return SpinWheelResponse.model_validate(result)
 
     @classmethod
     def redeem_code(cls, session: Session, user_id: int, code_str: str) -> RedeemCodeResponse:
         code_clean = code_str.strip().upper()
         stmt = select(GiftCode).where(GiftCode.code == code_clean, GiftCode.is_active == True)
-        gift = session.execute(stmt).scalars().first()
+        gift = session.execute(stmt.with_for_update().execution_options(populate_existing=True)).scalars().first()
         if not gift:
             raise BadRequestException("Invalid or expired gift redemption code")
 
@@ -144,11 +145,10 @@ class ActivityService:
         gift.used_count += 1
         session.add(redemption)
 
-        # Credit wallet
-        w_stmt = select(Wallet).where(Wallet.user_id == user_id)
-        wallet = session.execute(w_stmt).scalars().first()
-        if wallet:
-            wallet.bonus_balance += gift.reward_amount
+        wallet = WalletLedgerService.lock_for_user(session, user_id)
+        reference = f"{user_id}:{gift.id}"
+        WalletLedgerService.credit(session, wallet.id, "bonus_balance", gift.reward_amount,
+            WalletEntryType.BONUS_CREDIT, f"gift:{reference}", "GIFT_CODE", reference)
 
         session.commit()
         session.refresh(wallet)

@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -37,10 +37,11 @@ def daily_checkin(
 
 @router.post("/spin-wheel")
 def spin_lucky_wheel(
+    idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    res = ActivityService.spin_wheel(db, current_user.id)
+    res = ActivityService.spin_wheel(db, current_user.id, idempotency_key)
     return success_response(data=res.model_dump(), message=f"You won {res.rewardTitle}!")
 
 

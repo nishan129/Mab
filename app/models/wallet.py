@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 from sqlalchemy import Column, BigInteger, Numeric, Integer, DateTime, ForeignKey, Index, String, Text, UniqueConstraint, CheckConstraint, text
 from sqlalchemy.orm import relationship
@@ -36,6 +36,13 @@ class Wallet(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     user = relationship("User", back_populates="wallet")
+
+    @property
+    def balance_version(self) -> int:
+        """UTC microseconds from the wallet row, safe as a JavaScript integer."""
+        if self.updated_at is None:
+            return 0
+        return (self.updated_at - datetime(1970, 1, 1)) // timedelta(microseconds=1)
 
     @property
     def total_balance(self) -> float:
@@ -122,6 +129,19 @@ class WalletHold(Base):
         CheckConstraint("amount > 0", name="ck_wallet_holds_positive_amount"),
         CheckConstraint("status IN ('ACTIVE','SETTLED','RELEASED')", name="ck_wallet_holds_status"),
     )
+
+
+class WalletReconciliationProgress(Base):
+    """Single checkpoint shared by scheduled and restarted reconciliation workers."""
+    __tablename__ = "wallet_reconciliation_progress"
+
+    id = Column(Integer, primary_key=True, autoincrement=False)
+    cursor_wallet_id = Column(Integer, nullable=False, server_default="0")
+    pass_max_id = Column(Integer, nullable=True)
+    pass_total = Column(BigInteger, nullable=False, server_default="0")
+    pass_checked = Column(BigInteger, nullable=False, server_default="0")
+    last_full_pass_at = Column(DateTime(timezone=True), nullable=True)
+    __table_args__ = (CheckConstraint("id = 1", name="ck_wallet_reconciliation_singleton"),)
 
 
 class WalletTransaction(Base):

@@ -1,9 +1,12 @@
+from datetime import date
+from decimal import Decimal
 from typing import List, Dict, Any
 from sqlalchemy.orm import Session
 from sqlalchemy import select
 
 from app.models.vip import VipLevel, UserVipProgress
-from app.models.wallet import Wallet
+from app.models.wallet import WalletEntryType, WalletLedger
+from app.services.wallet_ledger_service import WalletLedgerService
 from app.schemas.vip import VipConfigItem, UserVipDetail
 from app.core.exceptions import BadRequestException
 
@@ -51,34 +54,39 @@ class VipService:
 
     @classmethod
     def claim_reward(cls, session: Session, user_id: int, reward_type: str) -> Dict[str, Any]:
-        stmt = select(UserVipProgress).where(UserVipProgress.user_id == user_id)
+        wallet = WalletLedgerService.lock_for_user(session, user_id)
+        stmt = select(UserVipProgress).where(UserVipProgress.user_id == user_id).with_for_update().execution_options(populate_existing=True)
         prog = session.execute(stmt).scalars().first()
         if not prog:
             raise BadRequestException("User VIP progress not found")
 
-        wallet_stmt = select(Wallet).where(Wallet.user_id == user_id)
-        wallet = session.execute(wallet_stmt).scalars().first()
-        if not wallet:
-            raise BadRequestException("User wallet not found")
-
-        claim_amt = 0.0
-        if reward_type == "UPGRADE":
-            claim_amt = float(prog.current_level * 100.0)
-        elif reward_type == "DAILY":
-            claim_amt = round(prog.current_level * 15.5, 2)
-            prog.daily_cashback_claimed = float(prog.daily_cashback_claimed) + claim_amt
-        elif reward_type == "MONTHLY":
-            claim_amt = round(prog.current_level * 50.0, 2)
-            prog.monthly_cashback_claimed = float(prog.monthly_cashback_claimed) + claim_amt
-        else:
+        today = date.today()
+        rewards = {
+            "UPGRADE": (str(prog.current_level), Decimal("100.00")),
+            "DAILY": (today.isoformat(), Decimal("15.50")),
+            "MONTHLY": (today.strftime("%Y-%m"), Decimal("50.00")),
+        }
+        if reward_type not in rewards:
             raise BadRequestException("Invalid reward type")
-
-        wallet.bonus_balance = float(wallet.bonus_balance) + claim_amt
+        period, rate = rewards[reward_type]
+        reference = f"{user_id}:{reward_type}:{period}"
+        key = f"vip:{reference}"
+        claim_amt = session.scalar(select(WalletLedger.amount).where(
+            WalletLedger.wallet_id == wallet.id, WalletLedger.field == "bonus_balance",
+            WalletLedger.idempotency_key == key))
+        if claim_amt is None:
+            claim_amt = prog.current_level * rate
+            WalletLedgerService.credit(session, wallet.id, "bonus_balance", claim_amt,
+                WalletEntryType.BONUS_CREDIT, key, "VIP_REWARD", reference)
+            if reward_type == "DAILY":
+                prog.daily_cashback_claimed += claim_amt
+            elif reward_type == "MONTHLY":
+                prog.monthly_cashback_claimed += claim_amt
         session.commit()
 
         return {
             "status": 200,
-            "claimedAmount": claim_amt,
+            "claimedAmount": float(claim_amt),
             "rewardType": reward_type,
             "message": f"Successfully claimed ₹{claim_amt:.2f} VIP bonus reward!"
         }

@@ -1,11 +1,11 @@
 import time
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy import select, delete
 
 from app.database import get_db
 from app.models.user import User, UserCredential
-from app.models.wallet import Wallet
+from app.services.wallet_service import WalletService
 from app.models.vip import UserVipProgress
 from app.models.inventory import UserBagItem, UserFavorite
 from app.schemas.common import success_response
@@ -165,20 +165,14 @@ def get_bag_items(
 
 @router.post("/get/gullak")
 def claim_gullak_piggy_bank(
+    idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    wallet_stmt = select(Wallet).where(Wallet.user_id == current_user.id)
-    wallet = db.execute(wallet_stmt).scalars().first()
-    if not wallet or float(wallet.gullak_balance) <= 0:
-        return success_response(data={"claimed": 0.0}, message="Gullak piggy bank is empty")
-
-    claimed = float(wallet.gullak_balance)
-    wallet.cash_balance = float(wallet.cash_balance) + claimed
-    wallet.gullak_balance = 0.00
-    db.commit()
-
-    return success_response(data={"claimed": claimed}, message=f"Claimed ₹{claimed:.2f} from Gullak!")
+    result = WalletService.claim_gullak(db, current_user.id, idempotency_key)
+    claimed = result["claimed"]
+    message = f"Claimed ₹{claimed:.2f} from Gullak!" if claimed else "Gullak piggy bank is empty"
+    return success_response(data=result, message=message)
 
 
 @router.post("/add/favorite")

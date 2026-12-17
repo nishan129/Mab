@@ -13,7 +13,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -67,6 +67,15 @@ def _result(row: WalletLedger, replay: bool = False) -> dict:
 
 
 class WalletLedgerService:
+    @staticmethod
+    def lock_for_user(session: Session, user_id: int) -> Wallet:
+        """Refresh a wallet preloaded by HTTP authentication after acquiring its lock."""
+        wallet = session.scalar(select(Wallet).where(Wallet.user_id == user_id)
+            .with_for_update().execution_options(populate_existing=True))
+        if wallet is None:
+            raise BadRequestException("User wallet not found")
+        return wallet
+
     @staticmethod
     def transfer(session: Session, source_wallet_id: int, target_wallet_id: int, field: str,
                  amount, idempotency_key: str, reference_type=None, reference_id=None) -> tuple[dict, dict]:
@@ -362,21 +371,39 @@ class WalletLedgerService:
         return row
 
     @staticmethod
-    def reconcile(session: Session, wallet_id: Optional[int] = None):
-        """Compare every stored balance with its ledger opening value plus movements."""
-        query = select(Wallet)
+    def reconcile(session: Session, wallet_id: Optional[int] = None, *, wallet_ids: list[int] | None = None):
+        """Compare balances with opening values plus movements in one database snapshot."""
         if wallet_id is not None:
-            query = query.where(Wallet.id == wallet_id)
+            if wallet_ids is not None:
+                raise ValueError("Specify either wallet_id or wallet_ids")
+            wallet_ids = [wallet_id]
+
+        # Reduce each bucket to its signed sum and the ID of its opening entry.
+        # Bound both sides of the join to the worker's page, even for sparse IDs.
+        sums = select(WalletLedger.wallet_id, WalletLedger.field,
+                      func.min(WalletLedger.id).label("first_id"),
+                      func.sum(WalletLedger.amount).label("movement"))
+        if wallet_ids is not None:
+            sums = sums.where(WalletLedger.wallet_id.in_(wallet_ids))
+        totals = sums.group_by(WalletLedger.wallet_id, WalletLedger.field).subquery()
+        query = (select(Wallet, totals.c.field, WalletLedger.balance_before + totals.c.movement)
+                 .select_from(Wallet)
+                 .outerjoin(totals, totals.c.wallet_id == Wallet.id)
+                 .outerjoin(WalletLedger, WalletLedger.id == totals.c.first_id))
+        if wallet_ids is not None:
+            query = query.where(Wallet.id.in_(wallet_ids))
+
+        balances = {}
+        for wallet, field, expected in session.execute(query.order_by(Wallet.id)):
+            fields = balances.setdefault(wallet, {})
+            if field is not None:
+                fields[field] = expected
+
         report = []
-        for wallet in session.execute(query.order_by(Wallet.id)).scalars():
+        for wallet, fields in balances.items():
             buckets = {}
             for field in sorted(BALANCE_FIELDS):
-                rows = session.execute(select(WalletLedger).where(
-                    WalletLedger.wallet_id == wallet.id, WalletLedger.field == field,
-                ).order_by(WalletLedger.id)).scalars().all()
-                ledger_balance = sum((Decimal(row.amount) for row in rows), Decimal("0.00"))
-                opening_balance = Decimal(rows[0].balance_before) if rows else Decimal("0.00")
-                expected = (opening_balance + ledger_balance).quantize(Decimal("0.01"))
+                expected = fields.get(field, Decimal("0.00"))
                 current = Decimal(getattr(wallet, field)).quantize(Decimal("0.01"))
                 buckets[field] = {"wallet": current, "ledger": expected}
             mismatches = {field: values for field, values in buckets.items() if values["wallet"] != values["ledger"]}
