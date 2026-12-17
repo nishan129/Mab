@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "test:scaling": "node --test src/services/scaling.test.mjs",
+    "test:scaling": "node --test src/services/scaling.test.mjs src/services/endpointConfig.test.mjs",
     "test:aviator-wallet": "node --test src/services/aviatorWallet.test.mjs src/pages/AviatorPanelAction.test.mjs",
     "lint": "oxlint",
     "preview": "vite preview"

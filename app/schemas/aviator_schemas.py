@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 class AviatorSocketMessage(BaseModel):
     t: Literal["ping", "bet", "cancel", "cashout", "auto_bet"]
     slot: Literal[1, 2] | None = None
+    round_id: int | None = Field(default=None, strict=True)
     rid: int | None = Field(default=None, ge=1)
     amount: Decimal | None = Field(default=None, ge=Decimal("1.00"), le=Decimal("5000.00"), max_digits=18, decimal_places=2)
     auto_cashout: Decimal | None = Field(default=None, ge=Decimal("1.01"), le=Decimal("5000.00"), max_digits=10, decimal_places=2)

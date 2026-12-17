@@ -1,8 +1,9 @@
 import { api } from './api';
 import { resolveApiUrl } from './endpointConfig';
 
-export type AviatorBetPayload = { slot: 1 | 2; amount: number; auto_cashout?: number | null; idempotency_key: string };
-export type AviatorSlotPayload = { slot: 1 | 2; rid?: number; idempotency_key: string };
+export type AviatorSlotPayload = { slot: 1 | 2; round_id: number; idempotency_key: string };
+export type AviatorBetPayload = AviatorSlotPayload & { amount: number; auto_cashout?: number | null };
+type AviatorCashoutPayload = { slot: 1 | 2; rid: number; idempotency_key: string };
 export type AviatorAutoPayload = { slot: 1 | 2; amount: number; auto_cashout?: number | null } & {
   enabled: boolean;
   stop_on_win?: number | null;
@@ -17,7 +18,7 @@ export const aviatorService = {
   state: () => api.get<any>(`${AVIATOR_API}/state`),
   bet: (payload: AviatorBetPayload) => api.post<any>(`${AVIATOR_API}/bet`, payload),
   cancel: (payload: AviatorSlotPayload) => api.post<any>(`${AVIATOR_API}/cancel`, payload),
-  cashout: (payload: AviatorSlotPayload) => api.post<any>(`${AVIATOR_API}/cashout`, payload),
+  cashout: (payload: AviatorCashoutPayload) => api.post<any>(`${AVIATOR_API}/cashout`, payload),
   setAuto: (payload: AviatorAutoPayload) => api.post<any>(`${AVIATOR_API}/auto-bet`, payload),
   history: () => api.get<any>(`${AVIATOR_API}/history`),
   myBets: () => api.get<any>(`${AVIATOR_API}/my-bets`),

@@ -22,12 +22,13 @@ services:
         sync: false
       - key: BACKEND_CORS_ORIGINS
         sync: false
+      # Vercel VITE_API_URL points here. Keep /ws/aviator and the generic /ws fallback mounted.
+      - key: API_WEBSOCKET_ROUTES_ENABLED
+        value: "true"
       - key: WS_ALLOWED_ORIGINS
         sync: false
       - key: AUTH_COOKIE_SAMESITE
         value: lax
-      - key: API_WEBSOCKET_ROUTES_ENABLED
-        value: "true"
       - key: LOTTERY_CRON_SECRET
         sync: false
       - key: PAYMENT_WEBHOOK_SECRET
@@ -58,6 +59,7 @@ services:
         sync: false
       - key: BACKEND_CORS_ORIGINS
         sync: false
+      # Vercel VITE_WS_URL points here for generic /ws only. Use the same frontend origins as sat-api.
       - key: WS_ALLOWED_ORIGINS
         sync: false
       - key: SENTRY_DSN

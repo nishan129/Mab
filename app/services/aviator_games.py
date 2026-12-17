@@ -32,6 +32,7 @@ from app.models.aviator import AviatorAction, AviatorAutoBetSetting, AviatorBet,
 from app.models.user import User
 from app.models.wallet import Wallet, WalletEntryType, WalletLedger
 from app.services.aviator_money import main_amount_to_minor, minor_to_main_amount
+from app.services.aviator_rounds import betting_cutoff_ms, round_fields
 from app.services.wallet_ledger_service import WalletLedgerService, assert_lock_order
 from app.schemas.aviator import AviatorAutoBetRequest
 from app.schemas.aviator_schemas import AviatorSocketMessage
@@ -96,7 +97,7 @@ CRASH_DISPLAY_SECONDS = float(os.getenv("AVIATOR_CRASH_DISPLAY_SECONDS", "3"))
 GROWTH = float(os.getenv("AVIATOR_GROWTH", "0.1"))
 HOUSE_EDGE = Decimal(os.getenv("AVIATOR_HOUSE_EDGE", "0.03"))
 CLIENT_SEED = os.getenv("AVIATOR_CLIENT_SEED", "7e-aviator-public-v1")
-MIN_BET, MAX_BET = Decimal("1.00"), Decimal("5000.00")
+MIN_BET, MAX_BET = settings.AVIATOR_MIN_BET, settings.AVIATOR_MAX_BET
 CENT = Decimal("0.01")
 TICK_SECONDS = 0.075
 ROUND_CACHE_POINTER = "sat:aviator:round-state:current"
@@ -144,7 +145,7 @@ def _money(value) -> Decimal:
     except (InvalidOperation, ValueError, TypeError) as exc:
         raise ValueError("Enter a valid amount.") from exc
     if amount < MIN_BET or amount > MAX_BET:
-        raise ValueError("Bet amount must be between ₹1 and ₹5,000.")
+        raise ValueError(f"Bet amount must be between ₹{MIN_BET} and ₹{MAX_BET}.")
     return amount
 
 
@@ -262,8 +263,8 @@ def _auto_setting(db, user_id: int, panel: int, *, lock: bool = True) -> Aviator
 
 
 def _update_auto_bet(user_id: int, data: dict) -> str | None:
-    """Auto-bet placement is paused until it can use the Postgres money transaction."""
-    return "Auto-bets are paused until they use the Main Balance transaction flow."
+    """Automatic queueing is disabled; players place bets before takeoff."""
+    return "Auto-bet is unavailable. Place each bet during the betting window before takeoff."
 
 
 def _settle_auto_setting(db, user_id: int, panel: int, net: Decimal) -> None:
@@ -278,6 +279,7 @@ def _settle_auto_setting(db, user_id: int, panel: int, net: Decimal) -> None:
 
 
 def _queue_one_auto_bet(db, setting: AviatorAutoBetSetting, round_id: int, now: datetime) -> int | None:
+    """Legacy compatibility hook: automatic/queued wager creation is disabled."""
     setting.enabled = False
     return None
 
@@ -310,30 +312,33 @@ def _refresh_state(db, row: AviatorGameState) -> dict:
     return dict(_state)
 
 
-def _event_name(phase: str) -> str:
-    return {"WAITING": "round_waiting", "FLYING": "round_start", "CRASHED": "round_crash"}.get(phase, "round_waiting")
+def _state_msg() -> dict:
+    """Build one public snapshot per transition, without overwriting personal bets."""
+    return _postgres_personal_state(None)
 
 
-def _state_msg(now: float | None = None) -> dict:
-    now = time.time() if now is None else now
-    phase = _state["phase"]
-    message = {"t": "state", "event": _event_name(phase), "phase": phase.lower(),
-        "rid": _state["rid"], "growth": GROWTH, "house_edge": float(HOUSE_EDGE),
-        "wait": WAIT_MAX_SECONDS, "countdown_total": max(0, _state["phase_ends_at"] - _state["phase_started_at"]),
-        "ends_ts": int((_state.get("phase_ends_at") or 0) * 1000),
-        "online": len(_connections), "wagering_enabled": True, "server_time": now,
-        "ts": int((_state.get("flight_started_at") or 0) * 1000), "k": GROWTH,
-        "history": _state["history"][:20], "server_seed_hash": _state["server_seed_hash"],
-        "client_seed": _state["client_seed"], "nonce": _state["nonce"]}
-    if phase in {"WAITING", "CRASHED"}:
-        message["countdown"] = max(0, _state["phase_ends_at"] - now)
-    if phase == "FLYING" and _state["flight_started_at"] is not None:
-        message["elapsed"] = max(0, now - _state["flight_started_at"])
-    if phase == "CRASHED":
-        message["crash"] = _state["crash"]
-        message["multiplier"] = _state["crash"]
-        message["server_seed"] = _state["server_seed"]
-    return message
+def _cursor(snapshot: dict) -> dict:
+    return {key: snapshot[key] for key in ("rid", "round_id", "phase", "phase_seq", "server_time")}
+
+
+_last_round = {**round_fields(0, "BOOTING"), "server_time": 0}
+
+
+def _remember_round(snapshot: dict) -> None:
+    """Tag ancillary notices without letting a late socket handshake rewind them."""
+    def order(value):
+        return value["rid"], value["phase_seq"], value["server_time"]
+    if order(snapshot) > order(_last_round):
+        _last_round.update(_cursor(snapshot))
+
+
+def _current_round(db):
+    # Use the DB statement start for ordering same-phase snapshots, including
+    # HTTP reads that finish after a later WebSocket update on another instance.
+    row, stamp = db.execute(select(aviator_persistence.AviatorRedisRound,
+        func.extract("epoch", func.statement_timestamp()))
+        .order_by(aviator_persistence.AviatorRedisRound.round_id.desc()).limit(1)).first() or (None, 0)
+    return row, float(stamp)
 
 
 def _public_crash_point(value, round_state: str | None):
@@ -387,27 +392,18 @@ async def _read_cached_round_state() -> dict | None:
 
 def _me_msg(user_id: int) -> dict:
     if user_id <= 0:
-        return {"t": "me", "mine": [], "wagering_enabled": False}
-    with SessionLocal() as db:
-        state = db.execute(select(aviator_persistence.AviatorRedisRound.round_id)
-            .order_by(aviator_persistence.AviatorRedisRound.round_id.desc()).limit(1)).scalar_one_or_none()
-        wallet = _wallet(db, user_id)
-        balance = float(wallet.cash_balance) if wallet else None
-        rid = state if state is not None else _state["rid"]
-        mine = db.execute(select(AviatorBet).where(AviatorBet.user_id == user_id,
-            AviatorBet.round_id.in_([rid, rid + 1])).order_by(AviatorBet.round_id, AviatorBet.panel)).scalars().all()
-        return {"t": "me", "balance": balance, "mine": [
-            {"id": bet.id, "panel": bet.panel, "round_id": bet.round_id, "amount": float(bet.amount),
-             "auto_cashout": float(bet.auto_cashout) if bet.auto_cashout is not None else None,
-             "cashout_multiplier": float(bet.cashout_multiplier) if bet.cashout_multiplier is not None else None,
-             "payout": float(bet.payout), "status": bet.status, "auto_bet": bet.auto_bet} for bet in mine],
-            "wagering_enabled": True}
+        return {"t": "me", **_cursor(_last_round), "mine": [], "wagering_enabled": False}
+    snapshot = _postgres_personal_state(user_id)
+    return {"t": "me", **_cursor(snapshot), "balance": snapshot["balance"], "mine": snapshot["mine"],
+        "wagering_enabled": snapshot["wagering_enabled"], "wallet_mode": "main"}
 
 
 def _bets_msg() -> dict:
     with SessionLocal() as db:
+        row, stamp = _current_round(db)
+        cursor = round_fields(row.round_id, row.state) if row else round_fields(0, "BOOTING")
         rows = db.execute(select(AviatorBet, User.nickname).join(User, User.id == AviatorBet.user_id)
-            .where(AviatorBet.round_id == _state["rid"], AviatorBet.status != "cancelled")
+            .where(AviatorBet.round_id == cursor["rid"], AviatorBet.status != "cancelled")
             .order_by(AviatorBet.created_at, AviatorBet.id)).all()
         real = [{"id": bet.id, "u": nickname or "Player", "a": float(bet.amount),
             "m": float(bet.cashout_multiplier) if bet.cashout_multiplier is not None else None,
@@ -416,17 +412,20 @@ def _bets_msg() -> dict:
         bots = list(_state["bots"])
         feed = (bots + real)[-50:]
         total_win = sum(Decimal(str(row["p"])) for row in bots + real)
-        return {"t": "bets", "event": "bets", "count": len(bots) + len(real),
+        return {**cursor, "server_time": stamp, "t": "bets", "event": "bets", "count": len(bots) + len(real),
             "target": len(bots), "total": float(total_win), "list": feed,
             "bots_label": "Simulated players"}
 
 
 def _personal_state(user_id: int) -> dict:
-    return {**_state_msg(), **{key: value for key, value in _me_msg(user_id).items() if key != "t"}}
+    return _postgres_personal_state(user_id)
 
 
 async def _send(ws: WebSocket, message: dict):
     try:
+        if "phase_seq" not in message and message.get("t") != "pong":
+            data = message.get("data") or {}
+            message = {**_cursor(data if "phase_seq" in data else _last_round), **message}
         await asyncio.wait_for(ws.send_json(message), timeout=0.35)
     except Exception as exc:
         user_id = _connections.pop(ws, None)
@@ -440,7 +439,9 @@ async def _send(ws: WebSocket, message: dict):
 
 
 async def _broadcast(message: dict):
-    await asyncio.gather(*(_send(ws, message) for ws in list(_connections)))
+    guest = {**message, "wagering_enabled": False} if message.get("wagering_enabled") else message
+    await asyncio.gather(*(_send(ws, message if uid > 0 else guest)
+        for ws, uid in list(_connections.items())))
 
 
 async def _redis_personal_state(redis, user_id: int) -> dict:
@@ -448,13 +449,13 @@ async def _redis_personal_state(redis, user_id: int) -> dict:
     snapshot = await aviator_redis.round_snapshot(redis, user_id)
     now_ms = await aviator_engine.redis_now_ms(redis)
     state = str(snapshot.get("state", "BOOTING")).upper()
-    phase = {"BETTING": "waiting", "RUNNING": "flying", "CRASHED": "crashed"}.get(state, "waiting")
     start_ms = int(snapshot.get("start_ts", 0))
-    ends_ms = int(snapshot.get("ends_ts", 0))
+    ends_ms = int(snapshot.get("ends_ts", 0)) if state == "BETTING" else 0
     remaining = max(0.0, (ends_ms - now_ms) / 1000) if state == "BETTING" else 0.0
     if state == "CRASHED":
         crashed_ms = int(snapshot.get("crashed_ts", now_ms))
         remaining = max(0.0, (crashed_ms + int(CRASH_DISPLAY_SECONDS * 1000) - now_ms) / 1000)
+        ends_ms = crashed_ms + int(CRASH_DISPLAY_SECONDS * 1000)
     mine = [{"id": bet.get("bet_id"), "panel": int(bet["panel"]),
         "round_id": int(bet["round_id"]), "amount": int(bet.get("amount_minor", 0)) / 100,
         "auto_cashout": (int(bet["auto_cashout_minor"]) / 100
@@ -462,14 +463,18 @@ async def _redis_personal_state(redis, user_id: int) -> dict:
         "cashout_multiplier": bet.get("cashout_multiplier"),
         "payout": int(bet.get("payout_minor", 0)) / 100, "status": bet.get("status")}
         for bet in snapshot.get("bets", [])]
-    full = {"t": "state", "event": {"waiting": "round_waiting", "flying": "round_start",
-        "crashed": "round_crash"}.get(phase, "round_waiting"), "phase": phase,
-        "rid": int(snapshot.get("round_id", 0)), "growth": aviator_fair.AVIATOR_GROWTH_RATE,
-        "k": aviator_fair.AVIATOR_GROWTH_RATE, "wait": 5, "countdown": remaining,
-        "countdown_total": 5, "ends_ts": ends_ms,
+    full = {"t": "state", **round_fields(int(snapshot.get("round_id", 0)), state),
+        "growth": aviator_fair.AVIATOR_GROWTH_RATE,
+        "k": aviator_fair.AVIATOR_GROWTH_RATE, "wait": settings.AVIATOR_BETTING_SECONDS,
+        "countdown": remaining,
+        "countdown_total": (settings.AVIATOR_BETTING_SECONDS if state == "BETTING"
+            else CRASH_DISPLAY_SECONDS), "ends_ts": ends_ms,
         "elapsed": max(0.0, (now_ms - start_ms) / 1000) if state == "RUNNING" else 0,
         "server_time": now_ms / 1000, "ts": start_ms, "online": len(_connections),
-        "wagering_enabled": True, "history": snapshot.get("history", []),
+        # Redis alone can supply a guest display, never permission to wager.
+        "wagering_enabled": False, "betting_closes_at_ms": 0,
+        "min_bet": float(MIN_BET), "max_bet": float(MAX_BET),
+        "history": snapshot.get("history", []),
         "server_seed_hash": snapshot.get("server_seed_hash"), "client_seed": snapshot.get("client_seed"),
         "nonce": snapshot.get("nonce"),
         **_public_round_reveal(state, snapshot),
@@ -480,67 +485,75 @@ async def _redis_personal_state(redis, user_id: int) -> dict:
 
 
 async def _personal_state_for_user(redis, user_id: int) -> dict:
-    snapshot = await _redis_personal_state(redis, user_id)
     if user_id > 0:
-        main_state = await asyncio.to_thread(_me_msg, user_id)
-        if main_state.get("balance") is None:
-            raise ValueError("A Main Balance wallet is required to use Aviator.")
-        snapshot["balance"] = main_state["balance"]
-        snapshot["mine"] = main_state["mine"]
-        snapshot["wallet_mode"] = "main"
-    else:
-        snapshot.pop("balance", None)
-        snapshot["mine"] = []
-        snapshot["wagering_enabled"] = False
+        # Never splice a Redis phase, event or timing into a different PG round.
+        return await asyncio.to_thread(_postgres_personal_state, user_id)
+    snapshot = await _redis_personal_state(redis, user_id)
+    snapshot.pop("balance", None)
+    snapshot["mine"] = []
+    snapshot["wagering_enabled"] = False
     return snapshot
 
 
-def _postgres_personal_state(user_id: int) -> dict:
-    """Build a display snapshot from the durable Aviator round projection."""
-    now_ms = int(time.time() * 1000)
+def _postgres_personal_state(user_id: int | None) -> dict:
+    """None selects public fields for broadcast. Non-positive IDs are guests."""
     with SessionLocal() as db:
-        round_row = db.execute(select(aviator_persistence.AviatorRedisRound)
-            .order_by(aviator_persistence.AviatorRedisRound.round_id.desc()).limit(1)).scalars().first()
+        round_row, server_time = _current_round(db)
         if round_row is None:
+            if user_id is None:
+                return {"t": "state", **round_fields(0, "BOOTING"), "server_time": server_time,
+                    "wagering_enabled": False, "betting_closes_at_ms": 0, "ends_ts": 0}
             logger.warning("aviator.state_rejected user_id=%s reason=round_not_projected", user_id)
             raise ValueError("Aviator round is not available yet.")
-        state = str(round_row.state).upper()
+        state = round_row.state
+        now_ms = int(server_time * 1000)
         started_ms = int(round_row.started_at_ms or 0)
         ends_ms = int(round_row.betting_ends_at_ms or 0) if state == "BETTING" else 0
+        cutoff = betting_cutoff_ms(state, ends_ms)
+        betting_open = (user_id is None or user_id > 0) and now_ms < cutoff
         history_rows = db.execute(select(aviator_persistence.AviatorRedisRound.crash_point)
             .where(aviator_persistence.AviatorRedisRound.state == "CRASHED")
             .order_by(aviator_persistence.AviatorRedisRound.round_id.desc()).limit(20)).scalars().all()
         history = [float(value) for value in history_rows if value is not None]
         mine = []
         balance = None
-        if user_id > 0:
+        if user_id is not None and user_id > 0:
             wallet = _wallet(db, user_id)
             if wallet is None:
                 raise ValueError("A Main Balance wallet is required to use Aviator.")
             balance = float(wallet.cash_balance)
             bets = db.execute(select(AviatorBet).where(AviatorBet.user_id == user_id,
+                AviatorBet.wallet_mode == "main",
+                AviatorBet.status.notin_(("queued", "pending")),
                 AviatorBet.round_id.in_((round_row.round_id, round_row.round_id + 1)))
                 .order_by(AviatorBet.round_id, AviatorBet.panel)).scalars().all()
             mine = [{"id": bet.id, "panel": bet.panel, "round_id": bet.round_id,
                 "amount": float(bet.amount), "auto_cashout": float(bet.auto_cashout) if bet.auto_cashout is not None else None,
                 "cashout_multiplier": float(bet.cashout_multiplier) if bet.cashout_multiplier is not None else None,
                 "payout": float(bet.payout), "status": bet.status, "auto_bet": bet.auto_bet} for bet in bets]
-        phase = {"BETTING": "waiting", "RUNNING": "flying", "CRASHED": "crashed"}.get(state, "waiting")
         countdown = max(0.0, (ends_ms - now_ms) / 1000) if state == "BETTING" else 0.0
-        reveal = _public_round_reveal(state, {"crash_point": round_row.crash_point,
+        if state == "CRASHED" and round_row.crashed_at_ms:
+            ends_ms = int(round_row.crashed_at_ms) + int(CRASH_DISPLAY_SECONDS * 1000)
+            countdown = max(0.0, (ends_ms - now_ms) / 1000)
+        reveal = _public_round_reveal(state, {"crash_point": _public_crash_point(round_row.crash_point, state),
             "server_seed": round_row.server_seed})
-        return {"t": "state", "event": {"waiting": "round_waiting", "flying": "round_start",
-                "crashed": "round_crash"}[phase], "phase": phase, "rid": int(round_row.round_id),
+        result = {"t": "state", **round_fields(round_row.round_id, state),
+            "betting_closes_at_ms": cutoff,
             "growth": aviator_fair.AVIATOR_GROWTH_RATE, "k": aviator_fair.AVIATOR_GROWTH_RATE,
-            "wait": 5, "countdown": countdown, "countdown_total": 5, "ends_ts": ends_ms,
+            "wait": settings.AVIATOR_BETTING_SECONDS, "countdown": countdown,
+            "countdown_total": (settings.AVIATOR_BETTING_SECONDS if state == "BETTING"
+                else CRASH_DISPLAY_SECONDS), "ends_ts": ends_ms,
             "elapsed": max(0.0, (now_ms - started_ms) / 1000) if state == "RUNNING" else 0.0,
-            "server_time": now_ms / 1000, "ts": started_ms, "online": len(_connections),
-            "wagering_enabled": user_id > 0, "history": history,
+            "server_time": server_time, "ts": started_ms, "online": len(_connections),
+            "wagering_enabled": betting_open, "min_bet": float(MIN_BET),
+            "max_bet": float(MAX_BET), "history": history,
             "server_seed_hash": round_row.server_seed_hash, "client_seed": round_row.client_seed,
-            "nonce": round_row.nonce, **reveal, "mine": mine, "auto_bets": [],
-            "balance": balance, "list": [], "count": 0, "target": 0, "total": 0,
-            "bots": [], "bot_count": 0, "bots_label": "Simulated players",
-            **({"wallet_mode": "main"} if user_id > 0 else {})}
+            "nonce": round_row.nonce, **reveal}
+        if user_id is None:
+            return result
+        return {**result, "mine": mine, "auto_bets": [], "balance": balance, "list": [],
+            "count": 0, "target": 0, "total": 0, "bots": [], "bot_count": 0,
+            "bots_label": "Simulated players", **({"wallet_mode": "main"} if user_id > 0 else {})}
 
 
 async def _push_wallet_updates(user_ids, *, main_mode: bool = False):
@@ -611,6 +624,8 @@ def _record_cashout(db, bet: AviatorBet, wallet: Wallet, multiplier: Decimal) ->
 
 def _action_fingerprint(action: str, slot: int, data: dict) -> str:
     payload = {"action": action, "slot": slot}
+    if action in {"bet", "cancel"}:
+        payload["round_id"] = data["round_id"]
     if action == "bet":
         def canonical_money(value):
             if value is None:
@@ -628,12 +643,20 @@ def _action_fingerprint(action: str, slot: int, data: dict) -> str:
 
 def _action_result(action: str, bet: AviatorBet, wallet: Wallet, **extra) -> dict:
     return {"ok": True, "action": action, "wallet_mode": "main",
-        "round_id": bet.round_id, "slot": bet.panel,
+        **round_fields(bet.round_id, "RUNNING" if action == "cashout" else "BETTING"),
+        "server_time": time.time(), "slot": bet.panel,
         "bet": {"id": bet.id, "round_id": bet.round_id, "panel": bet.panel,
             "amount": float(bet.amount), "auto_cashout": float(bet.auto_cashout) if bet.auto_cashout is not None else None,
             "cashout_multiplier": float(bet.cashout_multiplier) if bet.cashout_multiplier is not None else None,
             "payout": float(bet.payout), "status": bet.status, "auto_bet": bet.auto_bet},
         "balance": float(wallet.cash_balance), **extra}
+
+
+def _main_wallet_snapshot(db, wallet: Wallet) -> dict:
+    version = db.execute(select(func.coalesce(func.max(WalletLedger.id), 0)).where(
+        WalletLedger.wallet_id == wallet.id, WalletLedger.field == "cash_balance")).scalar_one()
+    cash = float(wallet.cash_balance)
+    return {"cash": cash, "balance": cash, "version": int(version)}
 
 
 def _save_action(db, user_id: int, key: str, fingerprint: str, action: str,
@@ -643,20 +666,26 @@ def _save_action(db, user_id: int, key: str, fingerprint: str, action: str,
         panel=slot, result=result, created_at=_utcnow()))
 
 
-def _bet_round_target(phase: str, round_id: int, phase_ends_at: datetime, now: datetime) -> tuple[int, str]:
-    if phase in {"WAITING", "FLYING", "CRASHED"}:
-        return round_id + 1, "queued"
-    raise ValueError("Aviator is changing rounds. Please try again.")
-
-
 def _promote_round_bets(db, round_id: int) -> int:
     result = db.execute(update(AviatorBet).where(AviatorBet.round_id == round_id,
-        AviatorBet.status == "queued").values(status="active")
+        AviatorBet.wallet_mode == "legacy", AviatorBet.status == "queued").values(status="active")
         .execution_options(synchronize_session=False))
     return int(result.rowcount or 0)
 
 
-# Aviator Postgres money actions lock in this order: game state, bet, then wallet.
+def _round_mismatch() -> dict:
+    return {"ok": False, "reason_code": "ROUND_MISMATCH",
+        "error": "This action does not match the current round. Check the displayed round and try again."}
+
+
+def _replay_bet_or_cancel(prior: AviatorAction, fingerprint: str) -> dict:
+    if prior.request_hash != fingerprint:
+        return {"ok": False, "reason_code": "IDEMPOTENCY_CONFLICT",
+            "error": "This idempotency key was already used for a different action or round."}
+    return dict(prior.result)
+
+
+# Aviator money actions lock in this order: projected round, bet, then wallet.
 def _main_bet_cancel_transaction(user_id: int, data: dict) -> dict:
     action = str(data.get("t", ""))
     slot = int(data.get("slot", data.get("panel", 0)))
@@ -665,99 +694,116 @@ def _main_bet_cancel_transaction(user_id: int, data: dict) -> dict:
         return {"ok": False, "error": "Sign in to place Aviator bets."}
     if action not in {"bet", "cancel"} or slot not in (1, 2) or not 16 <= len(key) <= 80:
         return {"ok": False, "error": "Invalid Aviator action."}
+    requested_round = data.get("round_id")
+    if type(requested_round) is not int or requested_round <= 0:
+        return _round_mismatch()
     fingerprint = _action_fingerprint(action, slot, data)
     try:
         with SessionLocal() as db:
-            # The projected Postgres round is the lock and money-path authority.
+            # The projected Postgres round and its deadline are the sole bet gate.
             assert_lock_order(db, "round")
             state = db.execute(select(aviator_persistence.AviatorRedisRound)
                 .order_by(aviator_persistence.AviatorRedisRound.round_id.desc())
                 .limit(1).with_for_update()).scalars().first()
-            legacy_state = False
-            if state is None:
-                state = db.execute(select(AviatorGameState).where(AviatorGameState.id == 1)
-                    .with_for_update()).scalars().first()
-                legacy_state = True
-                if state is None:
-                    logger.warning("aviator.bet_rejected user_id=%s reason=round_not_projected",
-                        user_id)
-                    return {"ok": False, "error": "Aviator round is not available in Postgres yet. Please retry."}
-            current_round_id = int(state.round_id)
-            if legacy_state:
-                betting_ends_ms = int((_epoch(state.phase_ends_at) or 0) * 1000)
-                betting_open = state.phase == "WAITING" and int(time.time() * 1000) < betting_ends_ms
-            else:
-                betting_ends_ms = int(state.betting_ends_at_ms)
-                betting_open = state.state == "BETTING" and int(time.time() * 1000) < betting_ends_ms
+            # A lost acknowledgement can be retried after rollover. Replay only
+            # the original request, never apply it to the new round.
             prior = db.execute(select(AviatorAction).where(AviatorAction.user_id == user_id,
                 AviatorAction.idempotency_key == key).with_for_update()).scalars().first()
             if prior:
-                if prior.request_hash != fingerprint:
-                    return {"ok": False, "error": "This idempotency key was already used for a different action."}
-                return dict(prior.result)
+                return _replay_bet_or_cancel(prior, fingerprint)
+            if state is None:
+                logger.warning("aviator.action_rejected user_id=%s action=%s reason=round_not_projected",
+                    user_id, action)
+                return {"ok": False, "reason_code": "GAME_TEMPORARILY_UNAVAILABLE",
+                    "error": "Aviator game temporarily unavailable. No bet was placed. Please retry shortly."}
+            current_round_id = int(state.round_id)
+            if requested_round != current_round_id:
+                return _round_mismatch()
+            betting_ends_ms = int(state.betting_ends_at_ms or 0)
+            if betting_ends_ms <= 0:
+                logger.warning("aviator.action_rejected user_id=%s action=%s round_id=%s reason=deadline_missing",
+                    user_id, action, current_round_id)
+                return {"ok": False, "reason_code": "GAME_TEMPORARILY_UNAVAILABLE",
+                    "error": "Aviator game temporarily unavailable. No bet was placed. Please retry shortly."}
+            server_now_ms = aviator_persistence.postgres_now_ms(db)
+            betting_open = server_now_ms < betting_cutoff_ms(state.state, betting_ends_ms)
+            _check_rate_limit(user_id, action)
             _verify_user(db, user_id)
             now = _utcnow()
+            if not betting_open:
+                logger.info("aviator.action_rejected user_id=%s action=%s round_id=%s reason=BETTING_CLOSED server_now_ms=%s deadline_ms=%s",
+                    user_id, action, current_round_id, server_now_ms, betting_ends_ms)
+                return {"ok": False, "reason_code": "BETTING_CLOSED",
+                    "error": "Betting is closed. Place your bet in the next betting window."}
             if action == "bet":
-                amount = _money(data.get("amount"))
-                auto_value = data.get("auto_cashout")
-                auto_cashout = _money(auto_value) if auto_value is not None else None
-                if auto_cashout is not None and not Decimal("1.01") <= auto_cashout <= Decimal("5000"):
-                    return {"ok": False, "error": "Auto cash out must be between 1.01x and 5,000x."}
-                # BETTING/WAITING is the next round's open window, so its bets
-                # target that round and remain queued until the engine promotes
-                # them at round start. During flight/crash, target the following
-                # round. The stake is debited once here in both cases.
-                target_round = (current_round_id if betting_open else current_round_id + 1)
-                status = "queued"
+                try:
+                    amount = _money(data.get("amount"))
+                except ValueError as exc:
+                    return {"ok": False, "reason_code": "AMOUNT_LIMITS", "error": str(exc)}
+                if data.get("auto_cashout") not in (None, ""):
+                    return {"ok": False, "reason_code": "AMOUNT_LIMITS",
+                        "error": "Automatic cash out is unavailable. Use Cash Out while the plane is flying."}
+                auto_cashout = None
                 assert_lock_order(db, "bet")
                 existing = db.execute(select(AviatorBet).where(AviatorBet.user_id == user_id,
-                    AviatorBet.round_id == target_round, AviatorBet.panel == slot,
-                    AviatorBet.wallet_mode == "main",
-                    AviatorBet.status.in_(("pending", "queued", "active")))
+                    AviatorBet.round_id == current_round_id, AviatorBet.panel == slot,
+                    AviatorBet.wallet_mode == "main")
                     .with_for_update()).scalars().first()
                 if existing:
                     return {"ok": False, "error": "A bet already exists in this slot for that round."}
                 wallet_id = db.execute(select(Wallet.id).where(Wallet.user_id == user_id)).scalar_one_or_none()
                 if wallet_id is None:
                     return {"ok": False, "error": "Main wallet not found."}
-                bet = AviatorBet(user_id=user_id, round_id=target_round, panel=slot,
+                bet = AviatorBet(user_id=user_id, round_id=current_round_id, panel=slot,
                     amount=amount, auto_cashout=auto_cashout, payout=Decimal("0.00"),
-                    auto_bet=False, status=status, wallet_mode="main",
+                    auto_bet=False, status="active", wallet_mode="main",
                     redis_registration_state="registered", created_at=now)
+                bet.amount, bet.auto_cashout, bet.payout = amount, auto_cashout, Decimal("0.00")
+                bet.cashout_multiplier, bet.auto_bet, bet.status = None, False, "active"
+                bet.redis_registration_state, bet.created_at = "registered", now
                 db.add(bet)
                 db.flush()
                 assert_lock_order(db, "wallet")
                 try:
+                    balance_before = db.execute(select(Wallet.cash_balance).where(
+                        Wallet.id == wallet_id)).scalar_one()
+                    logger.info("aviator.bet_debit_attempt user_id=%s round_id=%s bet_id=%s amount=%s balance_before=%s",
+                        user_id, current_round_id, bet.id, amount, balance_before)
                     WalletLedgerService.debit(db, wallet_id, "cash_balance", amount,
                         WalletEntryType.AVIATOR_BET_DEBIT.value, key,
                         reference_type="AVIATOR_BET", reference_id=str(bet.id))
                 except AppException as exc:
-                    return {"ok": False, "error": exc.message}
+                    message = str(getattr(exc, "message", exc))
+                    if "insufficient" in message.lower():
+                        return {"ok": False, "reason_code": "INSUFFICIENT_BALANCE",
+                            "error": "Insufficient main wallet balance."}
+                    logger.warning("aviator.bet_rejected user_id=%s round_id=%s bet_id=%s reason=wallet_operation_failed error=%s",
+                        user_id, current_round_id, bet.id, message)
+                    return {"ok": False, "reason_code": "WALLET_OPERATION_FAILED",
+                        "error": "Aviator could not record this bet. No debit was committed. Please retry."}
                 wallet = db.get(Wallet, wallet_id)
                 wallet.lifetime_bet = Decimal(wallet.lifetime_bet or 0) + amount
                 result = _action_result(action, bet, wallet)
+                result["wallet_snapshot"] = _main_wallet_snapshot(db, wallet)
             else:
                 assert_lock_order(db, "bet")
                 bet = db.execute(select(AviatorBet).where(AviatorBet.user_id == user_id,
-                    AviatorBet.panel == slot, AviatorBet.round_id.in_((current_round_id, current_round_id + 1)),
-                    AviatorBet.status.in_(("queued", "pending")))
-                    .order_by(AviatorBet.round_id.desc()).with_for_update()).scalars().first()
+                    AviatorBet.panel == slot, AviatorBet.round_id == current_round_id,
+                    AviatorBet.wallet_mode == "main", AviatorBet.status == "active")
+                    .with_for_update()).scalars().first()
                 if bet is None:
-                    return {"ok": False, "error": "No cancellable queued bet."}
-                now_ms = int(time.time() * 1000)
-                if bet.status == "pending" and (bet.round_id != current_round_id
-                        or not betting_open or now_ms >= betting_ends_ms):
-                    return {"ok": False, "error": "Betting has closed; this bet can no longer be cancelled."}
+                    return {"ok": False, "error": "No active bet can be cancelled in this betting window."}
                 wallet_id = db.execute(select(Wallet.id).where(Wallet.user_id == user_id)).scalar_one_or_none()
                 if wallet_id is None:
                     return {"ok": False, "error": "Main wallet not found."}
                 bet.status = "cancelled"
                 assert_lock_order(db, "wallet")
                 WalletLedgerService.refund(db, wallet_id, "cash_balance", Decimal(bet.amount),
-                    WalletEntryType.AVIATOR_BET_REFUND.value, key,
+                    WalletEntryType.AVIATOR_BET_REFUND.value, f"aviator-bet:{bet.id}:cancel:{key}",
                     reference_type="AVIATOR_BET", reference_id=str(bet.id))
                 wallet = db.get(Wallet, wallet_id)
                 result = _action_result(action, bet, wallet, refunded=float(bet.amount))
+                result["wallet_snapshot"] = _main_wallet_snapshot(db, wallet)
             _save_action(db, user_id, key, fingerprint, action, bet.round_id, slot, result)
             db.commit()
             return result
@@ -765,11 +811,11 @@ def _main_bet_cancel_transaction(user_id: int, data: dict) -> dict:
         with SessionLocal() as db:
             prior = db.execute(select(AviatorAction).where(AviatorAction.user_id == user_id,
                 AviatorAction.idempotency_key == key)).scalars().first()
-            if prior and prior.request_hash == fingerprint:
-                return prior.result
+            if prior:
+                return _replay_bet_or_cancel(prior, fingerprint)
         return {"ok": False, "error": "Aviator action conflicted. Please retry with a new key."}
     except ValueError as exc:
-        return {"ok": False, "error": str(exc)}
+        return {"ok": False, "reason_code": "INVALID_ACTION", "error": str(exc)}
     except AppException as exc:
         return {"ok": False, "error": exc.message}
 
@@ -819,22 +865,15 @@ def _main_cashout_transaction(user_id: int, data: dict) -> dict:
             state = db.execute(select(aviator_persistence.AviatorRedisRound)
                 .where(aviator_persistence.AviatorRedisRound.round_id == round_id)
                 .with_for_update()).scalars().first()
-            if state is not None:
-                state_name = str(state.state).upper()
-                started_ms = int(state.started_at_ms or 0)
-                crash_value = state.crash_point
-            else:
-                legacy_state = db.execute(select(AviatorGameState).where(
-                    AviatorGameState.id == 1, AviatorGameState.round_id == round_id)
-                    .with_for_update()).scalars().first()
-                state_name = str(legacy_state.phase).upper() if legacy_state else ""
-                started_ms = int((_epoch(legacy_state.flight_started_at) or 0) * 1000) if legacy_state else 0
-                crash_value = legacy_state.crash if legacy_state else None
             if state is None:
-                if legacy_state is None:
-                    logger.warning("aviator.cashout_rejected user_id=%s round_id=%s reason=round_not_projected",
-                        user_id, round_id)
-                    return {"ok": False, "error": "Aviator round is not available in Postgres yet."}
+                logger.warning("aviator.cashout_rejected user_id=%s round_id=%s reason=round_not_projected",
+                    user_id, round_id)
+                return {"ok": False, "reason_code": "GAME_TEMPORARILY_UNAVAILABLE",
+                    "error": "Aviator game temporarily unavailable. Please retry shortly."}
+            state_name = str(state.state).upper()
+            started_ms = int(state.started_at_ms or 0)
+            crash_value = state.crash_point
+            server_now_ms = aviator_persistence.postgres_now_ms(db)
             prior = db.execute(select(AviatorAction).where(AviatorAction.user_id == user_id,
                 AviatorAction.idempotency_key == key).with_for_update()).scalars().first()
             if prior:
@@ -851,26 +890,36 @@ def _main_cashout_transaction(user_id: int, data: dict) -> dict:
             assert_lock_order(db, "bet")
             bet = db.execute(select(AviatorBet).where(AviatorBet.user_id == user_id,
                 AviatorBet.round_id == round_id, AviatorBet.panel == slot,
-                AviatorBet.status.in_(("active", "won")))
+                AviatorBet.status.in_(("active", "won", "lost")))
                 .with_for_update()).scalars().first()
             if bet is None:
+                if state_name not in {"RUNNING", "FLYING"} or not started_ms:
+                    return {"ok": False, "reason_code": "ROUND_CRASHED",
+                        "error": "The round has crashed or has not started."}
                 return {"ok": False, "error": "No active bet was found for this round."}
             if bet.wallet_mode != "main":
                 return {"ok": False, "error": "This wager is not backed by the Main Balance."}
             if bet.status == "won":
-                return {"ok": False, "error": "This bet has already been cashed out."}
+                return {"ok": False, "reason_code": "ALREADY_CASHED_OUT",
+                    "error": "This bet has already been cashed out."}
+            if bet.status == "lost":
+                return {"ok": False, "reason_code": "ROUND_CRASHED",
+                    "error": "The round has crashed; this bet cannot be cashed out."}
             if bet.status != "active":
                 return {"ok": False, "error": "This bet is not active."}
             if state_name not in {"RUNNING", "FLYING"} or not started_ms:
-                return {"ok": False, "error": "The round has crashed or has not started."}
+                return {"ok": False, "reason_code": "ROUND_CRASHED",
+                    "error": "The round has crashed or has not started."}
             crash_point = Decimal(str(crash_value))
             crash_after = aviator_fair.time_to_crash(float(crash_point))
-            elapsed = max(0.0, (time.time() * 1000 - started_ms) / 1000)
+            elapsed = max(0.0, (server_now_ms - started_ms) / 1000)
             if elapsed >= crash_after:
-                return {"ok": False, "error": "Too late — the round has already crashed."}
+                return {"ok": False, "reason_code": "ROUND_CRASHED",
+                    "error": "Too late — the round has already crashed."}
             multiplier = Decimal(str(_multiplier(elapsed))).quantize(CENT, rounding=ROUND_HALF_UP)
             if multiplier >= crash_point:
-                return {"ok": False, "error": "Too late — the round has already crashed."}
+                return {"ok": False, "reason_code": "ROUND_CRASHED",
+                    "error": "Too late — the round has already crashed."}
             payout = (Decimal(bet.amount) * multiplier).quantize(CENT, rounding=ROUND_HALF_UP)
             wallet_id = db.execute(select(Wallet.id).where(Wallet.user_id == user_id)).scalar_one_or_none()
             if wallet_id is None:
@@ -884,6 +933,7 @@ def _main_cashout_transaction(user_id: int, data: dict) -> dict:
             wallet.lifetime_win = Decimal(wallet.lifetime_win or 0) + payout
             result = _action_result("cashout", bet, wallet, payout=float(payout),
                 cashout_multiplier=float(multiplier))
+            result["wallet_snapshot"] = _main_wallet_snapshot(db, wallet)
             _save_action(db, user_id, key, fingerprint, "cashout", round_id, slot, result)
             db.commit()
             return result
@@ -899,164 +949,13 @@ def _main_cashout_transaction(user_id: int, data: dict) -> dict:
 
 
 def _act_transaction(user_id: int, data: dict, state_hint: dict | None = None) -> dict:
-    """Apply one player action in a short transaction with durable idempotency."""
+    """Synchronous compatibility entry point backed only by Postgres transactions."""
     action = str(data.get("t", ""))
-    try:
-        slot = int(data.get("slot", data.get("panel")))
-    except (TypeError, ValueError):
-        return {"ok": False, "error": "Choose a valid bet slot."}
-    key = str(data.get("idempotency_key") or data.get("request_id") or "")
-    if action not in {"bet", "cancel", "cashout"} or slot not in (1, 2):
-        return {"ok": False, "error": "Invalid Aviator action."}
-    if not 16 <= len(key) <= 80:
-        return {"ok": False, "error": "A valid action idempotency key is required."}
-    fingerprint = _action_fingerprint(action, slot, data)
-    hint_phase = str((state_hint or {}).get("phase", "")).upper()
-    now = _utcnow()
-    try:
-        with SessionLocal() as db:
-            prior = db.execute(select(AviatorAction).where(
-                AviatorAction.user_id == user_id,
-                AviatorAction.idempotency_key == key,
-            )).scalars().first()
-            if prior:
-                if prior.request_hash != fingerprint:
-                    return {"ok": False, "error": "This idempotency key was already used for another action."}
-                return prior.result
-
-            # The Redis snapshot is the fast hint; this row lock resolves races with
-            # round start/crash before any wallet movement is committed.
-            state = db.execute(select(AviatorGameState).where(AviatorGameState.id == 1)
-                .with_for_update()).scalars().first()
-            if state is None:
-                return {"ok": False, "error": "Aviator is starting a new round. Please try again."}
-            # Another concurrent request using the same idempotency key may have
-            # completed while this request waited for the round row.
-            prior = db.execute(select(AviatorAction).where(
-                AviatorAction.user_id == user_id,
-                AviatorAction.idempotency_key == key,
-            )).scalars().first()
-            if prior:
-                if prior.request_hash != fingerprint:
-                    return {"ok": False, "error": "This idempotency key was already used for another action."}
-                return prior.result
-
-            try:
-                _check_rate_limit(user_id, action)
-                _verify_user(db, user_id)
-            except ValueError as exc:
-                return {"ok": False, "error": str(exc)}
-
-            now = _utcnow()
-            if action == "bet":
-                try:
-                    target_round_id, status = _bet_round_target(state.phase, state.round_id, state.phase_ends_at, now)
-                except ValueError as exc:
-                    return {"ok": False, "error": str(exc)}
-                if hint_phase and hint_phase not in {"WAITING", "FLYING", "CRASHED"}:
-                    logger.debug("Ignoring invalid cached Aviator phase %s", hint_phase)
-                amount = _money(data.get("amount"))
-                auto_value = data.get("auto_cashout")
-                auto_cashout = _money(auto_value) if auto_value is not None else None
-                if auto_cashout is not None and auto_cashout < Decimal("1.01"):
-                    return {"ok": False, "error": "Auto cash out must be at least 1.01x."}
-                existing = db.execute(select(AviatorBet).where(
-                    AviatorBet.user_id == user_id,
-                    AviatorBet.round_id == target_round_id,
-                    AviatorBet.panel == slot,
-                    AviatorBet.wallet_mode == "main",
-                ).with_for_update()).scalars().first()
-                if existing and existing.status != "cancelled":
-                    return {"ok": False, "error": "A bet already exists in this slot for that round."}
-                wallet = _wallet(db, user_id, lock=True)
-                if wallet is None:
-                    return {"ok": False, "error": "Wallet not found."}
-                if Decimal(wallet.cash_balance) < amount:
-                    return {"ok": False, "error": "Insufficient cash balance."}
-                bet = existing or AviatorBet(user_id=user_id, round_id=target_round_id, panel=slot,
-                    amount=amount, auto_cashout=auto_cashout, cashout_multiplier=None,
-                    payout=Decimal("0.00"), auto_bet=False, status=status,
-                    wallet_mode="main", created_at=now)
-                bet.amount, bet.auto_cashout = amount, auto_cashout
-                bet.cashout_multiplier, bet.payout = None, Decimal("0.00")
-                bet.auto_bet, bet.status, bet.wallet_mode, bet.created_at = False, status, "main", now
-                if existing is None:
-                    db.add(bet)
-                db.flush()
-                _post_wallet(db, wallet, -amount, WalletEntryType.BET_DEBIT.value, bet)
-                wallet.lifetime_bet = Decimal(wallet.lifetime_bet or 0) + amount
-                result = _action_result(action, bet, wallet)
-                _save_action(db, user_id, key, fingerprint, action, target_round_id, slot, result)
-                db.commit()
-                return result
-
-            candidate = db.execute(select(AviatorBet).where(
-                AviatorBet.user_id == user_id,
-                AviatorBet.panel == slot,
-                AviatorBet.round_id.in_([state.round_id, state.round_id + 1]),
-                AviatorBet.wallet_mode == "main",
-                AviatorBet.status.in_(["queued", "pending"] if action == "cancel" else ["active"]),
-            ).order_by(AviatorBet.round_id.desc()).with_for_update()).scalars().first()
-            if candidate is None:
-                if action == "cashout" and state.phase == "CRASHED":
-                    return {"ok": False, "error": "Too late — the round has already crashed."}
-                if action == "cancel" and state.phase == "FLYING":
-                    return {"ok": False, "error": "Too late — the next round has already started."}
-                return {"ok": False, "error": "No cancellable bet." if action == "cancel" else "No active bet in this slot."}
-
-            if action == "cancel":
-                if candidate.status == "queued" and candidate.round_id <= state.round_id and state.phase != "WAITING":
-                    return {"ok": False, "error": "Too late — the next round has already started."}
-                if candidate.status == "pending" and (state.phase != "WAITING" or now >= (_naive(state.phase_ends_at) or now)):
-                    return {"ok": False, "error": "Too late — the round has already started."}
-                claim = db.execute(update(AviatorBet).where(
-                    AviatorBet.id == candidate.id,
-                    AviatorBet.status == candidate.status,
-                ).values(status="cancelled").execution_options(synchronize_session=False))
-                if claim.rowcount != 1:
-                    return {"ok": False, "error": "Too late — the bet has already started."}
-                wallet = _wallet(db, user_id, lock=True)
-                if wallet is None:
-                    return {"ok": False, "error": "Wallet not found."}
-                candidate.status = "cancelled"
-                _post_wallet(db, wallet, Decimal(candidate.amount), WalletEntryType.BET_REFUND.value, candidate)
-                result = _action_result(action, candidate, wallet, refunded=float(candidate.amount))
-                _save_action(db, user_id, key, fingerprint, action, candidate.round_id, slot, result)
-                db.commit()
-                return result
-
-            if state.phase != "FLYING" or state.flight_started_at is None:
-                return {"ok": False, "error": "Too late — the round has already crashed."}
-            multiplier = _multiplier((now - _naive(state.flight_started_at)).total_seconds())
-            if multiplier >= float(state.crash):
-                return {"ok": False, "error": "Too late — the round has already crashed."}
-            wallet = _wallet(db, user_id, lock=True)
-            if wallet is None:
-                return {"ok": False, "error": "Wallet not found."}
-            _record_cashout(db, candidate, wallet, Decimal(str(multiplier)))
-            result = _action_result(action, candidate, wallet,
-                cashout_multiplier=float(candidate.cashout_multiplier), payout=float(candidate.payout))
-            _save_action(db, user_id, key, fingerprint, action, candidate.round_id, slot, result)
-            db.commit()
-            return result
-    except ValueError as exc:
-        return {"ok": False, "error": str(exc)}
-    except IntegrityError as exc:
-        constraint = getattr(getattr(getattr(exc, "orig", None), "diag", None), "constraint_name", None)
-        with SessionLocal() as db:
-            prior = db.execute(select(AviatorAction).where(
-                AviatorAction.user_id == user_id, AviatorAction.idempotency_key == key,
-            )).scalars().first()
-            if prior:
-                if prior.request_hash == fingerprint:
-                    return prior.result
-                return {"ok": False, "error": "This idempotency key was already used for another action."}
-        if constraint == "uq_aviator_bet_round_user_panel":
-            return {"ok": False, "error": "A bet already exists in this slot for that round."}
-        logger.warning("Aviator transaction conflicted user=%s slot=%s action=%s", user_id, slot, action,
-            exc_info=True)
-        return {"ok": False, "error": "Aviator action conflicted with a round update. Please try again."}
-
+    if action in {"bet", "cancel"}:
+        return _main_bet_cancel_transaction(user_id, data)
+    if action == "cashout":
+        return _main_cashout_transaction(user_id, data)
+    return {"ok": False, "error": "Invalid Aviator action."}
 
 def _act(user_id: int, data: dict, state_hint: dict | None = None) -> dict:
     started = time.perf_counter()
@@ -1263,7 +1162,7 @@ def _advance_round(now: datetime | None = None) -> tuple[dict, bool, list[int]]:
 
 
 async def _push_action_event(event: dict):
-    await ws_manager.broadcast_json({"code": "AVIATOR_EVENT", "data": event})
+    await ws_manager.broadcast_json({"code": "AVIATOR_EVENT", "data": {**_cursor(_last_round), **event}})
 
 
 async def _push_bets_event():
@@ -1272,27 +1171,28 @@ async def _push_bets_event():
 
 async def _aviator_fanout_event(event: dict):
     event_type = event.get("t")
-    if event_type == "betting":
-        now = time.time()
-        ends = int(event.get("ends", 0)) / 1000
-        _state.update(phase="WAITING", rid=int(event.get("rid", 0)), crash=1.0,
-            phase_started_at=now, phase_ends_at=ends, flight_started_at=None,
-            server_seed_hash=event.get("hash"), server_seed=None)
-        await _broadcast(_state_msg())
-    elif event_type == "start":
-        started = int(event.get("ts", 0)) / 1000
-        _state.update(phase="FLYING", rid=int(event.get("rid", 0)),
-            phase_started_at=started, flight_started_at=started,
-            phase_ends_at=started, crash=1.0)
-        await _broadcast(_state_msg())
-    elif event_type == "crash":
-        now = time.time()
-        _state.update(phase="CRASHED", rid=int(event.get("rid", 0)),
-            crash=float(event.get("m", 1.0)), phase_started_at=now,
-            phase_ends_at=now + CRASH_DISPLAY_SECONDS, flight_started_at=None,
-            server_seed=event.get("seed"), server_seed_hash=event.get("hash"),
-            client_seed=event.get("client_seed"), nonce=event.get("nonce"))
-        await _broadcast(_state_msg())
+    if event_type in {"betting", "start", "crash"}:
+        # Redis only wakes the subscriber. Read the committed clock and phase once
+        # per boundary, even if the notification was delayed across a transition.
+        snapshot = await asyncio.to_thread(_state_msg)
+        _remember_round(snapshot)
+        await _broadcast(snapshot)
+        if event.get("rid") != snapshot["rid"] or not snapshot["rid"]:
+            return
+        if event_type == "betting" and snapshot["phase"] == "waiting":
+            details = {"ends": snapshot["ends_ts"], "hash": snapshot["server_seed_hash"]}
+        elif event_type == "start" and snapshot["phase"] == "flying":
+            details = {"ts": snapshot["ts"], "k": snapshot["k"]}
+        elif event_type == "crash" and snapshot["phase"] == "crashed":
+            details = {"m": snapshot["crash"], "seed": snapshot["server_seed"],
+                "hash": snapshot["server_seed_hash"], "client_seed": snapshot["client_seed"],
+                "nonce": snapshot["nonce"]}
+        else:
+            return
+        await _broadcast({"t": event_type, **_cursor(snapshot), **details,
+            "wagering_enabled": snapshot["wagering_enabled"],
+            "betting_closes_at_ms": snapshot["betting_closes_at_ms"]})
+        return
     if event_type in {"bet", "cash", "cancel", "promote", "settle", "wallet_repair"} and event.get("u") is not None:
         actor_id = int(event["u"])
         if event_type == "wallet_repair":
@@ -1305,6 +1205,11 @@ async def _aviator_fanout_event(event: dict):
                     if uid == actor_id))
             except Exception:
                 logger.exception("Could not synchronize Aviator bet state user=%s", actor_id)
+    if "phase_seq" not in event:
+        state = {"bet": "BETTING", "cancel": "BETTING", "cash": "RUNNING",
+            "cashout": "RUNNING", "promote": "RUNNING", "settle": "CRASHED"}.get(event_type)
+        cursor = round_fields(int(event["rid"]), state) if event.get("rid") and state else _cursor(_last_round)
+        event = {**cursor, **event}
     await _broadcast(event)
 
 
@@ -1396,7 +1301,7 @@ async def _run_player_action(user_id: int, data: dict):
                     if ws_manager._redis is not None:
                         await ws_manager._redis.publish(aviator_redis.EVENTS_CHANNEL, json.dumps({
                             "t": action, "u": user_id, "p": int(data.get("slot", 0)),
-                            "rid": int(result.get("round_id", 0)),
+                            **_cursor(result),
                             "status": result.get("bet", {}).get("status"),
                             "payout": result.get("payout"), "display_only": True,
                         }, separators=(",", ":")))
@@ -1406,6 +1311,8 @@ async def _run_player_action(user_id: int, data: dict):
             result = await _redis_player_action(user_id, data)
         if not result.get("ok"):
             code = "ERR_AVIATOR_" + str(data.get("t", "ACTION")).upper()
+            if result.get("reason_code") in {"ROUND_MISMATCH", "IDEMPOTENCY_CONFLICT"}:
+                code = result["reason_code"]
             raise AppException(status=409, message=result.get("error", "Aviator action failed."),
                 message_code=code, data=result)
         return success_response(result)
@@ -1468,10 +1375,7 @@ def _current_main_bet(user_id: int, panel: int, round_id: int | None = None) -> 
         if round_id is None:
             current = db.execute(select(aviator_persistence.AviatorRedisRound.round_id)
                 .order_by(aviator_persistence.AviatorRedisRound.round_id.desc()).limit(1)).scalar_one_or_none()
-            if current is None:
-                legacy_state = db.get(AviatorGameState, 1)
-                current = legacy_state.round_id if legacy_state else None
-            round_ids = [int(current), int(current) + 1] if current is not None else []
+            round_ids = [int(current)] if current is not None else []
         else:
             round_ids = [int(round_id)]
         if not round_ids:
@@ -1479,218 +1383,8 @@ def _current_main_bet(user_id: int, panel: int, round_id: int | None = None) -> 
         return db.execute(select(AviatorBet).where(AviatorBet.user_id == user_id,
             AviatorBet.panel == panel, AviatorBet.round_id.in_(round_ids),
             AviatorBet.wallet_mode == "main",
-            AviatorBet.status.in_(("pending", "queued", "active")))
+            AviatorBet.status == "active")
             .order_by(AviatorBet.round_id.desc()).limit(1)).scalars().first()
-
-
-def _main_action_record(user_id: int, key: str) -> AviatorAction | None:
-    if not key:
-        return None
-    with SessionLocal() as db:
-        return db.execute(select(AviatorAction).where(AviatorAction.user_id == user_id,
-            AviatorAction.idempotency_key == key)).scalars().first()
-
-
-def _public_main_result(result: dict) -> dict:
-    public = {key: value for key, value in result.items() if not key.startswith("_")}
-    if result.get("_main_state") or result.get("wallet_mode") == "main":
-        public["wallet_mode"] = "main"
-    return public
-
-
-def _prepare_main_bet(user_id: int, data: dict, slot: int, key: str) -> dict:
-    if user_id <= 0:
-        return {"ok": False, "error": "Sign in to bet with Main Balance."}
-    if not 16 <= len(key) <= 80:
-        return {"ok": False, "error": "A valid action idempotency key is required."}
-    fingerprint = _action_fingerprint("bet", slot, data)
-    amount_minor = main_amount_to_minor(data.get("amount"))
-    amount = minor_to_main_amount(amount_minor)
-    if amount < MIN_BET or amount > MAX_BET:
-        raise ValueError("Bet amount must be between ₹1 and ₹5,000.")
-    auto_value = data.get("auto_cashout")
-    auto_minor = main_amount_to_minor(_money(auto_value)) if auto_value is not None else None
-    auto_cashout = minor_to_main_amount(auto_minor) if auto_minor is not None else None
-    if auto_cashout is not None and auto_cashout < Decimal("1.01"):
-        return {"ok": False, "error": "Auto cash out must be at least 1.01x."}
-
-    with SessionLocal() as db:
-        prior = db.execute(select(AviatorAction).where(AviatorAction.user_id == user_id,
-            AviatorAction.idempotency_key == key)).scalars().first()
-        if prior:
-            if prior.action != "bet" or prior.request_hash != fingerprint:
-                return {"ok": False, "error": "This idempotency key was already used for another action."}
-            if not prior.result.get("_main_state"):
-                return {"ok": False, "error": "This idempotency key belongs to a legacy Aviator bet."}
-            return dict(prior.result)
-        try:
-            _check_rate_limit(user_id, "bet")
-            _verify_user(db, user_id)
-        except ValueError as exc:
-            return {"ok": False, "error": str(exc)}
-
-        wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id).with_for_update()).scalars().first()
-        if wallet is None:
-            return {"ok": False, "error": "A Main Balance wallet is required to bet."}
-        # Recheck after acquiring the per-user wallet lock so concurrent replays
-        # cannot both create a debit.
-        prior = db.execute(select(AviatorAction).where(AviatorAction.user_id == user_id,
-            AviatorAction.idempotency_key == key)).scalars().first()
-        if prior:
-            if prior.action != "bet" or prior.request_hash != fingerprint:
-                return {"ok": False, "error": "This idempotency key was already used for another action."}
-            if not prior.result.get("_main_state"):
-                return {"ok": False, "error": "This idempotency key belongs to a legacy Aviator bet."}
-            return dict(prior.result)
-        if Decimal(wallet.cash_balance) < amount:
-            return {"ok": False, "error": "Insufficient Main Balance."}
-        redis = ws_manager._redis
-        if redis is None:
-            return {"ok": False, "error": "Aviator is reconnecting to Redis. Please retry."}
-        live = {str(k): str(v) for k, v in redis.hgetall(aviator_redis.ROUND_KEY).items()}
-        live_state = live.get("state", "")
-        try:
-            live_round = int(live["round_id"])
-            live_epoch = int(live["epoch"])
-        except (KeyError, TypeError, ValueError):
-            return {"ok": False, "error": "Aviator round state is unavailable; bet was not placed."}
-        if live_state not in {"BETTING", "WAITING", "RUNNING", "CRASHED"}:
-            return {"ok": False, "error": "Aviator round state is unavailable; bet was not placed."}
-        target_round = live_round if live_state == "BETTING" else live_round + 1
-        authority = db.execute(select(aviator_persistence.AviatorEngineEpoch)
-            .where(aviator_persistence.AviatorEngineEpoch.id == 1)).scalars().first()
-        if authority is None:
-            logger.error("Aviator main bet unavailable user_id=%s reason=durable_epoch_row_missing",
-                user_id)
-            return {"ok": False, "error": "Aviator is temporarily unavailable. Please retry."}
-        if not authority.wallet_stream_anchor:
-            logger.error("Aviator main bet unavailable user_id=%s reason=wallet_stream_anchor_missing epoch=%s",
-                user_id, int(authority.epoch))
-            return {"ok": False, "error": "Aviator is temporarily unavailable. Please retry."}
-        existing_rows = db.execute(select(AviatorBet).where(AviatorBet.user_id == user_id,
-            AviatorBet.round_id == target_round, AviatorBet.panel == slot,
-            AviatorBet.status.in_(("pending", "queued", "active")))
-            .with_for_update()).scalars().all()
-        for existing in existing_rows:
-            if (existing.wallet_mode == "main"
-                    and existing.redis_registration_state in {"pending", "unknown"}):
-                return {"ok": False,
-                    "error": "A previous Aviator bet is still being verified. Please retry shortly."}
-            if existing.redis_registration_state == "rejected":
-                refunded = db.execute(select(WalletLedger.id).where(
-                    WalletLedger.reference_type == "AVIATOR_BET",
-                    WalletLedger.reference_id == str(existing.id),
-                    WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_REFUND.value)
-                    .limit(1)).scalar_one_or_none()
-                if refunded:
-                    existing.status = "cancelled"
-                    db.flush()
-                    continue
-                logger.error("Aviator rejected bet has no refund user_id=%s bet_id=%s",
-                    user_id, existing.id)
-                return {"ok": False, "error": "A previous Aviator bet is being repaired. Please retry shortly."}
-            return {"ok": False, "error": "A bet already exists in this slot for that round."}
-
-        bet_id = -(secrets.randbelow((1 << 62) - 1) + 1)
-        now = _utcnow()
-        bet = AviatorBet(id=bet_id, user_id=user_id, round_id=target_round, panel=slot,
-            amount=amount, auto_cashout=auto_cashout, payout=Decimal("0.00"),
-            auto_bet=False, status="pending", wallet_mode="main",
-            redis_registration_state="pending", created_at=now)
-        db.add(bet)
-        db.flush()
-        ledger_key = f"aviator-bet:{bet_id}:debit"
-        WalletLedgerService.post(db, wallet.id, "cash_balance", -amount,
-            WalletEntryType.AVIATOR_BET_DEBIT.value, transaction_id=ledger_key,
-            reference_type="AVIATOR_BET", reference_id=str(bet_id), idempotency_key=ledger_key)
-        wallet.lifetime_bet = Decimal(wallet.lifetime_bet or 0) + amount
-        balance = Decimal(wallet.cash_balance).quantize(CENT)
-        result = {"ok": True, "action": "bet", "round_id": target_round, "slot": slot,
-            "bet": {"id": bet_id, "round_id": target_round, "panel": slot,
-                "amount": float(amount), "auto_cashout": float(auto_cashout) if auto_cashout is not None else None,
-                "cashout_multiplier": None, "payout": 0.0, "status": "pending", "auto_bet": False},
-            "balance": float(balance), "_main_state": "registration_pending",
-            "_amount_minor": amount_minor, "_auto_cashout_minor": auto_minor,
-            "_balance_minor": main_amount_to_minor(balance),
-            "_balance_before_minor": main_amount_to_minor(balance + amount),
-            "_target_round": target_round, "_expected_epoch": live_epoch,
-            "_wallet_stream_anchor": authority.wallet_stream_anchor}
-        _save_action(db, user_id, key, fingerprint, "bet", target_round, slot, result)
-        db.commit()
-        return result
-
-
-def _complete_main_bet(user_id: int, key: str, result: dict, redis_result: dict) -> dict:
-    with SessionLocal() as db:
-        action_row = db.execute(select(AviatorAction).where(AviatorAction.user_id == user_id,
-            AviatorAction.idempotency_key == key).with_for_update()).scalars().first()
-        bet = db.get(AviatorBet, int(result["bet"]["id"]))
-        if not action_row or not bet or bet.wallet_mode != "main":
-            raise RuntimeError("Main-mode Aviator bet record is missing")
-        redis_bet = redis_result.get("bet") or {}
-        bet.status = str(redis_bet.get("status") or bet.status)
-        bet.redis_registration_state = "registered"
-        result = {**result, "_main_state": "registered",
-            "bet": {**result["bet"], "status": bet.status}}
-        action_row.result = result
-        db.commit()
-        return result
-
-
-def _refund_main_bet(user_id: int, key: str, result: dict, error: str,
-        registration_state: str = "rejected") -> dict:
-    bet_id = int(result["bet"]["id"])
-    with SessionLocal() as db:
-        wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id).with_for_update()).scalars().first()
-        bet = db.get(AviatorBet, bet_id)
-        action_row = db.execute(select(AviatorAction).where(AviatorAction.user_id == user_id,
-            AviatorAction.idempotency_key == key).with_for_update()).scalars().first()
-        if not wallet or not bet or not action_row:
-            raise RuntimeError("Main-mode Aviator refund records are missing")
-        prior_refund = db.execute(select(WalletLedger).where(WalletLedger.reference_type == "AVIATOR_BET",
-            WalletLedger.reference_id == str(bet_id),
-            WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_REFUND.value)).scalars().first()
-        if prior_refund is None:
-            refund_key = f"aviator-bet:{bet_id}:refund"
-            WalletLedgerService.post(db, wallet.id, "cash_balance", minor_to_main_amount(result["_amount_minor"]),
-                WalletEntryType.AVIATOR_BET_REFUND.value, transaction_id=refund_key,
-                reference_type="AVIATOR_BET", reference_id=str(bet_id), idempotency_key=refund_key)
-        bet.status = "cancelled"
-        bet.redis_registration_state = registration_state
-        current = Decimal(wallet.cash_balance).quantize(CENT)
-        failure = {"ok": False, "error": error, "action": "bet", "round_id": bet.round_id,
-            "slot": bet.panel, "bet": {**result["bet"], "status": "cancelled"},
-            "balance": float(current), "_main_state": "registration_failed"}
-        action_row.result = failure
-        db.commit()
-        return failure
-
-
-def _mark_main_bet_registration_unknown(user_id: int, key: str, result: dict,
-        error: str) -> dict:
-    """Keep a debited bet pending until repair resolves an ambiguous Redis timeout."""
-    bet_id = int(result["bet"]["id"])
-    with SessionLocal() as db:
-        wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)
-            .with_for_update()).scalars().first()
-        bet = db.execute(select(AviatorBet).where(AviatorBet.id == bet_id)
-            .with_for_update()).scalars().first()
-        action_row = db.execute(select(AviatorAction).where(AviatorAction.user_id == user_id,
-            AviatorAction.idempotency_key == key).with_for_update()).scalars().first()
-        if not wallet or not bet or not action_row or bet.wallet_mode != "main":
-            raise RuntimeError("Main-mode pending registration records are missing")
-        debit = db.execute(select(WalletLedger.id).where(WalletLedger.reference_type == "AVIATOR_BET",
-            WalletLedger.reference_id == str(bet_id),
-            WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_DEBIT.value).limit(1)).scalar_one_or_none()
-        if not debit:
-            raise RuntimeError("Main-mode pending registration has no wallet debit")
-        bet.redis_registration_state = "unknown"
-        pending = {**result, "ok": True, "state": "registration_pending",
-            "error": error, "balance": float(Decimal(wallet.cash_balance).quantize(CENT)),
-            "_main_state": "registration_pending"}
-        action_row.result = pending
-        db.commit()
-        return pending
 
 
 async def _timed_aviator_lua(awaitable, action: str, mode: str):
@@ -1705,230 +1399,25 @@ async def _timed_aviator_lua(awaitable, action: str, mode: str):
         except Exception:
             logger.exception("Could not record Aviator Redis Lua timing action=%s", action)
 
-
-async def _main_mode_bet(user_id: int, data: dict, slot: int, request_key: str,
-        *, allow_replay: bool = False) -> dict:
-    if user_id <= 0:
-        return {"ok": False, "error": "Sign in to bet with Main Balance."}
-    redis = ws_manager._redis
-    if not allow_replay:
-        leader_state = (await aviator_engine.read_worker_leader_state(redis)
-            if redis is not None else "redis_unreachable")
-        reason = _main_bet_unavailable_reason(settings.AVIATOR_ENGINE_MODE, leader_state)
-        if reason:
-            logger.warning("Aviator main bet rejected user_id=%s engine_mode=%s reason=%s",
-                user_id, settings.AVIATOR_ENGINE_MODE, reason)
-            message = ("Aviator is reconnecting to Redis. Bet rejected; no Main Balance debit was made."
-                if reason == "redis_unreachable" else "Aviator is temporarily unavailable. Please retry.")
-            return {"ok": False, "error": message}
-        try:
-            from app.workers.aviator_wallet_repair import repair_stale_registration_for_slot
-            await repair_stale_registration_for_slot(redis, user_id, slot)
-        except Exception:
-            logger.exception("Aviator stale registration cleanup failed user_id=%s slot=%s",
-                user_id, slot)
-    elif redis is None:
-        # An idempotent replay needs no Redis action; return its durable result.
-        redis = None
-    try:
-        prepared = await asyncio.to_thread(_prepare_main_bet, user_id, data, slot, request_key)
-    except (ValueError, ArithmeticError) as exc:
-        return {"ok": False, "error": str(exc)}
-    except Exception:
-        logger.exception("Main-mode Aviator bet transaction failed user=%s", user_id)
-        return {"ok": False, "error": "Main Balance is temporarily unavailable; bet registration was not attempted."}
-    if not prepared.get("ok"):
-        return _public_main_result(prepared)
-    if prepared.get("_main_state") == "registered":
-        balance = await asyncio.to_thread(_main_wallet_balance, user_id)
-        await _push_wallet_updates([user_id], main_mode=True)
-        return _public_main_result({**prepared, "balance": float(balance or 0)})
-    if prepared.get("_main_state") == "registration_failed":
-        balance = await asyncio.to_thread(_main_wallet_balance, user_id)
-        return _public_main_result({**prepared, "balance": float(balance or 0)})
-    registration_unknown = False
-    try:
-        if len(aviator_redis._SHAS) != len(aviator_redis.ACTION_SCRIPTS):
-            await aviator_redis.preload_scripts(redis)
-        redis_result = await _timed_aviator_lua(aviator_redis.place_bet(redis, user_id=user_id, panel=slot,
-            amount_minor=int(prepared["_amount_minor"]), request_key=request_key,
-            auto_cashout_minor=prepared.get("_auto_cashout_minor"),
-            idempotency_enabled=aviator_redis.idempotency_enabled(), wallet_mode="main",
-            bet_id=int(prepared["bet"]["id"]), target_round=int(prepared["_target_round"]),
-            expected_epoch=int(prepared["_expected_epoch"]), balance_minor=int(prepared["_balance_minor"]),
-            balance_before_minor=int(prepared["_balance_before_minor"]),
-            stream_anchor=prepared["_wallet_stream_anchor"]), "bet", "main")
-    except Exception as exc:
-        logger.warning("Main-mode Aviator Redis registration failed user_id=%s reason=redis_error error_type=%s",
-            user_id, type(exc).__name__)
-        registration_unknown = True
-        redis_result = {"ok": False, "error": "Aviator registration failed or timed out."}
-    if not redis_result.get("ok"):
-        if registration_unknown:
-            try:
-                pending = await asyncio.to_thread(_mark_main_bet_registration_unknown, user_id,
-                    request_key, prepared,
-                    "Bet registration is being verified. Your stake is reserved until confirmation.")
-                await _push_wallet_updates([user_id], main_mode=True)
-                return _public_main_result(pending)
-            except Exception:
-                logger.exception("Could not persist pending Aviator registration user_id=%s", user_id)
-                return {"ok": False,
-                    "error": "Bet registration is being verified. Check your main balance before retrying."}
-        redis_error = str(redis_result.get("error", ""))
-        reason = redis_error or "registration_rejected"
-        logger.log(logging.ERROR if reason == "event_history_unavailable" else logging.WARNING,
-            "Aviator main bet registration rejected user_id=%s reason=%s target_round=%s epoch=%s phase=%s slot=%s amount_minor=%s",
-            user_id, reason, prepared.get("_target_round"), prepared.get("_expected_epoch"),
-            live_state if "live_state" in locals() else None, slot, prepared.get("_amount_minor"))
-        message = "Aviator bet was not accepted; the stake was refunded. Please retry."
-        registration_state = "unknown" if "timed out" in str(redis_result.get("error", "")).lower() else "rejected"
-        try:
-            failed = await asyncio.to_thread(_refund_main_bet, user_id, request_key, prepared, message,
-                registration_state)
-        except Exception:
-            logger.exception("Main-mode Aviator bet refund is pending user=%s", user_id)
-            return {"ok": False, "error": "Aviator registration failed; wallet refund is pending. Retry this action."}
-        balance = await asyncio.to_thread(_main_wallet_balance, user_id)
-        return _public_main_result({**failed, "balance": float(balance or 0), "reason_code": reason})
-    try:
-        result = await asyncio.to_thread(_complete_main_bet, user_id, request_key, prepared, redis_result)
-    except Exception:
-        logger.exception("Main-mode Aviator registration completion is pending user=%s", user_id)
-        result = {**prepared, "state": "registration_pending",
-            "error": "Bet registration is being verified. Your stake is reserved until confirmation.",
-            "_main_state": "registration_pending"}
-    balance = await asyncio.to_thread(_main_wallet_balance, user_id)
-    result = {**result, "balance": float(balance or 0)}
-    await _push_wallet_updates([user_id], main_mode=True)
-    return _public_main_result(result)
-
-
-def _refund_main_cancel(user_id: int, key: str, fingerprint: str, redis_bet: dict, slot: int,
-        event_id: str | None = None) -> dict:
-    bet_id = int(redis_bet.get("id", redis_bet.get("bet_id")))
-    with SessionLocal() as db:
-        wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id).with_for_update()).scalars().first()
-        bet = db.get(AviatorBet, bet_id)
-        if not wallet or not bet or bet.wallet_mode != "main" or bet.user_id != user_id:
-            raise RuntimeError("Main-mode Aviator cancellation record is missing")
-        if (int(redis_bet.get("user_id", user_id)) != user_id
-                or int(redis_bet.get("panel", slot)) != slot
-                or int(redis_bet.get("round_id", bet.round_id)) != bet.round_id
-                or int(redis_bet.get("amount_minor", -1)) != main_amount_to_minor(bet.amount)):
-            raise RuntimeError("Redis cancellation does not match the Main Balance bet")
-        prior = db.execute(select(AviatorAction).where(AviatorAction.user_id == user_id,
-            AviatorAction.idempotency_key == key).with_for_update()).scalars().first()
-        if prior:
-            if prior.action != "cancel" or prior.request_hash != fingerprint:
-                return {"ok": False, "error": "This idempotency key was already used for another action."}
-            return dict(prior.result)
-        prior_refund = db.execute(select(WalletLedger).where(WalletLedger.reference_type == "AVIATOR_BET",
-            WalletLedger.reference_id == str(bet_id),
-            WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_REFUND.value)).scalars().first()
-        if prior_refund is None:
-            refund_key = f"aviator-bet:{bet_id}:refund"
-            WalletLedgerService.post(db, wallet.id, "cash_balance", minor_to_main_amount(
-                int(redis_bet.get("amount_minor", 0))), WalletEntryType.AVIATOR_BET_REFUND.value,
-                transaction_id=refund_key, reference_type="AVIATOR_BET",
-                reference_id=str(bet_id), idempotency_key=refund_key)
-        bet.status = "cancelled"
-        result = {"ok": True, "action": "cancel", "round_id": bet.round_id, "slot": slot,
-            "bet": {"id": bet.id, "round_id": bet.round_id, "panel": bet.panel,
-                "amount": float(bet.amount), "auto_cashout": float(bet.auto_cashout) if bet.auto_cashout is not None else None,
-                "cashout_multiplier": None, "payout": 0.0, "status": "cancelled", "auto_bet": False},
-            "balance": float(Decimal(wallet.cash_balance).quantize(CENT)), "refunded": float(bet.amount),
-            "event_id": event_id, "_main_state": "cancelled"}
-        _save_action(db, user_id, key, fingerprint, "cancel", bet.round_id, slot, result)
-        db.commit()
-        return result
-
-
-async def _main_mode_cancel(user_id: int, data: dict, slot: int, request_key: str) -> dict:
-    if user_id <= 0:
-        return {"ok": False, "error": "Sign in to cancel Main Balance wagers."}
-    if not 16 <= len(request_key) <= 80:
-        return {"ok": False, "error": "A valid action idempotency key is required."}
-    fingerprint = _action_fingerprint("cancel", slot, data)
-    try:
-        prior = await asyncio.to_thread(_main_action_record, user_id, request_key)
-    except Exception:
-        logger.exception("Main-mode Aviator cancel lookup failed user=%s", user_id)
-        return {"ok": False, "error": "Main Balance is temporarily unavailable. Please retry."}
-    if prior:
-        if prior.action != "cancel" or prior.request_hash != fingerprint:
-            return {"ok": False, "error": "This idempotency key was already used for another action."}
-        if not prior.result.get("_main_state"):
-            return {"ok": False, "error": "This idempotency key belongs to a legacy Aviator action."}
-        balance = await asyncio.to_thread(_main_wallet_balance, user_id)
-        await _push_wallet_updates([user_id], main_mode=True)
-        return _public_main_result({**dict(prior.result), "balance": float(balance or 0)})
-    redis = ws_manager._redis
-    if redis is None:
-        return {"ok": False, "error": "Aviator is reconnecting to Redis. Please retry."}
-    try:
-        if len(aviator_redis._SHAS) != len(aviator_redis.ACTION_SCRIPTS):
-            await aviator_redis.preload_scripts(redis)
-        epoch, stream_anchor = await asyncio.to_thread(_current_aviator_authority)
-        redis_result = await _timed_aviator_lua(aviator_redis.cancel_bet(redis, user_id=user_id, panel=slot,
-            request_key=request_key, idempotency_enabled=aviator_redis.idempotency_enabled(),
-            expected_epoch=epoch, main_mode=True, stream_anchor=stream_anchor), "cancel", "main")
-    except Exception:
-        logger.exception("Main-mode Aviator cancel failed user=%s", user_id)
-        return {"ok": False, "error": "Aviator cancel could not be confirmed. Please retry."}
-    if not redis_result.get("ok"):
-        return redis_result
-    redis_bet = redis_result.get("bet") or {}
-    try:
-        result = await asyncio.to_thread(_refund_main_cancel, user_id, request_key,
-            fingerprint, redis_bet, slot, redis_result.get("event_id"))
-    except Exception:
-        logger.exception("Main-mode Aviator cancel refund is pending user=%s", user_id)
-        return {"ok": False, "error": "Cancel was accepted; Main Balance refund is pending. Retry this action."}
-    balance = await asyncio.to_thread(_main_wallet_balance, user_id)
-    result = {**result, "balance": float(balance or 0)}
-    if redis_result.get("event_id"):
-        try:
-            await redis.srem(aviator_redis.WALLET_PENDING_EVENTS_KEY, str(redis_result["event_id"]))
-        except Exception:
-            logger.exception("Could not clear repaired Aviator cancel marker event=%s", redis_result["event_id"])
-    await _push_wallet_updates([user_id], main_mode=True)
-    return _public_main_result(result)
-
-
 def _main_bet_for_cashout(user_id: int, panel: int, round_id: int) -> AviatorBet | None:
     with SessionLocal() as db:
         return db.execute(select(AviatorBet).where(AviatorBet.user_id == user_id,
             AviatorBet.panel == panel, AviatorBet.round_id == round_id,
-            AviatorBet.wallet_mode == "main", AviatorBet.status.in_(("active", "won")))
+            AviatorBet.wallet_mode == "main", AviatorBet.status.in_(("active", "won", "lost")))
             .order_by(AviatorBet.id.desc())).scalars().first()
 
 
-def _main_bet_uses_redis_money(bet_id: int) -> bool:
-    """Identify pre-cutover main bets whose money decision still lives in Redis."""
-    with SessionLocal() as db:
-        bet = db.get(AviatorBet, bet_id)
-        if bet is None:
-            return False
-        actions = db.execute(select(AviatorAction).where(AviatorAction.user_id == bet.user_id,
-            AviatorAction.action == "bet", AviatorAction.round_id == bet.round_id,
-            AviatorAction.panel == bet.panel,
-            AviatorAction.created_at >= bet.created_at)).scalars().all()
-        return any(isinstance(row.result, dict) and row.result.get("_main_state")
-            for row in actions)
-
-
-def _legacy_bet_for_cancel(user_id: int, panel: int) -> AviatorBet | None:
+def _legacy_bet_for_cancel(user_id: int, panel: int, round_id: int) -> AviatorBet | None:
     with SessionLocal() as db:
         current = db.execute(select(aviator_persistence.AviatorRedisRound.round_id)
             .order_by(aviator_persistence.AviatorRedisRound.round_id.desc()).limit(1)).scalar_one_or_none()
         if current is None:
             state = db.get(AviatorGameState, 1)
             current = state.round_id if state else None
-        if current is None:
+        if current != round_id:
             return None
         return db.execute(select(AviatorBet).where(AviatorBet.user_id == user_id,
-            AviatorBet.panel == panel, AviatorBet.round_id.in_((current, current + 1)),
+            AviatorBet.panel == panel, AviatorBet.round_id == round_id,
             AviatorBet.wallet_mode == "legacy",
             AviatorBet.status.in_(('queued', 'pending', 'active')))
             .order_by(AviatorBet.round_id.desc()).limit(1)).scalars().first()
@@ -1955,7 +1444,7 @@ async def _legacy_redis_settlement(user_id: int, data: dict, action: str, panel:
             await aviator_redis.preload_scripts(redis)
         if action == "cancel":
             result = await _timed_aviator_lua(aviator_redis.cancel_bet(redis, user_id=user_id,
-                panel=panel, request_key=request_key,
+                panel=panel, round_id=data["round_id"], request_key=request_key,
                 idempotency_enabled=aviator_redis.idempotency_enabled()), "cancel", "legacy")
         else:
             try:
@@ -1983,54 +1472,34 @@ async def _legacy_redis_settlement(user_id: int, data: dict, action: str, panel:
 
 
 async def _route_player_money_action(user_id: int, data: dict) -> dict:
-    """New wagers use Postgres; Redis settles only wagers recorded by the old flow."""
+    """Use Postgres for every main-wallet action; Redis settles legacy-only bets."""
     action = str(data.get("t", ""))
     try:
         panel = int(data.get("slot", data.get("panel", 0)))
     except (TypeError, ValueError):
         return {"ok": False, "error": "Choose a valid bet slot."}
     if action == "bet":
-        key = str(data.get("idempotency_key") or data.get("request_id") or "")
-        prior = await asyncio.to_thread(_main_action_record, user_id, key) if user_id > 0 else None
-        if prior and isinstance(prior.result, dict) and prior.result.get("_main_state"):
-            return await _main_mode_bet(user_id, data, panel, key, allow_replay=True)
-        available, reason = await _main_projection_ready_for_bet()
-        if not available:
-            logger.warning("aviator.bet_rejected user_id=%s reason=projector_unavailable detail=%s",
-                user_id, reason)
-            return {"ok": False,
-                "error": "Aviator game temporarily unavailable. Please retry shortly."}
         return await asyncio.to_thread(_main_bet_cancel_transaction, user_id, data)
     if action == "cancel":
-        key = str(data.get("idempotency_key") or data.get("request_id") or "")
-        prior = await asyncio.to_thread(_main_action_record, user_id, key) if user_id > 0 else None
-        if prior and isinstance(prior.result, dict) and prior.result.get("_main_state"):
-            return await _main_mode_cancel(user_id, data, panel, key)
+        round_id = data.get("round_id")
+        if type(round_id) is not int or round_id <= 0:
+            return _round_mismatch()
         main_bet = await asyncio.to_thread(_current_main_bet, user_id, panel) if user_id > 0 else None
-        if main_bet:
-            if (main_bet.redis_registration_state in {"pending", "unknown"}
-                    or await asyncio.to_thread(_main_bet_uses_redis_money, int(main_bet.id))):
-                return await _main_mode_cancel(user_id, data, panel, key)
+        if main_bet and main_bet.wallet_mode == "main":
             return await asyncio.to_thread(_main_bet_cancel_transaction, user_id, data)
-        legacy_bet = await asyncio.to_thread(_legacy_bet_for_cancel, user_id, panel) if user_id > 0 else None
+        key = str(data.get("idempotency_key") or data.get("request_id") or "")
+        legacy_bet = await asyncio.to_thread(_legacy_bet_for_cancel, user_id, panel, round_id) if user_id > 0 else None
         if legacy_bet:
             return await _legacy_redis_settlement(user_id, data, action, panel, key)
-        return {"ok": False, "error": "No cancellable Main Balance or legacy bet was found."}
+        return await asyncio.to_thread(_main_bet_cancel_transaction, user_id, data)
     if action == "cashout":
         try:
             round_id = int(data.get("rid"))
         except (TypeError, ValueError):
             return {"ok": False, "error": "The current round id is required for cash out."}
         key = str(data.get("idempotency_key") or data.get("request_id") or "")
-        prior = await asyncio.to_thread(_main_action_record, user_id, key) if user_id > 0 else None
-        if prior and isinstance(prior.result, dict) and prior.result.get("_main_state"):
-            return await _main_mode_cashout(user_id, data, panel, key)
         main_bet = await asyncio.to_thread(_main_bet_for_cashout, user_id, panel, round_id) if user_id > 0 else None
-        if main_bet:
-            if (main_bet.redis_registration_state in {"pending", "unknown"}
-                    or await asyncio.to_thread(_main_bet_uses_redis_money, int(main_bet.id))):
-                return await _main_mode_cashout(user_id, data, panel, key, main_bet)
-            # New Postgres wagers use the projected round and server clock for cashout.
+        if main_bet and main_bet.wallet_mode == "main":
             return await asyncio.to_thread(_main_cashout_transaction, user_id, data)
         legacy_bet = await asyncio.to_thread(_legacy_bet_for_cashout, user_id, panel, round_id) if user_id > 0 else None
         if legacy_bet:
@@ -2039,205 +1508,13 @@ async def _route_player_money_action(user_id: int, data: dict) -> dict:
     return {"ok": False, "error": "Invalid Aviator action."}
 
 
-async def _main_projection_ready_for_bet() -> tuple[bool, str]:
-    """Require a projected round before debit; use Postgres if Redis is offline.
-
-    When Redis responds, its current round and projector health are authoritative
-    for readiness. If Redis cannot be reached at all, a previously projected
-    Postgres round remains sufficient to accept a wager; the engine will resume
-    transitions when Redis returns. This preserves the no-Redis-money-path rule.
-    """
-    redis = ws_manager._redis
-    if redis is None:
-        projected_round_id = await asyncio.to_thread(aviator_persistence.latest_projected_round_id)
-        if projected_round_id is None:
-            return False, "round_not_projected_redis_unavailable"
-        logger.warning("aviator.bet_projection.redis_unavailable_using_postgres_round round_id=%s",
-            projected_round_id)
-        return True, "postgres_round_fallback"
-    try:
-        health = redis.get(aviator_redis.PROJECTION_HEALTH_KEY)
-        if hasattr(health, "__await__"):
-            health = await health
-        raw_round = redis.hgetall(aviator_redis.ROUND_KEY)
-        if hasattr(raw_round, "__await__"):
-            raw_round = await raw_round
-        live_round = {
-            (key.decode() if isinstance(key, bytes) else str(key)):
-                (value.decode() if isinstance(value, bytes) else value)
-            for key, value in raw_round.items()
-        }
-        live_round_id = int(live_round.get("round_id") or 0)
-    except Exception:
-        logger.exception("Aviator projection readiness check failed")
-        projected_round_id = await asyncio.to_thread(aviator_persistence.latest_projected_round_id)
-        if projected_round_id is None:
-            return False, "round_not_projected_redis_unavailable"
-        logger.warning("aviator.bet_projection.redis_unavailable_using_postgres_round round_id=%s",
-            projected_round_id)
-        return True, "postgres_round_fallback"
-    if health not in ("up", b"up") or live_round_id <= 0:
-        return False, "projector_down_or_missing_round"
-    projected_round_id = await asyncio.to_thread(aviator_persistence.latest_projected_round_id)
-    if projected_round_id is None:
-        return False, "round_not_projected"
-    if int(projected_round_id) < live_round_id:
-        return False, "projected_round_behind"
-    return True, "ready"
-
-
-def _main_cashout_fingerprint(slot: int, round_id: int) -> str:
-    payload = {"action": "cashout", "slot": int(slot), "round_id": int(round_id)}
-    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
-def _main_bet_has_refund(bet_id: int) -> bool:
-    with SessionLocal() as db:
-        return db.execute(select(WalletLedger.id).where(WalletLedger.reference_type == "AVIATOR_BET",
-            WalletLedger.reference_id == str(bet_id),
-            WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_REFUND.value)
-            .limit(1)).scalar_one_or_none() is not None
-
-
-def _credit_main_cashout(user_id: int, key: str, fingerprint: str, redis_result: dict) -> dict:
-    bet_id = int(redis_result["bet_id"])
-    payout_minor = int(redis_result["w"])
-    payout = minor_to_main_amount(payout_minor)
-    with SessionLocal() as db:
-        bet = db.execute(select(AviatorBet).where(AviatorBet.id == bet_id)
-            .with_for_update()).scalars().first()
-        wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)
-            .with_for_update()).scalars().first()
-        if (not bet or not wallet or bet.user_id != user_id or bet.wallet_mode != "main"
-                or int(redis_result.get("round_id", -1)) != bet.round_id
-                or int(redis_result.get("panel", -1)) != bet.panel
-                or str(redis_result.get("wallet_mode")) != "main"
-                or not redis_result.get("event_id") or int(redis_result.get("epoch", 0)) <= 0):
-            raise RuntimeError("Redis Main Balance cashout decision does not match its bet")
-        if payout_minor < 0:
-            raise RuntimeError("Redis Main Balance cashout payout is invalid")
-        prior_refund = db.execute(select(WalletLedger).where(WalletLedger.reference_type == "AVIATOR_BET",
-            WalletLedger.reference_id == str(bet_id),
-            WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_REFUND.value)).scalars().first()
-        if prior_refund:
-            raise RuntimeError("Cashout decision conflicts with an existing refund")
-        debit = db.execute(select(WalletLedger).where(WalletLedger.reference_type == "AVIATOR_BET",
-            WalletLedger.reference_id == str(bet_id),
-            WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_DEBIT.value)).scalars().first()
-        if not debit:
-            raise RuntimeError("Main Balance cashout bet has no durable debit")
-        prior_payout = db.execute(select(WalletLedger).where(WalletLedger.reference_type == "AVIATOR_BET",
-            WalletLedger.reference_id == str(bet_id),
-            WalletLedger.entry_type == WalletEntryType.AVIATOR_BET_PAYOUT.value)).scalars().first()
-        if prior_payout is None:
-            payout_key = f"aviator-bet:{bet_id}:payout"
-            WalletLedgerService.post(db, wallet.id, "cash_balance", payout,
-                WalletEntryType.AVIATOR_BET_PAYOUT.value, transaction_id=payout_key,
-                reference_type="AVIATOR_BET", reference_id=str(bet_id), idempotency_key=payout_key)
-        elif Decimal(prior_payout.amount).quantize(CENT) != payout:
-            raise RuntimeError("Main Balance cashout payout conflicts with the existing ledger entry")
-
-        bet.status = "won"
-        bet.payout = payout
-        bet.cashout_multiplier = Decimal(str(redis_result.get("m"))).quantize(CENT, rounding=ROUND_HALF_UP)
-        result = {"ok": True, "action": "cashout", "round_id": bet.round_id, "slot": bet.panel,
-            "bet": {"id": bet.id, "round_id": bet.round_id, "panel": bet.panel,
-                "amount": float(bet.amount), "auto_cashout": float(bet.auto_cashout) if bet.auto_cashout is not None else None,
-                "cashout_multiplier": float(bet.cashout_multiplier), "payout": float(payout),
-                "status": "won", "auto_bet": bet.auto_bet},
-            "payout": float(payout), "cashout_multiplier": float(bet.cashout_multiplier),
-            "event_id": str(redis_result["event_id"]), "_main_state": "cashout_credited"}
-        action_row = db.execute(select(AviatorAction).where(AviatorAction.user_id == user_id,
-            AviatorAction.idempotency_key == key).with_for_update()).scalars().first()
-        if action_row:
-            if action_row.action != "cashout" or action_row.request_hash != fingerprint:
-                raise RuntimeError("Cashout idempotency key conflicts with another Aviator action")
-            result = dict(action_row.result)
-            result.update({"ok": True, "_main_state": "cashout_credited"})
-            action_row.result = result
-        else:
-            _save_action(db, user_id, key, fingerprint, "cashout", bet.round_id, bet.panel, result)
-        db.commit()
-        result["balance"] = float(Decimal(wallet.cash_balance).quantize(CENT))
-        return result
-
-
-async def _main_mode_cashout(user_id: int, data: dict, slot: int, request_key: str,
-        bet: AviatorBet | None = None) -> dict:
-    if user_id <= 0:
-        return {"ok": False, "error": "Sign in to cash out from Main Balance."}
-    try:
-        round_id = int(data.get("rid"))
-    except (TypeError, ValueError):
-        return {"ok": False, "error": "The current round id is required for cash out."}
-    if not 16 <= len(request_key) <= 80:
-        return {"ok": False, "error": "A valid action idempotency key is required."}
-    fingerprint = _main_cashout_fingerprint(slot, round_id)
-    try:
-        prior = await asyncio.to_thread(_main_action_record, user_id, request_key)
-        if prior:
-            if prior.action != "cashout" or prior.request_hash != fingerprint:
-                return {"ok": False, "error": "This idempotency key was already used for another action."}
-            if prior.result.get("_main_state") == "cashout_credited":
-                balance = await asyncio.to_thread(_main_wallet_balance, user_id)
-                await _push_wallet_updates([user_id], main_mode=True)
-                return _public_main_result({**dict(prior.result), "balance": float(balance or 0)})
-        bet = bet or await asyncio.to_thread(_main_bet_for_cashout, user_id, slot, round_id)
-        if bet is None or bet.wallet_mode != "main":
-            return {"ok": False, "error": "Main Balance bet was not found for this round."}
-        if await asyncio.to_thread(_main_bet_has_refund, int(bet.id)):
-            return {"ok": False, "error": "This Main Balance bet was refunded and cannot be cashed out."}
-        redis = ws_manager._redis
-        if redis is None:
-            return {"ok": False, "error": "Aviator is reconnecting to Redis. No cashout was decided."}
-        epoch, stream_anchor = await asyncio.to_thread(_current_aviator_authority)
-        if len(aviator_redis._SHAS) != len(aviator_redis.ACTION_SCRIPTS):
-            await aviator_redis.preload_scripts(redis)
-        decision = await _timed_aviator_lua(aviator_redis.cashout(redis, user_id=user_id, panel=slot,
-            round_id=round_id, request_key=request_key,
-            growth_rate=aviator_fair.AVIATOR_GROWTH_RATE,
-            idempotency_enabled=aviator_redis.idempotency_enabled(), main_mode=True,
-            expected_epoch=epoch, stream_anchor=stream_anchor), "cashout", "main")
-    except Exception:
-        logger.exception("Main-mode Aviator cashout could not be confirmed user=%s", user_id)
-        return {"ok": False, "error": "Aviator cashout could not be confirmed. No success was recorded."}
-    if not decision.get("ok"):
-        return decision
-    try:
-        result = await asyncio.to_thread(_credit_main_cashout, user_id, request_key,
-            fingerprint, decision)
-    except Exception:
-        logger.exception("Main-mode Aviator cashout credit is pending user=%s bet=%s",
-            user_id, decision.get("bet_id"))
-        return {"ok": False, "state": "credit_pending",
-            "error": "Cashout decided; Main Balance credit is pending.",
-            "action": "cashout", "round_id": round_id, "slot": slot,
-            "bet_id": decision.get("bet_id"), "payout": minor_to_main_amount(int(decision.get("w", 0))),
-            "event_id": decision.get("event_id"), "wallet_mode": "main"}
-    try:
-        await redis.srem(aviator_redis.WALLET_PENDING_EVENTS_KEY, str(decision["event_id"]))
-    except Exception:
-        logger.exception("Could not clear confirmed Aviator cashout marker event=%s", decision["event_id"])
-    balance = await asyncio.to_thread(_main_wallet_balance, user_id)
-    result["balance"] = float(balance or 0)
-    await _push_wallet_updates([user_id], main_mode=True)
-    return _public_main_result(result)
-
-
-def _current_aviator_authority() -> tuple[int, str]:
-    with SessionLocal() as db:
-        authority = db.execute(select(aviator_persistence.AviatorEngineEpoch)
-            .where(aviator_persistence.AviatorEngineEpoch.id == 1)).scalars().first()
-        if authority is None or not authority.wallet_stream_anchor:
-            raise RuntimeError("Aviator wallet decision history is unavailable")
-        return int(authority.epoch), str(authority.wallet_stream_anchor)
-
-
 async def _redis_player_action(user_id: int, data: dict) -> dict:
     return await _route_player_money_action(user_id, data)
+
 @router.post("/bet")
 async def place_bet(payload: dict = Body(...), user: User = Depends(get_current_user)):
     return await _run_player_action(user.id, {"t": "bet", "slot": payload.get("slot"),
+        "round_id": payload.get("round_id"),
         "amount": str(payload.get("amount")), "auto_cashout": payload.get("auto_cashout"),
         "idempotency_key": payload.get("idempotency_key")})
 
@@ -2245,6 +1522,7 @@ async def place_bet(payload: dict = Body(...), user: User = Depends(get_current_
 @router.post("/cancel")
 async def cancel_bet(payload: dict = Body(...), user: User = Depends(get_current_user)):
     return await _run_player_action(user.id, {"t": "cancel", "slot": payload.get("slot"),
+        "round_id": payload.get("round_id"),
         "idempotency_key": payload.get("idempotency_key")})
 
 
@@ -2345,19 +1623,21 @@ def my_bets(user: User = Depends(get_current_user)):
         if wallet is None:
             raise AppException(status=409, message="A Main Balance wallet is required to use Aviator.",
                 message_code="ERR_AVIATOR_MAIN_WALLET")
-        Bet = aviator_persistence.AviatorRedisBet
         Round = aviator_persistence.AviatorRedisRound
-        rows = db.execute(select(Bet, Round.crash_point, Round.state).outerjoin(Round,
-            Round.round_id == Bet.round_id).where(Bet.user_id == user.id)
-            .order_by(Bet.created_at_ms.desc(), Bet.bet_id.desc()).limit(50)).all()
+        rows = db.execute(select(AviatorBet, Round.crash_point, Round.state).outerjoin(Round,
+            Round.round_id == AviatorBet.round_id).where(AviatorBet.user_id == user.id,
+            AviatorBet.wallet_mode == "main", AviatorBet.status.notin_(
+                ("queued", "pending")))
+            .order_by(AviatorBet.created_at.desc(), AviatorBet.id.desc()).limit(50)).all()
         return {"balance": float(wallet.cash_balance), "wallet_mode": "main",
-            "bets": [{"id": b.bet_id, "round_id": b.round_id, "slot": b.panel,
-            "amount": b.amount_minor / 100,
-            "auto_cashout": b.auto_cashout_minor / 100 if b.auto_cashout_minor is not None else None,
+            "bets": [{"id": b.id, "round_id": b.round_id, "slot": b.panel,
+            "amount": float(b.amount),
+            "auto_cashout": float(b.auto_cashout) if b.auto_cashout is not None else None,
             "cashout_multiplier": float(b.cashout_multiplier) if b.cashout_multiplier is not None else None,
-            "payout": b.payout_minor / 100, "status": b.status,
+            "payout": float(b.payout), "status": b.status,
             "crash_multiplier": _public_crash_point(crash, round_state),
-            "created_at": datetime.fromtimestamp(b.created_at_ms / 1000, timezone.utc).isoformat()}
+            "created_at": (_naive(b.created_at).replace(tzinfo=timezone.utc).isoformat()
+                if b.created_at else None)}
             for b, crash, round_state in rows]}
 
 
@@ -2460,12 +1740,7 @@ async def aviator_ws(ws: WebSocket, ticket: str | None = None):
             except Exception:
                 logger.exception("Aviator socket Redis snapshot failed; using the Postgres projection")
                 full_state = await asyncio.to_thread(_postgres_personal_state, user_id)
-        current_state = str(full_state["phase"]).upper()
-        _state.update(phase={"WAITING": "WAITING", "FLYING": "FLYING", "CRASHED": "CRASHED"}.get(current_state, "WAITING"),
-            rid=full_state["rid"], crash=full_state["crash"] or 1.0,
-            phase_started_at=full_state["ts"] / 1000, phase_ends_at=full_state["server_time"] + full_state["countdown"],
-            flight_started_at=full_state["ts"] / 1000 if current_state == "FLYING" else None,
-            server_seed_hash=full_state["server_seed_hash"], server_seed=full_state["server_seed"])
+        _remember_round(full_state)
     except Exception:
         logger.exception("Aviator state unavailable on socket connect")
         await ws.close(code=1013, reason="state_unavailable")
@@ -2479,7 +1754,7 @@ async def aviator_ws(ws: WebSocket, ticket: str | None = None):
         pass
     _connections[ws] = user_id
     ws_manager.active_connections.setdefault(user_id, []).append(ws)
-    await ws_manager.broadcast_json({"code": "AVIATOR_EVENT", "data": {"event": "online_count", "count": len(_connections)}})
+    await _push_action_event({"event": "online_count", "count": len(_connections)})
     try:
         await _send(ws, full_state)
         await _send(ws, {"t": "top", "event": "top", "top": []})
@@ -2531,7 +1806,7 @@ async def aviator_ws(ws: WebSocket, ticket: str | None = None):
                         try:
                             await redis.publish(aviator_redis.EVENTS_CHANNEL, json.dumps({
                                 "t": action, "u": user_id, "p": int(slot),
-                                "rid": int(result.get("round_id", 0)),
+                                **_cursor(result),
                                 "status": result.get("bet", {}).get("status"),
                                 "payout": result.get("payout"), "display_only": True,
                             }, separators=(",", ":")))
@@ -2557,7 +1832,7 @@ async def aviator_ws(ws: WebSocket, ticket: str | None = None):
     finally:
         _connections.pop(ws, None)
         ws_manager.disconnect(user_id, ws)
-        await ws_manager.broadcast_json({"code": "AVIATOR_EVENT", "data": {"event": "online_count", "count": len(_connections)}})
+        await _push_action_event({"event": "online_count", "count": len(_connections)})
 
 
 @router.websocket("/ws")

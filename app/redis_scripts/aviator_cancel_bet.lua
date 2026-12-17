@@ -1,8 +1,9 @@
 local idempotency_enabled = tonumber(ARGV[5]) == 1
 local request_key = ARGV[4]
-local main_mode = tonumber(ARGV[11]) == 1
+local requested_round = tonumber(ARGV[10])
+local main_mode = tonumber(ARGV[12]) == 1
 if main_mode then
-  local expected_anchor = ARGV[12]
+  local expected_anchor = ARGV[13]
   if not expected_anchor or redis.call('GET', KEYS[8]) ~= expected_anchor then
     return cjson.encode({ok=false, error='Main-wallet event history is unavailable'})
   end
@@ -28,9 +29,13 @@ if request_key ~= '' then
         return cjson.encode({ok=false, error='Idempotency key predates fingerprint protection'})
       end
       if record.request_hash ~= ARGV[6] then
-        return cjson.encode({ok=false, error='Idempotency key was used with a different request'})
+        return cjson.encode({ok=false, reason_code='IDEMPOTENCY_CONFLICT', error='Idempotency key was used with a different request'})
       end
       return record.response
+    end
+    local record = cjson.decode(prior)
+    if record.t ~= 'cancel_ok' or tonumber(record.bet.round_id) ~= requested_round or tonumber(record.bet.panel) ~= tonumber(ARGV[2]) then
+      return cjson.encode({ok=false, reason_code='IDEMPOTENCY_CONFLICT', error='Idempotency key was used with a different request'})
     end
     return prior
   end
@@ -49,18 +54,16 @@ if redis.call('XLEN', KEYS[5]) >= tonumber(ARGV[8]) then
 end
 local phase = redis.call('HGET', KEYS[1], 'state')
 local current = tonumber(redis.call('HGET', KEYS[1], 'round_id') or '0')
+if current ~= requested_round then
+  return cjson.encode({ok=false, reason_code='ROUND_MISMATCH', error='This action does not match the current round.'})
+end
 local uid, panel = tonumber(ARGV[1]), tonumber(ARGV[2])
 local field = tostring(uid) .. ':' .. tostring(panel)
-local bets, bet, raw
-for i=0,1 do
-  local candidate_key = ARGV[3] .. tostring(current + i)
-  raw = redis.call('HGET', candidate_key, field)
-  if raw then
-    bet = cjson.decode(raw)
-    if bet.status == 'queued' or bet.status == 'pending' then bets = candidate_key; break end
-  end
-end
-if not bet then return cjson.encode({ok=false, error='No cancellable bet'}) end
+local bets = ARGV[3] .. tostring(current)
+local raw = redis.call('HGET', bets, field)
+if not raw then return cjson.encode({ok=false, error='No cancellable bet'}) end
+local bet = cjson.decode(raw)
+if bet.status ~= 'pending' then return cjson.encode({ok=false, error='No cancellable bet'}) end
 local wallet_mode = bet.wallet_mode or 'legacy'
 if main_mode and wallet_mode ~= 'main' then
   return cjson.encode({ok=false, error='Bet wallet mode does not match Main Balance'})
@@ -68,15 +71,12 @@ end
 if wallet_mode == 'main' then
   local round_epoch = tonumber(redis.call('HGET', KEYS[1], 'epoch') or '0')
   local leader_epoch = tonumber(redis.call('GET', KEYS[7]) or '0')
-  if leader_epoch ~= tonumber(ARGV[10]) or round_epoch ~= leader_epoch then
+  if leader_epoch ~= tonumber(ARGV[11]) or round_epoch ~= leader_epoch then
     return cjson.encode({ok=false, error='stale_epoch'})
   end
 end
-if bet.status == 'pending' and (phase ~= 'BETTING' or tonumber(bet.round_id) ~= current) then
+if phase ~= 'BETTING' or tonumber(bet.round_id) ~= current then
   return cjson.encode({ok=false, error='Too late: round has started'})
-end
-if bet.status == 'queued' and (tonumber(bet.round_id) <= current or (phase ~= 'RUNNING' and phase ~= 'CRASHED')) then
-  return cjson.encode({ok=false, error='Too late: next round has started'})
 end
 bet.status = 'cancelled'
 local before, balance

@@ -4,12 +4,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import secrets
 import time
 import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 
@@ -18,7 +19,7 @@ from app.models.aviator_redis import (AviatorRedisBet, AviatorRedisRound,
     AviatorRedisWallet, AviatorRedisWalletLedger, AviatorEngineEpoch,
     AviatorProjectionEvent)
 from app.models.aviator import AviatorBet
-from app.services import aviator_redis
+from app.services import aviator_fair, aviator_redis
 
 logger = logging.getLogger("sat_gaming.aviator.persistence")
 STREAM_KEY = f"{aviator_redis.PREFIX}stream:events"
@@ -30,7 +31,88 @@ PROJECTION_HEARTBEAT_TTL_SECONDS = 10
 PROJECTION_METRICS_INTERVAL_SECONDS = 1.0
 PROJECTION_HEALTH_LOG_INTERVAL_SECONDS = 15.0
 RECOVERY_INTERVAL_SECONDS = 5.0
+UNSTARTED_ROUND_RECOVERY_GRACE_MS = 60_000
 _last_projection_health_log = 0.0
+
+
+def postgres_now_ms(db) -> int:
+    """Read the database clock used to arbitrate Aviator betting deadlines."""
+    return int(db.execute(select(func.floor(
+        func.extract("epoch", func.clock_timestamp()) * 1000))).scalar_one())
+
+
+def prepare_round(previous_id: int, epoch: int, window_ms: int, client_seed: str) -> dict:
+    """Commit before publishing. A lease handover or failed publish reuses the same draw."""
+    with SessionLocal.begin() as db:
+        durable_epoch = db.execute(select(AviatorEngineEpoch.epoch)
+            .where(AviatorEngineEpoch.id == 1).with_for_update()).scalar_one()
+        if durable_epoch != epoch:
+            raise RuntimeError("Aviator cannot open a round: stale_epoch")
+        row = db.execute(select(AviatorRedisRound).order_by(AviatorRedisRound.round_id.desc())
+            .limit(1).with_for_update()).scalars().first()
+        if row is None or row.state == "CRASHED":
+            rid = max(previous_id, row.round_id if row else 0) + 1
+            seed = secrets.token_hex(32)
+            row = AviatorRedisRound(round_id=rid, state="BETTING", server_seed=seed,
+                server_seed_hash=aviator_fair.commitment(seed), client_seed=client_seed, nonce=rid,
+                crash_point=aviator_fair.generate_crash_point(seed, client_seed, rid),
+                betting_ends_at_ms=postgres_now_ms(db) + window_ms)
+            db.add(row)
+        elif row.round_id <= previous_id or not row.server_seed or not row.betting_ends_at_ms:
+            raise RuntimeError("Aviator cannot publish an inconsistent round")
+        return {"round_id": row.round_id, "state": row.state, "start_ts": row.started_at_ms or 0,
+            "ends_ts": row.betting_ends_at_ms, "server_seed": row.server_seed,
+            "server_seed_hash": row.server_seed_hash, "client_seed": row.client_seed,
+            "nonce": row.nonce, "crash_point": f"{row.crash_point:.2f}", "epoch": epoch}
+
+
+def start_round_if_due(round_id: int) -> dict[str, int | bool | str]:
+    """Take off under the same Postgres round lock used by bet placement."""
+    with SessionLocal() as db:
+        row = db.execute(select(AviatorRedisRound).where(
+            AviatorRedisRound.round_id == int(round_id)).with_for_update()).scalars().first()
+        if row is None:
+            return {"ok": False, "reason": "round_not_projected"}
+        if row.state == "RUNNING" and row.started_at_ms:
+            return {"ok": True, "started_at_ms": int(row.started_at_ms), "replayed": True}
+        if row.state != "BETTING" or int(row.betting_ends_at_ms or 0) <= 0:
+            return {"ok": False, "reason": "betting_closed"}
+        now_ms = postgres_now_ms(db)
+        if now_ms < int(row.betting_ends_at_ms):
+            return {"ok": False, "reason": "deadline_not_reached"}
+        row.state = "RUNNING"
+        row.started_at_ms = now_ms
+        db.commit()
+        logger.info("aviator.round.takeoff round_id=%s started_at_ms=%s deadline_ms=%s",
+            int(round_id), now_ms, int(row.betting_ends_at_ms))
+        return {"ok": True, "started_at_ms": now_ms, "replayed": False}
+
+
+def crash_round_in_postgres(round_id: int, crashed_at_ms: int) -> bool:
+    """Settle active main-wallet bets as losses before the display event is sent."""
+    with SessionLocal() as db:
+        row = db.execute(select(AviatorRedisRound).where(
+            AviatorRedisRound.round_id == int(round_id)).with_for_update()).scalars().first()
+        if row is None:
+            logger.error("aviator.round.crash_rejected round_id=%s reason=round_not_projected", round_id)
+            return False
+        if row.state == "CRASHED":
+            return True
+        if row.state != "RUNNING":
+            logger.error("aviator.round.crash_rejected round_id=%s reason=not_running state=%s",
+                round_id, row.state)
+            return False
+        if postgres_now_ms(db) < int(crashed_at_ms):
+            return False
+        row.state = "CRASHED"
+        row.crashed_at_ms = int(crashed_at_ms)
+        db.execute(update(AviatorBet).where(AviatorBet.round_id == int(round_id),
+            AviatorBet.wallet_mode == "main", AviatorBet.status == "active")
+            .values(status="lost").execution_options(synchronize_session=False))
+        db.commit()
+        logger.info("aviator.round.crash_settled round_id=%s crashed_at_ms=%s",
+            int(round_id), int(crashed_at_ms))
+        return True
 
 
 def read_wallet_stream_anchor() -> str | None:
@@ -77,7 +159,7 @@ def persist_engine_epoch(redis_epoch: int) -> int:
 
 
 def recover_stuck_bets(limit: int = 500) -> dict[str, int]:
-    """Refund queued main-wallet stakes for rounds that can no longer start.
+    """Refund queued or never-started main-wallet stakes; settle expired flights.
 
     Each candidate is handled in one Postgres transaction in round -> bet -> wallet
     order. A durable AviatorAction stores the recovery reason; ledger idempotency
@@ -93,18 +175,17 @@ def recover_stuck_bets(limit: int = 500) -> dict[str, int]:
         "lost": 0, "won": 0, "skipped": 0}
     with SessionLocal() as db:
         current_round_id = db.execute(select(func.max(AviatorRedisRound.round_id))).scalar_one_or_none()
-        if current_round_id is None:
-            return counts
         candidates = db.execute(select(AviatorBet.id).outerjoin(AviatorRedisRound,
             AviatorRedisRound.round_id == AviatorBet.round_id).where(
                 AviatorBet.wallet_mode == "main",
-                AviatorBet.status.in_(("queued", "pending", "active")),
-                (((AviatorBet.status.in_(("queued", "pending"))) &
-                    ((AviatorRedisRound.state == "CRASHED") |
-                     (AviatorBet.round_id < current_round_id))) |
-                 ((AviatorBet.status == "active") &
-                    ((AviatorRedisRound.state == "CRASHED") |
-                     (AviatorBet.round_id < current_round_id)))))
+                or_(AviatorBet.status.in_(("queued", "pending")),
+                    and_(AviatorBet.status == "active",
+                        or_(AviatorRedisRound.state.in_(("CRASHED", "VOID", "CANCELLED", "CANCELED")),
+                            AviatorBet.round_id < int(current_round_id or 0),
+                            AviatorRedisRound.round_id.is_(None),
+                            AviatorRedisRound.betting_ends_at_ms
+                                + UNSTARTED_ROUND_RECOVERY_GRACE_MS
+                                < int(time.time() * 1000)))))
             .order_by(AviatorBet.round_id, AviatorBet.id).limit(limit)).scalars().all()
 
     for bet_id in candidates:
@@ -130,12 +211,19 @@ def recover_stuck_bets(limit: int = 500) -> dict[str, int]:
                     counts["skipped"] += 1
                     continue
                 now_latest = max(round_by_id, default=int(latest_round_id or bet_round_id))
-                queued_expired = (bet.status in {"queued", "pending"} and
-                    ((target_round is not None and target_round.state == "CRASHED")
-                     or int(bet.round_id) < now_latest))
-                active_expired = (bet.status == "active" and
-                    ((target_round is not None and target_round.state == "CRASHED")
-                     or int(bet.round_id) < now_latest))
+                queued_expired = bet.status in {"queued", "pending"}
+                active_expired = bet.status == "active" and (
+                    (target_round is not None and target_round.state in {
+                        "CRASHED", "VOID", "CANCELLED", "CANCELED"})
+                    or int(bet.round_id) < now_latest
+                    or target_round is None
+                    or (target_round is not None and target_round.state == "BETTING"
+                        and int(target_round.betting_ends_at_ms or 0)
+                            + UNSTARTED_ROUND_RECOVERY_GRACE_MS < int(time.time() * 1000)))
+                active_never_started = (active_expired and (target_round is None
+                    or (target_round.state in {"CRASHED", "VOID", "CANCELLED", "CANCELED"}
+                        and not target_round.started_at_ms)
+                    or (target_round.state == "BETTING" and not target_round.started_at_ms)))
                 if bet.wallet_mode != "main" or not (queued_expired or active_expired):
                     counts["skipped"] += 1
                     continue
@@ -149,9 +237,10 @@ def recover_stuck_bets(limit: int = 500) -> dict[str, int]:
                     counts["skipped"] += 1
                     continue
 
-                reason = ("round_never_started" if queued_expired else
+                reason = ("queued_bet_removed" if queued_expired else
+                    "round_never_started" if active_never_started else
                     "round_finished_without_cashout")
-                if queued_expired:
+                if queued_expired or active_never_started:
                     payout = db.execute(select(WalletLedger).where(
                         WalletLedger.user_id == bet.user_id,
                         WalletLedger.reference_type == "AVIATOR_BET",
@@ -317,14 +406,16 @@ def _persist_batch(stream_events: list[tuple[str, str]]) -> dict[str, int]:
 
             if op == "round_open":
                 row = _round_from_event(db, event)
-                row.server_seed = event["server_seed"]
-                row.server_seed_hash = event["server_seed_hash"]
-                row.client_seed, row.nonce = event["client_seed"], int(event["nonce"])
-                row.crash_point = event["crash_point"]
-                row.state, row.betting_ends_at_ms = "BETTING", int(event["betting_ends_at_ms"])
+                # Older streams may be the first source for a historical row.
+                # Never replace the engine's committed deadline or draw on replay.
+                if row in db.new:
+                    row.server_seed = event["server_seed"]
             elif op == "round_start":
                 row = _round_from_event(db, event)
-                row.state, row.started_at_ms = "RUNNING", int(event["started_at_ms"])
+                # Projection is display/history data and must not regress a round
+                # that the engine has already crashed in the money database.
+                if row.state != "CRASHED":
+                    row.state, row.started_at_ms = "RUNNING", int(event["started_at_ms"])
             elif op == "crash":
                 row = _round_from_event(db, event)
                 row.server_seed = event.get("server_seed")
@@ -334,15 +425,9 @@ def _persist_batch(stream_events: list[tuple[str, str]]) -> dict[str, int]:
                 row.state, row.crashed_at_ms = "CRASHED", int(event["crashed_at_ms"])
                 db.execute(update(AviatorRedisBet).where(AviatorRedisBet.round_id == int(event["rid"]),
                     AviatorRedisBet.status == "active").values(status="lost"))
-                db.execute(update(AviatorBet).where(AviatorBet.round_id == int(event["rid"]),
-                    AviatorBet.wallet_mode == "main",
-                    AviatorBet.status.in_(("active", "pending"))).values(status="lost"))
             elif op == "promote_round":
                 db.execute(update(AviatorRedisBet).where(AviatorRedisBet.round_id == int(event["rid"]),
                     AviatorRedisBet.status.in_(["pending", "queued"])).values(status="active"))
-                db.execute(update(AviatorBet).where(AviatorBet.round_id == int(event["rid"]),
-                    AviatorBet.wallet_mode == "main",
-                    AviatorBet.status.in_(("pending", "queued"))).values(status="active"))
             elif op in {"bet", "cancel", "cashout"}:
                 user_id, rid = int(event["uid"]), int(event["rid"])
                 wallet_mode = str(event.get("wallet_mode") or "legacy")
@@ -363,22 +448,10 @@ def _persist_batch(stream_events: list[tuple[str, str]]) -> dict[str, int]:
                 elif op == "cancel":
                     db.execute(update(AviatorRedisBet).where(AviatorRedisBet.bet_id == int(event["bet_id"]),
                         AviatorRedisBet.status.in_(["pending", "queued"])).values(status="cancelled"))
-                    if wallet_mode == "main":
-                        db.execute(update(AviatorBet).where(AviatorBet.id == int(event["bet_id"]),
-                            AviatorBet.wallet_mode == "main",
-                            AviatorBet.status.in_(("pending", "queued"))).values(status="cancelled"))
                 else:
                     db.execute(update(AviatorRedisBet).where(AviatorRedisBet.bet_id == int(event["bet_id"]),
                         AviatorRedisBet.status == "active").values(status="won", cashed_out=True,
                             cashout_multiplier=event["multiplier"], payout_minor=int(event["amount_minor"])))
-                    if wallet_mode == "main":
-                        from app.services.aviator_money import minor_to_main_amount
-                        from decimal import Decimal
-                        db.execute(update(AviatorBet).where(AviatorBet.id == int(event["bet_id"]),
-                            AviatorBet.wallet_mode == "main",
-                            AviatorBet.status.in_(("active", "pending"))).values(status="won",
-                                cashout_multiplier=Decimal(str(event["multiplier"])),
-                                payout=minor_to_main_amount(int(event["amount_minor"]))))
 
                 if wallet_mode != "main":
                     db.add(AviatorRedisWalletLedger(user_id=user_id, round_id=rid,

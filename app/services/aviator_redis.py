@@ -8,6 +8,7 @@ import os
 import time
 from pathlib import Path
 from typing import Any
+from app.services.aviator_rounds import round_fields
 
 logger = logging.getLogger("sat_gaming.aviator.redis")
 PREFIX = "aviator:"
@@ -162,16 +163,17 @@ async def place_bet(redis: Any, *, user_id: int, panel: int, amount_minor: int,
         wallet_mode=wallet_mode)
 
 
-async def cancel_bet(redis: Any, *, user_id: int, panel: int, request_key: str,
+async def cancel_bet(redis: Any, *, user_id: int, panel: int, round_id: int, request_key: str,
                      idempotency_enabled: bool = False, expected_epoch: int = 0,
                      main_mode: bool = False, stream_anchor: str | None = None) -> dict:
     key = scoped_idempotency_key(user_id, "cancel", request_key, idempotency_enabled) if request_key else f"{PREFIX}action:none"
-    fingerprint = action_fingerprint("cancel", {"user_id": int(user_id), "panel": int(panel)})
+    fingerprint = action_fingerprint("cancel", {"user_id": int(user_id), "panel": int(panel),
+        "round_id": int(round_id)})
     keys = [ROUND_KEY, wallet_key(user_id), key,
         EVENTS_CHANNEL, f"{PREFIX}stream:events", PROJECTION_LAG_KEY]
     args = (int(user_id), int(panel), f"{PREFIX}bets:", str(request_key),
         int(idempotency_enabled), fingerprint, ACTION_IDEMPOTENCY_TTL_SECONDS,
-        STREAM_MAX_ENTRIES, PROJECTION_MAX_LAG_MS)
+        STREAM_MAX_ENTRIES, PROJECTION_MAX_LAG_MS, int(round_id))
     if main_mode:
         if stream_anchor is None:
             raise ValueError("Main-wallet cancel requires the verified Aviator stream anchor")
@@ -219,7 +221,7 @@ async def promote_bets(redis: Any, round_id: int, start_ts_ms: int, crash_ts_ms:
         ROUND_KEY, bets_key(round_id), f"{PREFIX}stream:events", EVENTS_CHANNEL,
         LEADER_KEY, LEADER_EPOCH_KEY,
         int(round_id), int(start_ts_ms), int(crash_ts_ms), float(growth_rate),
-        str(lease_token), int(epoch))
+        str(lease_token), int(epoch), json.dumps(round_fields(round_id, "RUNNING")))
     return _decode_result(result)
 
 
@@ -227,7 +229,8 @@ async def crash_round(redis: Any, round_id: int, crash_ts_ms: int, *,
                       lease_token: str, epoch: int) -> dict:
     result = await _evalsha(redis, "crash_round", 5,
         ROUND_KEY, bets_key(round_id), f"{PREFIX}stream:events", LEADER_KEY, LEADER_EPOCH_KEY,
-        int(round_id), int(crash_ts_ms), EVENTS_CHANNEL, str(lease_token), int(epoch))
+        int(round_id), int(crash_ts_ms), EVENTS_CHANNEL, str(lease_token), int(epoch),
+        json.dumps(round_fields(round_id, "CRASHED")))
     return _decode_result(result)
 
 

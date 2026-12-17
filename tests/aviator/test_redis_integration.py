@@ -127,11 +127,14 @@ async def test_lua_wallet_idempotency_cancel_and_cashout_races():
         assert bet["ok"] is True and repeated == bet
         assert await ar.get_wallet_balance(redis, uid) == 4000
 
-        cancelled = await ar.cancel_bet(redis, user_id=uid, panel=1,
+        cancelled = await ar.cancel_bet(redis, user_id=uid, panel=1, round_id=rid,
             request_key="integration-cancel-once")
-        repeated_cancel = await ar.cancel_bet(redis, user_id=uid, panel=1,
+        repeated_cancel = await ar.cancel_bet(redis, user_id=uid, panel=1, round_id=rid,
             request_key="integration-cancel-once")
         assert cancelled["ok"] is True and repeated_cancel == cancelled
+        other_round = await ar.cancel_bet(redis, user_id=uid, panel=1, round_id=rid + 1,
+            request_key="integration-cancel-once")
+        assert other_round["reason_code"] == "IDEMPOTENCY_CONFLICT"
         assert await ar.get_wallet_balance(redis, uid) == 5000
 
         # A second panel demonstrates that concurrent cashouts are serialized by Lua.
@@ -222,11 +225,18 @@ async def test_lua_idempotency_enabled_replay_fingerprint_and_same_key_race():
         assert "different request" in mismatch["error"]
 
         cancel_key = "stable-cancel-key-001"
-        cancel = await ar.cancel_bet(redis, user_id=uid, panel=1,
+        stale = await ar.cancel_bet(redis, user_id=uid, panel=1, round_id=rid - 1,
             request_key=cancel_key, idempotency_enabled=True)
-        cancel_replay = await ar.cancel_bet(redis, user_id=uid, panel=1,
+        assert not stale["ok"] and stale["reason_code"] == "ROUND_MISMATCH"
+        assert await ar.get_wallet_balance(redis, uid) == 4000
+        cancel = await ar.cancel_bet(redis, user_id=uid, panel=1, round_id=rid,
+            request_key=cancel_key, idempotency_enabled=True)
+        cancel_replay = await ar.cancel_bet(redis, user_id=uid, panel=1, round_id=rid,
             request_key=cancel_key, idempotency_enabled=True)
         assert cancel["ok"] and cancel_replay == cancel
+        other_round = await ar.cancel_bet(redis, user_id=uid, panel=1, round_id=rid + 1,
+            request_key=cancel_key, idempotency_enabled=True)
+        assert other_round["reason_code"] == "IDEMPOTENCY_CONFLICT"
         assert await ar.get_wallet_balance(redis, uid) == 5000
 
         # Concurrent identical cashouts serialize through Lua; the second returns the saved result.
@@ -420,11 +430,11 @@ async def test_main_wallet_bet_and_cancel_do_not_move_virtual_balance_and_fence_
             stream_anchor=anchor)
         assert replay == accepted
 
-        cancelled = await ar.cancel_bet(redis, user_id=88005, panel=1,
+        cancelled = await ar.cancel_bet(redis, user_id=88005, panel=1, round_id=77005,
             request_key="main-wallet-cancel-key", expected_epoch=7, main_mode=True,
             stream_anchor=anchor)
         assert cancelled["ok"] is True
-        repeated_cancel = await ar.cancel_bet(redis, user_id=88005, panel=1,
+        repeated_cancel = await ar.cancel_bet(redis, user_id=88005, panel=1, round_id=77005,
             request_key="main-wallet-cancel-key", expected_epoch=7, main_mode=True,
             stream_anchor=anchor)
         assert repeated_cancel == cancelled
@@ -439,7 +449,7 @@ async def test_main_wallet_bet_and_cancel_do_not_move_virtual_balance_and_fence_
         assert pending["ok"]
 
         await redis.set(ar.LEADER_EPOCH_KEY, 8)
-        stale_cancel = await ar.cancel_bet(redis, user_id=88005, panel=2,
+        stale_cancel = await ar.cancel_bet(redis, user_id=88005, panel=2, round_id=77005,
             request_key="main-stale-epoch-cancel", expected_epoch=7, main_mode=True,
             stream_anchor=anchor)
         assert stale_cancel == {"ok": False, "error": "stale_epoch"}
