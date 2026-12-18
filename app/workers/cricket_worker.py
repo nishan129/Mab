@@ -31,11 +31,27 @@ def _sync_once(leadership: LeadershipLease | None = None):
         return result, pending, oldest
 
 
+async def _exchange_deadlines(stopping):
+    from app.services.cricket_exchange_service import suspend_closed_markets
+
+    def sweep():
+        with SessionLocal.begin() as db:
+            suspend_closed_markets(db)
+
+    while not stopping.is_set():
+        try:
+            await asyncio.to_thread(sweep)
+        except Exception:
+            logger.exception("Cricket market deadline sweep failed")
+        await sleep_or_stop(stopping, 1)
+
+
 async def run():
     stopping = install_shutdown_handlers()
     health_task = asyncio.create_task(heartbeat("cricket", stopping))
     await ws_manager.start()
     await start_exchange_redis_fanout()
+    deadlines = asyncio.create_task(_exchange_deadlines(stopping)) if settings.EXCHANGE_BETTING_ENABLED else None
     interval = max(30, settings.CRICKET_WORKER_INTERVAL_SECONDS)
     settlements_total = 0
     failure_count = 0
@@ -77,6 +93,9 @@ async def run():
                         wait_for = bounded_backoff_seconds(failure_count)
                     await sleep_or_stop(stopping, max(1, wait_for - (time.perf_counter() - started)))
     finally:
+        if deadlines is not None:
+            stopping.set()
+            await deadlines
         await stop_exchange_redis_fanout()
         await asyncio.gather(health_task, return_exceptions=True)
         await ws_manager.stop()
