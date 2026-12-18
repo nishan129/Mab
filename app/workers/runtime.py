@@ -6,6 +6,12 @@ import logging
 import signal
 
 logger = logging.getLogger(__name__)
+WORKER_HEARTBEAT_TTL_SECONDS = 90
+
+
+def worker_heartbeat_key(worker: str) -> str:
+    from app.config import settings
+    return f"sat:{settings.ENVIRONMENT}:worker:heartbeat:{worker}"
 
 
 def bounded_backoff_seconds(failure_count: int, base: float = 1.0, maximum: float = 60.0) -> float:
@@ -38,10 +44,24 @@ async def sleep_or_stop(stopping: asyncio.Event, seconds: float) -> bool:
 
 
 async def heartbeat(worker: str, stopping: asyncio.Event, interval: float = 30.0) -> None:
-    """Publish a short-lived worker-up gauge for the shared metrics endpoint."""
+    """Publish process liveness independently of gauges overwritten by worker ticks."""
+    from redis.asyncio import Redis
+    from app.config import settings
     from app.database import engine
     from app.workers.metrics import database_pool_values, publish
-    while not stopping.is_set():
-        values = {"worker_up": 1.0, **database_pool_values(engine)}
-        await asyncio.to_thread(publish, worker, values)
-        await sleep_or_stop(stopping, interval)
+
+    redis = Redis.from_url(settings.REDIS_URL.get_secret_value(), socket_connect_timeout=2,
+                           socket_timeout=2) if settings.REDIS_URL else None
+    try:
+        while not stopping.is_set():
+            if redis is not None:
+                try:
+                    await redis.set(worker_heartbeat_key(worker), "1", ex=WORKER_HEARTBEAT_TTL_SECONDS)
+                except Exception:
+                    logger.warning("worker.heartbeat_unavailable role=%s", worker, exc_info=True)
+            values = {"worker_up": 1.0, **database_pool_values(engine)}
+            await asyncio.to_thread(publish, worker, values)
+            await sleep_or_stop(stopping, interval)
+    finally:
+        if redis is not None:
+            await redis.aclose()

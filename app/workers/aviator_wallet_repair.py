@@ -26,6 +26,7 @@ from app.services.aviator_persistence import (STREAM_KEY, read_wallet_stream_anc
     verify_wallet_stream_anchor)
 from app.services.wallet_ledger_service import WalletLedgerService
 from app.workers.metrics import increment_counter, publish
+from app.workers.runtime import heartbeat
 
 logger = logging.getLogger("sat_gaming.aviator.wallet_repair")
 GRACE_SECONDS = 60
@@ -572,15 +573,20 @@ async def main() -> None:
     if not settings.REDIS_URL:
         raise RuntimeError("REDIS_URL is required by the Aviator wallet repair worker")
     redis = Redis.from_url(settings.REDIS_URL.get_secret_value(), decode_responses=True)
+    health_task = None
     try:
         if args.bootstrap_stream_anchor:
             print(await bootstrap_stream_anchor(redis))
             return
+        health_task = asyncio.create_task(heartbeat("aviator_wallet_repair", asyncio.Event()))
         healthy, _ = await _anchor_health(redis)
         if not healthy:
             logger.error("Wallet repair worker started without a valid stream anchor; main actions remain fail-closed")
         await run_worker(redis)
     finally:
+        if health_task is not None:
+            health_task.cancel()
+            await asyncio.gather(health_task, return_exceptions=True)
         await redis.aclose()
 
 

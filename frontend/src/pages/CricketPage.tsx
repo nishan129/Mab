@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Search, RefreshCw, Zap, History, ShieldCheck, X, AlertTriangle } from 'lucide-react';
 import { CricketMatch, CricketBetItem } from '../types';
-import { cricketService } from '../services/cricketService';
+import { cricketService, type CricketFixture } from '../services/cricketService';
 import { CricketMatchCard } from '../components/cricket/CricketMatchCard';
 import { CricketBettingModal } from '../components/cricket/CricketBettingModal';
 import { CricketBetHistoryModal } from '../components/cricket/CricketBetHistoryModal';
@@ -25,7 +25,7 @@ const TABS: Array<{ id: TabId; label: string; icon?: React.ReactNode }> = [
   { id: 'ALL', label: 'All Matches' },
   { id: 'LIVE', label: 'Live' },
   { id: 'INPLAY', label: 'In-Play', icon: <Zap className="w-3.5 h-3.5" aria-hidden="true" /> },
-  { id: 'TODAY', label: "Today's Games" },
+  { id: 'TODAY', label: 'Today' },
   { id: 'TOMORROW', label: 'Tomorrow' },
   { id: 'COMPLETED', label: 'Results' },
   { id: 'MY_BETS', label: 'My Predictions', icon: <History className="w-3.5 h-3.5" aria-hidden="true" /> },
@@ -45,7 +45,7 @@ const Spinner: React.FC<{ className?: string }> = ({ className = 'w-10 h-10 bord
 export const CricketPage: React.FC = () => {
   const { isAuthenticated, isAdmin } = useAuth();
 
-  const [matches, setMatches] = useState<CricketMatch[]>([]);
+  const [matches, setMatches] = useState<CricketFixture[]>([]);
   const [activeTab, setActiveTab] = useState<TabId>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [isLoading, setIsLoading] = useState(true);
@@ -100,28 +100,17 @@ export const CricketPage: React.FC = () => {
         setLoadError(null);
       }
       try {
-        const category = activeTab === 'ALL' || activeTab === 'MY_BETS' ? undefined : activeTab === 'INPLAY' ? 'LIVE' : activeTab;
-        const [matchesResult, demoResult] = await Promise.allSettled([
-          cricketService.getMatches(category),
-          activeTab === 'ALL' || activeTab === 'LIVE' || activeTab === 'INPLAY' ? cricketService.getDemoMatch() : Promise.resolve(null),
-        ]);
-        if (requestId !== matchesRequestId.current) return; // a newer request superseded this one
-        const demoMatch = demoResult.status === 'fulfilled' ? demoResult.value : null;
-        if (matchesResult.status === 'fulfilled') {
-          const nextMatches = matchesResult.value.matches || [];
-          if (demoMatch && (activeTab === 'ALL' || (activeTab === 'INPLAY' ? demoMatch.category === 'LIVE' : demoMatch.category === activeTab))) nextMatches.unshift(demoMatch);
-          setMatches(nextMatches);
-        } else if (demoMatch && (activeTab === 'ALL' || (activeTab === 'INPLAY' ? demoMatch.category === 'LIVE' : demoMatch.category === activeTab))) {
-          setMatches((current) => [...current.filter((match) => !match.isDemoSimulation), demoMatch]);
-        } else {
-          throw matchesResult.reason;
-        }
-        setLoadError(null);
+        const category = activeTab === 'INPLAY' ? 'LIVE' : activeTab;
+        const result = await cricketService.getMatches(category);
+        if (requestId !== matchesRequestId.current) return;
+        // A cold instance can have no fallback during an outage. Keep this tab's
+        // last successful response until a complete empty response arrives.
+        if (!result.stale || result.matches.length) setMatches(result.matches);
+        setLoadError(result.stale ? result.error || 'CricketData is delayed. Showing cached matches.' : null);
       } catch (e) {
         console.error('Failed to load cricket matches:', e);
         if (requestId !== matchesRequestId.current) return;
-        // Keep existing data on background refresh failures; only surface errors on a visible load.
-        if (showLoading) setLoadError('Could not load matches. Check your connection and try again.');
+        setLoadError('Could not refresh matches. Check your connection and try again.');
       } finally {
         if (requestId === matchesRequestId.current) setIsLoading(false);
       }
@@ -178,82 +167,49 @@ export const CricketPage: React.FC = () => {
     });
   }, [loadMatches, loadMyBets]);
 
-  // Subscribe once; read the current tab from a ref so we never resubscribe or use a stale tab.
-  useEffect(
-    () =>
-      wsService.subscribe((message: any) => {
-        if (message?.code !== 'CRICKET_MATCH_UPDATED' || !message?.data?.match) return;
-        const updated = message.data.match as CricketMatch;
-        const tab = activeTabRef.current;
-        if (tab === 'MY_BETS') return;
-
-        setMatches((current) => {
-          // Tabs are strict views: a match that no longer belongs is removed immediately.
-          const category = tab === 'INPLAY' ? 'LIVE' : tab;
-          if (tab !== 'ALL' && updated.category !== category) {
-            return current.filter((m) => m.id !== updated.id);
-          }
-          const exists = current.some((m) => m.id === updated.id);
-          if (!exists) return [updated, ...current];
-          return current.map((m) => (m.id === updated.id ? updated : m));
-        });
-      }),
-    []
-  );
-
-  // Poll the active data only while disconnected; pause in background tabs.
+  // Lifecycle changes do not determine day membership. Coalesce a worker's batch
+  // into one re-read of the selected view instead of removing live rows from Today.
   useEffect(() => {
-    if (wsConnected) return;
+    if (activeTab === 'MY_BETS') return;
+    let timer: number | undefined;
+    const unsubscribe = wsService.subscribe((message: any) => {
+      if (message?.code !== 'CRICKET_MATCH_UPDATED' || !message.data?.match ||
+          message.data.match.isDemoSimulation || timer !== undefined) return;
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        if (document.visibilityState === 'visible') void loadMatches(false);
+      }, 500);
+    });
+    return () => { unsubscribe(); window.clearTimeout(timer); };
+  }, [activeTab, loadMatches]);
+
+  // Predictions still use disconnected-only backoff. Fixtures have their own cadence.
+  useEffect(() => {
+    if (wsConnected || activeTab !== 'MY_BETS') return;
     pollingBackoff.current.setConnected(false);
     let timer: number | undefined;
     let cancelled = false;
     const poll = async () => {
       if (cancelled || !pollingBackoff.current.shouldPoll(document.visibilityState === 'visible')) return;
-      if (activeTabRef.current === 'MY_BETS') await loadMyBets();
-      else await loadMatches(false);
+      await loadMyBets();
       if (!cancelled && pollingBackoff.current.shouldPoll(document.visibilityState === 'visible'))
         timer = window.setTimeout(poll, pollingBackoff.current.nextDelay());
-    };
-    const onVisible = () => {
-      if (timer) window.clearTimeout(timer);
-      if (document.visibilityState === 'visible') {
-        pollingBackoff.current.reset();
-        timer = window.setTimeout(poll, pollingBackoff.current.nextDelay(0));
-      }
     };
     timer = window.setTimeout(poll, pollingBackoff.current.nextDelay(0));
     return () => {
       cancelled = true;
       if (timer) window.clearTimeout(timer);
-      window.removeEventListener('visibilitychange', onVisible);
     };
-  }, [activeTab, wsConnected, loadMatches, loadMyBets]);
+  }, [activeTab, wsConnected, loadMyBets]);
 
   useEffect(() => {
-    if (activeTab !== 'ALL' && activeTab !== 'LIVE' && activeTab !== 'INPLAY') return;
-    let active = true;
-    const refreshDemoMatch = async () => {
-      if (document.visibilityState !== 'visible') return;
-      try {
-        const demoMatch = await cricketService.getDemoMatch();
-        if (!active || !demoMatch) return;
-        setMatches((current) => {
-          if (!['ALL', 'LIVE', 'INPLAY'].includes(activeTabRef.current)) return current;
-          const exists = current.some((match) => match.id === demoMatch.id);
-          if (['LIVE', 'INPLAY'].includes(activeTabRef.current) && demoMatch.category !== 'LIVE') {
-            return current.filter((match) => match.id !== demoMatch.id);
-          }
-          return exists
-            ? current.map((match) => match.id === demoMatch.id ? demoMatch : match)
-            : [demoMatch, ...current];
-        });
-      } catch {
-        // Keep the last backend snapshot visible if a poll fails.
-      }
-    };
-    const timer = window.setInterval(() => void refreshDemoMatch(), 3000);
-    return () => { active = false; window.clearInterval(timer); };
-  }, [activeTab]);
+    if (activeTab === 'MY_BETS') return;
+    const live = ['LIVE', 'ALL', 'INPLAY'].includes(activeTab);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void loadMatches(false);
+    }, live ? 60_000 : 600_000);
+    return () => window.clearInterval(timer);
+  }, [activeTab, loadMatches]);
 
   useEffect(() => {
     const refresh = () => {
@@ -335,7 +291,7 @@ export const CricketPage: React.FC = () => {
   }, [matches, trimmedQuery]);
 
   const featuredMatch = useMemo(
-    () => matches.find((m) => m.category === 'LIVE') || matches[0],
+    () => matches.find((m): m is CricketMatch => m.category === 'LIVE' && !!m.markets),
     [matches]
   );
 
@@ -353,7 +309,7 @@ export const CricketPage: React.FC = () => {
       );
     }
 
-    if (loadError) {
+    if (loadError && !matches.length) {
       return (
         <div className="py-14 text-center space-y-3 bg-[var(--casino-surface)] rounded-3xl border border-rose-500/30 p-8">
           <AlertTriangle className="w-8 h-8 text-rose-400 mx-auto" aria-hidden="true" />
@@ -650,6 +606,9 @@ export const CricketPage: React.FC = () => {
         </div>
 
         {/* Content */}
+        {activeTab !== 'MY_BETS' && loadError && matches.length > 0 && (
+          <p role="alert" className="text-sm text-amber-300">{loadError}</p>
+        )}
         {activeTab === 'MY_BETS' ? renderMyBets() : renderMatches()}
 
         {/* Responsible gaming notice */}
@@ -666,7 +625,7 @@ export const CricketPage: React.FC = () => {
       {/* Match betting modal */}
       {activeMatchBetting && (
         <CricketBettingModal
-          match={matches.find((m) => m.id === activeMatchBetting.match.id) || activeMatchBetting.match}
+          match={matches.find((m): m is CricketMatch => m.id === activeMatchBetting.match.id && !!m.markets) || activeMatchBetting.match}
           initialMarket={activeMatchBetting.initialMarket}
           initialTeam={activeMatchBetting.initialTeam}
           initialOdds={activeMatchBetting.initialOdds}

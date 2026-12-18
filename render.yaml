@@ -66,6 +66,8 @@ services:
         sync: false
       - key: WS_MAX_CONNECTIONS_PER_PROCESS
         value: "2000"
+      - key: READINESS_REQUIRED_WORKERS
+        value: '["aviator","aviator_wallet_repair","cricket","lottery","outbox"]'
       - key: WS_MAX_CONNECTIONS_PER_USER
         value: "5"
       - key: WS_OUTBOUND_QUEUE_SIZE
@@ -79,9 +81,9 @@ services:
       - key: DB_POOL_SIZE
         value: "2"
       - key: DB_MAX_OVERFLOW
-        value: "1"
+        value: "0"
       - key: DB_POOL_TIMEOUT
-        value: "10"
+        value: "5"
       - key: DB_POOL_PRE_PING
         value: "true"
       - key: DB_POOL_RECYCLE
@@ -296,14 +298,16 @@ envVarGroups:
     envVars:
       - key: ENVIRONMENT
         value: production
+      - key: READINESS_REQUIRED_WORKERS
+        value: '["aviator","aviator_wallet_repair","cricket","lottery","outbox"]'
       - key: CRICKET_SSE_REDIS_ENABLED
         value: "true"
       - key: DB_POOL_SIZE
-        value: "2"
+        value: "3"
       - key: DB_MAX_OVERFLOW
         value: "1"
       - key: DB_POOL_TIMEOUT
-        value: "10"
+        value: "5"
       - key: DB_POOL_PRE_PING
         value: "true"
       - key: DB_POOL_RECYCLE
@@ -402,9 +406,9 @@ envVarGroups:
       - key: ENVIRONMENT
         value: production
       - key: DB_POOL_SIZE
-        value: "2"
-      - key: DB_MAX_OVERFLOW
         value: "1"
+      - key: DB_MAX_OVERFLOW
+        value: "0"
       - key: DB_POOL_TIMEOUT
         value: "10"
       - key: DB_POOL_PRE_PING
@@ -433,9 +437,9 @@ envVarGroups:
       - key: AVIATOR_WALLET_MODE
         value: legacy
       - key: DB_POOL_SIZE
-        value: "1"
+        value: "2"
       - key: DB_MAX_OVERFLOW
-        value: "1"
+        value: "0"
       - key: DB_POOL_TIMEOUT
         value: "10"
       - key: DB_POOL_PRE_PING

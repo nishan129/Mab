@@ -14,6 +14,39 @@ async function exchangeGet<T>(url: string): Promise<T> {
   return (body.data ?? body) as T;
 }
 
+// A published fixture can precede the worker's local match. Only local rows have markets.
+export type CricketFixture = Omit<CricketMatch, 'markets'> & { markets?: CricketMatch['markets'] };
+type Listing<T> = { matches: T[]; total: number; stale?: boolean; error?: string };
+type ProviderFixture = Pick<CricketMatch, 'home' | 'away' | 'startTime' | 'matchType' | 'category'> & {
+  localId: string; name: string; venue: string; status: string;
+};
+
+function getMatches(): Promise<Listing<CricketMatch>>;
+function getMatches(category: string): Promise<Listing<CricketFixture>>;
+async function getMatches(category?: string): Promise<Listing<CricketFixture>> {
+  if (!category) return api.get('/api/cricket/matches');
+  const [provider, local] = await Promise.all([
+    api.get<Listing<ProviderFixture>>(`/api/cricket/matches/${category.toLowerCase()}`),
+    api.get<Listing<CricketMatch>>('/api/cricket/matches').catch(() => {
+      console.warn('Cricket match details unavailable. Showing provider fixtures only.');
+      return null;
+    }),
+  ]);
+  const existing = new Map(local?.matches.map(match => [match.id, match]));
+  const matches = provider.matches.map(row => {
+    const stored = existing.get(row.localId);
+    const match = stored?.home.name === row.home.name && stored.away.name === row.away.name ? stored : undefined;
+    return {
+      ...match, id: row.localId, category: row.category, matchType: row.matchType,
+      tournament: row.name, stadium: row.venue, stadiumImage: match?.stadiumImage ?? '',
+      statusText: row.status, liveSummary: row.status, startTime: row.startTime,
+      home: { ...row.home, code: match?.home.code ?? row.home.code },
+      away: { ...row.away, code: match?.away.code ?? row.away.code },
+    };
+  });
+  return { ...provider, matches };
+}
+
 export const cricketService = {
   calculateBet(params: { betType: 'BACK' | 'LAY'; stake: string; odds: number }): Promise<{
     liability: number;
@@ -26,14 +59,7 @@ export const cricketService = {
     return api.post('/api/cricket/bet/calculate', params);
   },
 
-  async getMatches(category?: string): Promise<{ matches: CricketMatch[]; total: number }> {
-    const query = category && category !== 'ALL' ? `?category=${category}` : '';
-    return api.get(`/api/cricket/matches${query}`);
-  },
-
-  async getDemoMatch(): Promise<CricketMatch> {
-    return api.get('/api/cricket/demo/match');
-  },
+  getMatches,
 
   async placeDemoBet(params: {
     marketType: 'MATCH_WINNER';
