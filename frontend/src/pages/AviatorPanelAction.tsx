@@ -35,9 +35,9 @@ export function AviatorPanelAction(props: Props) {
     : canPlaceBet(props) ? 'bet' : null;
   const kind = action ?? (bet ? 'done' : 'bet');
   const label = kind === 'cashout' ? 'Cash Out' : kind === 'cancel' ? 'Cancel'
-    : kind === 'bet' && phase === 'flying' ? 'Betting closed, plane in flight'
-    : kind === 'bet' && phase === 'crashed' ? 'Next betting window'
-    : phase === 'waiting' && !wagering && (!bet || status === 'active') ? 'Takeoff in progress'
+    : kind === 'bet' && phase === 'flying' ? 'Betting closed'
+    : kind === 'bet' && phase === 'crashed' ? 'Bet'
+    : phase === 'waiting' && !wagering && (!bet || status === 'active') ? 'Takeoff'
     : kind === 'bet' ? 'Bet'
     : status === 'cancelled' ? 'Cancelled'
     : status === 'won' ? 'Cashed Out' : status === 'lost' ? 'Round Lost' : 'Round Ended';

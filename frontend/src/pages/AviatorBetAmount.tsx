@@ -2,7 +2,7 @@ import React from 'react';
 
 export const AVIATOR_MIN_BET = 1;
 export const AVIATOR_MAX_BET = 5000;
-export const AVIATOR_BET_STEP = 100;
+export const AVIATOR_BET_STEP = 10;
 export const AVIATOR_QUICK_AMOUNTS = [200, 500, 1000, 2000] as const;
 
 export function clampAviatorBetAmount(value: number, minimum = AVIATOR_MIN_BET,
