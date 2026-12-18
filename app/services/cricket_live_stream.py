@@ -203,7 +203,12 @@ def publish_exchange_event(event: Dict[str, Any]) -> Dict[str, Any]:
             try:
                 publish_queue.put_nowait(dict(origin=_exchange_instance_id, event=event))
             except asyncio.QueueFull:
-                logger.error("Cricket exchange SSE Redis publish queue full; remote clients will resync")
+                logger.error("Cricket exchange SSE Redis publish queue full; requesting snapshots")
+                # Pub/Sub cannot replay discarded events. Replace the backlog with a
+                # resync notice for remote subscribers as well as local ones.
+                while not publish_queue.empty():
+                    publish_queue.get_nowait()
+                publish_queue.put_nowait(dict(origin=_exchange_instance_id, resync=True))
                 exchange_broadcaster.request_resync()
         if not redis_loop.is_closed():
             redis_loop.call_soon_threadsafe(enqueue)
@@ -266,8 +271,12 @@ async def _exchange_redis_fanout_loop() -> None:
                 if envelope is not None:
                     await client.publish(_EXCHANGE_REDIS_CHANNEL,
                         json.dumps(envelope, separators=(",", ":"), default=str))
-                    continue
-                message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=0.2)
+                message = await pubsub.get_message(ignore_subscribe_messages=False,
+                    timeout=0 if envelope is not None else 0.2)
+                if message and message.get("type") == "subscribe":
+                    # redis-py can reconnect and resubscribe internally. Recover updates
+                    # missed by clients that were connected before subscription readiness.
+                    exchange_broadcaster.request_resync()
                 if message and message.get("type") == "message":
                     try:
                         envelope = json.loads(message["data"])
@@ -380,6 +389,14 @@ def _all_exchange_book_snapshots(session):
         for match_id, market_type in markets]
 
 
+def _exchange_snapshots(match_id):
+    # A long-lived SSE connection must not occupy a DB pool connection while idle.
+    with SessionLocal() as session:
+        if match_id:
+            return [_book_snapshot(session, match_id, "MATCH_WINNER", 5)]
+        return _all_exchange_book_snapshots(session)
+
+
 from decimal import Decimal
 
 
@@ -396,6 +413,8 @@ async def stream_exchange_events(request: Request, last_event_id: Optional[int] 
                                  db: Session = Depends(get_db)):
     header_id = request.headers.get("Last-Event-ID")
     cursor = int(header_id) if header_id and header_id.isdigit() else (last_event_id or 0)
+    user_id = current_user.id
+    db.close()
     try:
         queue = exchange_broadcaster.subscribe(match_id)
     except ExchangeSSECapacityError as exc:
@@ -404,23 +423,22 @@ async def stream_exchange_events(request: Request, last_event_id: Optional[int] 
     async def events():
         nonlocal cursor
         try:
-            if match_id:
-                snap = await asyncio.to_thread(_book_snapshot, db, match_id, "MATCH_WINNER", 5)
-                yield _sse("book", snap, event_id=cursor)
             if settings.CRICKET_SSE_REDIS_ENABLED:
-                # Redis Pub/Sub and process memory are not replay stores. The match book above,
-                # or a fresh DB snapshot for an unfiltered reconnect, restores current state.
+                # Event IDs are process-local. Read committed state on every connection,
+                # even when a browser reconnects to a different API instance.
                 replay = []
-                if cursor and not match_id:
-                    for snap in await asyncio.to_thread(_all_exchange_book_snapshots, db):
-                        yield _sse("snapshot", snap)
+                for snap in await asyncio.to_thread(_exchange_snapshots, match_id):
+                    yield _sse("snapshot", snap)
             else:
+                if match_id:
+                    for snap in await asyncio.to_thread(_exchange_snapshots, match_id):
+                        yield _sse("book", snap, event_id=cursor)
                 replay, gap = exchange_broadcaster.since(cursor)
                 if gap and match_id:
-                    snap = await asyncio.to_thread(_book_snapshot, db, match_id, "MATCH_WINNER", 5)
-                    yield _sse("snapshot", snap)
+                    for snap in await asyncio.to_thread(_exchange_snapshots, match_id):
+                        yield _sse("snapshot", snap)
             for item in replay:
-                if exchange_event_visible_to(item, current_user.id) and (not match_id or item.get("matchId") == match_id):
+                if exchange_event_visible_to(item, user_id) and (not match_id or item.get("matchId") == match_id):
                     cursor = item["id"]
                     yield _sse(item["event"], item, event_id=cursor)
             while not await request.is_disconnected():
@@ -430,15 +448,10 @@ async def stream_exchange_events(request: Request, last_event_id: Optional[int] 
                     yield ": keepalive\n\n"
                     continue
                 if item.get("_resync"):
-                    if match_id:
-                        snap = await asyncio.to_thread(_book_snapshot, db, match_id, "MATCH_WINNER", 5)
+                    for snap in await asyncio.to_thread(_exchange_snapshots, match_id):
                         yield _sse("snapshot", snap)
-                    else:
-                        snapshots = await asyncio.to_thread(_all_exchange_book_snapshots, db)
-                        for snap in snapshots:
-                            yield _sse("snapshot", snap)
                     continue
-                if not exchange_event_visible_to(item, current_user.id) or (match_id and item.get("matchId") != match_id):
+                if not exchange_event_visible_to(item, user_id) or (match_id and item.get("matchId") != match_id):
                     continue
                 if (not settings.CRICKET_SSE_REDIS_ENABLED
                         and int(item.get("id", 0)) <= cursor):
@@ -447,7 +460,6 @@ async def stream_exchange_events(request: Request, last_event_id: Optional[int] 
                 yield _sse(item["event"], item, event_id=cursor)
         finally:
             exchange_broadcaster.unsubscribe(queue)
-            db.close()
     return StreamingResponse(events(), media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 

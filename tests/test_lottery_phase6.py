@@ -160,6 +160,7 @@ def test_lottery_bet_debit_settlement_and_payout(db_session):
 
     # Settle after expiry; the committed deterministic draw matches the wager.
     period.end_time = datetime.utcnow() - timedelta(seconds=1)
+    db_session.flush()  # The settlement lock re-reads the expiry from PostgreSQL.
     result = LotteryService._settle_period(db_session, period)
     assert result["serverSeed"] == period.server_seed
     assert bet.status == "WON"

@@ -48,6 +48,7 @@ class CricketMatch(Base):
 
     is_live = Column(Boolean, default=False)
     is_completed = Column(Boolean, default=False)
+    feed_misses = Column(Integer, nullable=False, server_default="0")
     fantasy_enabled = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -78,6 +79,10 @@ class CricketProviderSyncState(Base):
 
     id = Column(Integer, primary_key=True)
     last_sync_at = Column(DateTime, nullable=True)
+    last_discovery_at = Column(DateTime, nullable=True)
+    next_sync_at = Column(DateTime, nullable=True)
+    hits_today = Column(Integer, nullable=True)
+    hits_limit = Column(Integer, nullable=True)
 
 
 class CricketDemoMatchState(Base):

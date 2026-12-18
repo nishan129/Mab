@@ -104,6 +104,10 @@ class Settings(BaseSettings):
     # Keep provider usage inside a 100-unit/day plan by default. Raise via env for
     # subscriptions with a larger quota.
     CRICKET_SYNC_INTERVAL_SECONDS: int = 1800
+    CRICKET_LIVE_SYNC_INTERVAL_SECONDS: int = Field(15, ge=5)
+    CRICKET_MAX_DISCOVERY_PAGES: int = Field(10, ge=1)
+    CRICKET_MAX_DETAIL_LOOKUPS: int = Field(5, ge=0)
+    CRICKET_QUOTA_RESERVE: int = Field(50, ge=0)
     CRICKET_FANTASY_CACHE_SECONDS: int = 7200
     CRICKET_SSE_REDIS_ENABLED: bool = False
     CRICKET_SSE_MAX_CONNECTIONS_PER_PROCESS: int = 1000
