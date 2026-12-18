@@ -3,7 +3,7 @@ import React from 'react';
 export const AVIATOR_MIN_BET = 1;
 export const AVIATOR_MAX_BET = 5000;
 export const AVIATOR_BET_STEP = 10;
-export const AVIATOR_QUICK_AMOUNTS = [200, 500, 1000, 2000] as const;
+export const AVIATOR_QUICK_AMOUNTS = [100, 200, 500, 1000] as const;
 
 export function clampAviatorBetAmount(value: number, minimum = AVIATOR_MIN_BET,
   maximum = AVIATOR_MAX_BET) {
@@ -20,7 +20,7 @@ type Props = {
   onChange?: (amount: number) => void;
 };
 
-export function AviatorBetAmount({ amount = 100, disabled = false, balance = null,
+export function AviatorBetAmount({ amount = 10, disabled = false, balance = null,
   minAmount = AVIATOR_MIN_BET, maxAmount = AVIATOR_MAX_BET,
   onChange = () => {} }: Props) {
   const boundedAmount = clampAviatorBetAmount(amount, minAmount, maxAmount);
