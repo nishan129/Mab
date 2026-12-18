@@ -20,17 +20,17 @@ type Props = {
   onChange?: (amount: number) => void;
 };
 
-export function AviatorBetAmount({ amount = 100, disabled = false, balance = null,
+export function AviatorBetAmount({ amount = 10, disabled = false, balance = null,
   minAmount = AVIATOR_MIN_BET, maxAmount = AVIATOR_MAX_BET,
   onChange = () => {} }: Props) {
   const boundedAmount = clampAviatorBetAmount(amount, minAmount, maxAmount);
   const insufficient = balance != null && boundedAmount > balance;
   return <div className="av-stake">
     <div className="av-stepper">
-      <button disabled={disabled || boundedAmount <= minAmount} aria-label="Decrease bet by 100"
+      <button disabled={disabled || boundedAmount <= minAmount} aria-label="Decrease bet by 10"
         onClick={() => onChange(clampAviatorBetAmount(boundedAmount - AVIATOR_BET_STEP, minAmount, maxAmount))}>−</button>
       <strong>{boundedAmount.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</strong>
-      <button disabled={disabled || boundedAmount >= maxAmount} aria-label="Increase bet by 100"
+      <button disabled={disabled || boundedAmount >= maxAmount} aria-label="Increase bet by 10"
         onClick={() => onChange(clampAviatorBetAmount(boundedAmount + AVIATOR_BET_STEP, minAmount, maxAmount))}>+</button>
     </div>
     <div className="av-quick">{AVIATOR_QUICK_AMOUNTS.map(value => <button key={value}
