@@ -1,7 +1,7 @@
 from typing import List
 from urllib.parse import urlsplit
 from decimal import Decimal
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -57,6 +57,9 @@ class Settings(BaseSettings):
     DB_POOL_TIMEOUT: int = 10
     DB_POOL_RECYCLE: int = 1800
     DB_POOL_PRE_PING: bool = True
+    READINESS_REQUIRED_WORKERS: List[str] = Field(
+        default_factory=lambda: ["aviator", "aviator_wallet_repair", "cricket", "lottery", "outbox"]
+    )
     LOTTERY_WORKER_INTERVAL_SECONDS: float = 1.0
     CRICKET_WORKER_INTERVAL_SECONDS: int = 1800
 
@@ -100,7 +103,9 @@ class Settings(BaseSettings):
     BANNER_DATA_MD5: str = "7b2190cd1234ea568910fedcba987654"
     SPORTS_BATTLE_MD5: str = "c389f412ab45de678901bcdef4321098"
     PWA_CASH_REWARD: float = 20.0
-    CRICKET_API_KEY: str = ""
+    CRICKET_API_KEY: str = Field(
+        default="", validation_alias=AliasChoices("CRICKETDATA_API_KEY", "CRICKET_API_KEY")
+    )
     # Keep provider usage inside a 100-unit/day plan by default. Raise via env for
     # subscriptions with a larger quota.
     CRICKET_SYNC_INTERVAL_SECONDS: int = 1800

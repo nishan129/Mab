@@ -12,6 +12,7 @@ from app.core.exceptions import AppException
 
 logger = logging.getLogger("cricket_service")
 CRICAPI_CURRENT_MATCHES = "https://api.cricapi.com/v1/currentMatches"
+CRICAPI_MATCHES = "https://api.cricapi.com/v1/matches"
 CRICAPI_MATCH_INFO = "https://api.cricapi.com/v1/match_info"
 PAGE_SIZE = 25
 
@@ -22,7 +23,7 @@ def _redact_feed_url(record):
         record.args = tuple(
             arg.copy_remove_param("apikey")
             if isinstance(arg, httpx.URL) and arg.host == "api.cricapi.com"
-            and arg.path in ("/v1/currentMatches", "/v1/match_info") else arg
+            and arg.path in ("/v1/currentMatches", "/v1/matches", "/v1/match_info") else arg
             for arg in record.args
         )
     return True

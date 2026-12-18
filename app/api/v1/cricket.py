@@ -7,6 +7,7 @@ from decimal import Decimal
 from app.database import get_db
 from app.models.user import User
 from app.schemas.common import success_response
+from app.services import cricket_listings
 from app.services.cricket_service import CricketService
 from app.services.cricket_demo_service import CricketDemoService
 from app.core.dependencies import get_current_user, get_current_admin
@@ -51,6 +52,16 @@ def get_cricket_matches(
 ):
     matches = CricketService.get_matches(session=db, category=category)
     return success_response(data={"matches": matches, "total": len(matches)})
+
+
+@router.get("/matches/live")
+@router.get("/matches/today")
+@router.get("/matches/tomorrow")
+@router.get("/matches/all")
+@router.get("/matches/completed")
+def list_provider_matches(request: Request):
+    tab = request.url.path.rstrip("/").rsplit("/", 1)[-1]
+    return success_response(data=cricket_listings.listings.get(tab))
 
 
 @router.get("/demo/match")

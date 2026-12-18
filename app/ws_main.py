@@ -2,14 +2,15 @@
 from contextlib import asynccontextmanager
 import time
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 from fastapi.responses import PlainTextResponse
 
 from app.config import settings
 from app.core.observability import initialize_sentry
+from app.core.readiness import readiness_response
 from app.core.websocket_manager import ws_manager
 from app.websocket.endpoint import gateway_router
-from app.database import engine
+from app.database import engine, verify_database_ready
 from app.workers.metrics import database_pool_values, prometheus_text
 
 initialize_sentry()
@@ -38,15 +39,10 @@ async def health():
     return {"status": "HEALTHY", "timestamp": int(time.time() * 1000)}
 
 
+@app.get("/ready")
 @app.get("/readyz")
 async def ready():
-    if not ws_manager._redis:
-        raise HTTPException(status_code=503, detail="Redis is not connected")
-    try:
-        await ws_manager._redis.ping()
-    except Exception:
-        raise HTTPException(status_code=503, detail="Redis is not reachable") from None
-    return {"status": "READY"}
+    return await readiness_response(ws_manager._redis, verify_database_ready)
 
 
 @app.get("/metrics", response_class=PlainTextResponse)

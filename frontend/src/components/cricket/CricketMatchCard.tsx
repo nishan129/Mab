@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
 import { MapPin, Clock } from 'lucide-react';
 import { CricketMatch } from '../../types';
+import type { CricketFixture } from '../../services/cricketService';
 
 interface CricketMatchCardProps {
-  match: CricketMatch;
+  match: CricketFixture;
   onOpenMatch: (match: CricketMatch) => void;
 }
 
@@ -30,7 +31,7 @@ const TeamLogo: React.FC<{ src?: string; name: string; code?: string }> = ({ src
   );
 };
 
-const StatusBadge: React.FC<{ match: CricketMatch }> = ({ match }) => {
+const StatusBadge: React.FC<{ match: CricketFixture }> = ({ match }) => {
   if (match.category === 'LIVE') {
     return (
       <span className="inline-flex items-center gap-1.5 text-[10px] font-bold text-rose-400 bg-rose-500/10 border border-rose-500/30 px-2 py-0.5 rounded">
@@ -76,8 +77,9 @@ export const CricketMatchCard: React.FC<CricketMatchCardProps> = ({ match, onOpe
   return (
     <button
       type="button"
-      onClick={() => onOpenMatch(match)}
-      aria-label={`Open ${match.home.name} vs ${match.away.name}`}
+      disabled={!match.markets}
+      onClick={() => match.markets && onOpenMatch({ ...match, markets: match.markets })}
+      aria-label={`${match.home.name} vs ${match.away.name}`}
       className="w-full h-full text-left flex flex-col rounded-xl bg-[var(--casino-surface)] border border-[var(--casino-border)] hover:border-[#D9AC52]/50 focus:outline-none focus-visible:border-[#D9AC52] transition-colors"
     >
       {/* Header: tournament + status badge */}

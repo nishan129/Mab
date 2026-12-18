@@ -7,10 +7,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
-from starlette.concurrency import run_in_threadpool
 
 from app.config import settings
 from app.core.observability import initialize_sentry
+from app.core.readiness import readiness_response
 
 initialize_sentry()
 
@@ -260,25 +260,10 @@ async def health_check():
     }
 
 
+@app.get("/ready", tags=["Monitoring"])
 @app.get("/readyz", tags=["Monitoring"])
 async def readiness_check():
-    """Check PostgreSQL schema readiness and Redis reachability without changing /health."""
-    try:
-        await run_in_threadpool(verify_database_ready)
-    except Exception as exc:
-        logger.warning("readiness.postgres_failed error_type=%s", type(exc).__name__)
-        return JSONResponse(status_code=503, content={"status": "NOT_READY", "dependency": "postgres"})
-
-    redis = ws_manager._redis
-    if redis is None:
-        return JSONResponse(status_code=503, content={"status": "NOT_READY", "dependency": "redis"})
-    try:
-        await redis.ping()
-    except Exception as exc:
-        logger.warning("readiness.redis_failed error_type=%s", type(exc).__name__)
-        return JSONResponse(status_code=503, content={"status": "NOT_READY", "dependency": "redis"})
-
-    return {"status": "READY", "checks": {"postgres": "ok", "alembic": "head", "redis": "ok"}}
+    return await readiness_response(ws_manager._redis, verify_database_ready)
 
 
 @app.get("/", tags=["Root"])
