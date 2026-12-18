@@ -4,6 +4,7 @@ import { AlertCircle, CheckCircle2, Clock3, Coins, History, MapPin, Trophy, X } 
 import { CricketMarket, CricketMatch } from '../../types';
 import { useAuth } from '../../context/AuthContext';
 import { cricketService } from '../../services/cricketService';
+import { resolveApiUrl } from '../../services/endpointConfig';
 import { BettingAmountSheet } from '../betting/BettingAmountSheet';
 
 type MarketType = 'TOSS_WINNER' | 'MATCH_WINNER';
@@ -160,32 +161,43 @@ export const CricketBettingModal: React.FC<CricketBettingModalProps> = ({
       cricketService.getExchangeBook(match.id),
       isAuthenticated ? cricketService.getExchangeOrders(match.id) : Promise.resolve([]),
     ]);
-    setExchangeBook(book);
-    exchangeVersionRef.current = book.version;
+    if (exchangeVersionRef.current == null || book.version >= exchangeVersionRef.current) {
+      exchangeVersionRef.current = book.version;
+      setExchangeBook(book);
+    }
     setExchangeOrders(orders);
   }, [isAuthenticated, match.id]);
 
   useEffect(() => {
     if (match.isDemoSimulation) return;
+    exchangeVersionRef.current = null;
     let active = true;
     let connected = false;
     const initial = () => { void refreshExchange().catch((e) => { if (active) setExchangeError(e instanceof Error ? e.message : 'Exchange data unavailable.'); }); };
     initial();
     if (!isAuthenticated) return () => { active = false; };
-    const stream = new EventSource(`/api/cricket/exchange/stream?match_id=${encodeURIComponent(match.id)}`, { withCredentials: true });
+    const stream = new EventSource(resolveApiUrl(`/api/cricket/exchange/stream?match_id=${encodeURIComponent(match.id)}`), { withCredentials: true });
     stream.onopen = () => {
       if (connected) initial();
       connected = true;
     };
     const update = (event: MessageEvent) => {
+      if (!active) return;
       try {
         const envelope = JSON.parse(event.data);
         const data = envelope.data ?? envelope;
         const version = Number(envelope.version ?? data.version);
-        if (Number.isFinite(version) && exchangeVersionRef.current != null && version > exchangeVersionRef.current + 1) initial();
-        if (event.type === 'book' && data.back && data.lay) {
+        if (event.type === 'snapshot' || event.type === 'book') {
+          if (data.matchId !== match.id || data.marketType !== 'MATCH_WINNER' ||
+              !Number.isFinite(version) || !Array.isArray(data.back) || !Array.isArray(data.lay)) return;
+          if (exchangeVersionRef.current != null && version < exchangeVersionRef.current) return;
+          const gap = exchangeVersionRef.current != null && version > exchangeVersionRef.current + 1;
           setExchangeBook(data);
           exchangeVersionRef.current = version;
+          if (event.type === 'snapshot' || gap) {
+            void cricketService.getExchangeOrders(match.id)
+              .then(orders => { if (active) setExchangeOrders(orders); }).catch(() => initial());
+          }
         } else if (event.type === 'order') {
           void cricketService.getExchangeOrders(match.id).then(setExchangeOrders).catch(() => initial());
         } else if (event.type === 'market') {

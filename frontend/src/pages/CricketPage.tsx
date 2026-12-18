@@ -164,14 +164,19 @@ export const CricketPage: React.FC = () => {
   /* -------------------------------- WebSocket -------------------------------- */
 
   // Reconcile only on a real disconnected -> connected transition (avoids duplicate fetches).
-  useEffect(
-    () =>
-      wsService.subscribeConnection((connected: boolean) => {
-        setWsConnected(connected);
-        pollingBackoff.current.setConnected(connected);
-      }),
-    [loadMatches, loadMyBets]
-  );
+  useEffect(() => {
+    let previousConnected = wsService.isConnected();
+    return wsService.subscribeConnection((connected: boolean) => {
+      const reconnected = connected && !previousConnected;
+      previousConnected = connected;
+      setWsConnected(connected);
+      pollingBackoff.current.setConnected(connected);
+      if (reconnected) {
+        if (activeTabRef.current === 'MY_BETS') void loadMyBets();
+        else void loadMatches(false);
+      }
+    });
+  }, [loadMatches, loadMyBets]);
 
   // Subscribe once; read the current tab from a ref so we never resubscribe or use a stale tab.
   useEffect(
@@ -256,22 +261,27 @@ export const CricketPage: React.FC = () => {
       if (activeTabRef.current === 'MY_BETS') void loadMyBets();
       else void loadMatches(false);
     };
+    // A day change alone produces no match event. Re-read the tab at 00:00 IST (18:30 UTC).
+    let midnightTimer: number;
+    const scheduleMidnight = () => {
+      const now = Date.now();
+      const next = new Date(now);
+      next.setUTCHours(18, 30, 0, 0);
+      if (next.getTime() <= now) next.setUTCDate(next.getUTCDate() + 1);
+      midnightTimer = window.setTimeout(() => {
+        scheduleMidnight();
+        refresh();
+      }, next.getTime() - now);
+    };
+    if (activeTab !== 'MY_BETS') scheduleMidnight();
     window.addEventListener('focus', refresh);
     document.addEventListener('visibilitychange', refresh);
     return () => {
+      window.clearTimeout(midnightTimer);
       window.removeEventListener('focus', refresh);
       document.removeEventListener('visibilitychange', refresh);
     };
-  }, [loadMatches, loadMyBets]);
-
-  useEffect(() => {
-    const resync = () => {
-      if (activeTabRef.current === 'MY_BETS') void loadMyBets();
-      else void loadMatches(false);
-    };
-    window.addEventListener('realtime-resync', resync);
-    return () => window.removeEventListener('realtime-resync', resync);
-  }, [loadMatches, loadMyBets]);
+  }, [activeTab, loadMatches, loadMyBets]);
 
   /* -------------------------------- Handlers -------------------------------- */
 

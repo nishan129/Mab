@@ -4,7 +4,6 @@ import math
 from re import match
 import uuid
 from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
@@ -29,20 +28,17 @@ from app.services.cricket_live_mixin import CricketLiveMixin
 
 from app.services.cricket_exchange import (calculate as calculate_exchange_bet, calculate_exact,
     predict_match, prices as exchange_prices, cached_ratings_map, lay_from_back, settle as settle_bet, void_refund)
-from app.services.cricket_live_mixin import (CricketLiveMixin, PROVIDER_MATCH_PREFIX,
-    CRICAPI_CURRENT_MATCHES, CRICAPI_MATCH_INFO)
+from app.services.cricket_feed import CRICAPI_CURRENT_MATCHES, CRICAPI_MATCH_INFO, validate_response
+from app.services.cricket_live_mixin import CRICKET_LOCAL_TZ
 MAX_LAY_LIABILITY = Decimal(str(getattr(settings, "CRICKET_MAX_LIABILITY", 100000)))
 
 logger = logging.getLogger("cricket_service")
 PROVIDER_MATCH_PREFIX = "cric_api_"
-CRICAPI_CURRENT_MATCHES = "https://api.cricapi.com/v1/currentMatches"
-CRICAPI_MATCH_INFO = "https://api.cricapi.com/v1/match_info"
 CRICAPI_FANTASY_ENDPOINTS = {
     "squad": "https://api.cricapi.com/v1/match_squad",
     "scorecard": "https://api.cricapi.com/v1/match_scorecard",
     "points": "https://api.cricapi.com/v1/match_points",
 }
-CRICKET_LOCAL_TZ = ZoneInfo("Asia/Kolkata")
 MODEL_PRICE_TOLERANCE = 0.0011  # Model quotes are displayed to three decimal places.
 
 
@@ -186,40 +182,20 @@ class CricketService(CricketLiveMixin):
     @staticmethod
     def _current_match_list(payload: Any) -> List[Dict[str, Any]]:
         """Validate CricAPI's envelope and normalize its documented list variants."""
-        if not isinstance(payload, dict):
-            raise AppException(status=503, message="CricAPI returned an invalid response envelope.", message_code="ERR_CRICKET_PROVIDER_RESPONSE")
-
-        provider_status = str(payload.get("status") or "").strip().casefold()
-        if provider_status != "success":
-            # CricAPI uses status=failure for invalid keys, exhausted credits, and
-            # unavailable endpoints. Report the actionable class without echoing
-            # arbitrary provider content or credentials to logs/clients.
-            reason = " ".join(str(payload.get(key) or "") for key in ("reason", "message", "error")).casefold()
-            if any(term in reason for term in ("api key", "apikey", "unauthor", "invalid key", "not authorized")):
-                message = "CricAPI rejected CRICKET_API_KEY. Check that the key is active and permitted to call currentMatches."
-                code = "ERR_CRICKET_PROVIDER_AUTH"
-            elif any(term in reason for term in ("limit", "quota", "credit", "hits")):
-                message = "CricAPI request quota is exhausted. Check the provider account limits and retry after they reset."
-                code = "ERR_CRICKET_PROVIDER_QUOTA"
-            else:
-                message = "CricAPI reported a provider failure. Check the provider account and currentMatches endpoint availability."
-                code = "ERR_CRICKET_PROVIDER_FAILURE"
-            logger.warning("CricAPI currentMatches rejected request (status=%s, response_keys=%s)",
-                           provider_status or "missing", sorted(str(key) for key in payload.keys()))
-            raise AppException(status=503, message=message, message_code=code)
-
+        validate_response(payload)
         data = payload.get("data")
         # A successful no-fixtures response may be null or an empty list. Some
         # CricAPI deployments wrap the list under one of these documented names.
         if data is None:
             return []
-        if isinstance(data, list):
-            return [match for match in data if isinstance(match, dict)]
         if isinstance(data, dict):
             for key in ("matches", "matchList", "currentMatches"):
                 match_list = data.get(key)
                 if isinstance(match_list, list):
-                    return [match for match in match_list if isinstance(match, dict)]
+                    data = match_list
+                    break
+        if isinstance(data, list) and all(isinstance(match, dict) for match in data):
+            return data
 
         logger.warning("CricAPI currentMatches response shape changed (data_type=%s, data_keys=%s)",
                        type(data).__name__, sorted(str(key) for key in data.keys()) if isinstance(data, dict) else [])
@@ -231,31 +207,27 @@ class CricketService(CricketLiveMixin):
     def _map_provider_match(cls, item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         external_id = str(item.get("id") or "").strip()
         teams = item.get("teamInfo")
-        if not external_id or not isinstance(teams, list) or len(teams) < 2:
+        if not external_id or len(PROVIDER_MATCH_PREFIX + external_id) > 64:
             return None
+        if not (isinstance(teams, list) and len(teams) >= 2 and
+                all(isinstance(t, dict) and cls._team_code(t) for t in teams[:2])):
+            names = item.get("teams")
+            if not (isinstance(names, list) and len(names) == 2 and
+                    all(isinstance(name, str) and name.strip() for name in names)):
+                return None
+            teams = [{"name": name.strip()} for name in names]
         first, second = teams[0], teams[1]
-        if not isinstance(first, dict) or not isinstance(second, dict):
-            return None
         home_code, away_code = cls._team_code(first), cls._team_code(second)
         home_name = str(first.get("name") or home_code)[:100]
         away_name = str(second.get("name") or away_code)[:100]
-        if not home_code or not away_code:
+        if home_code.casefold() == away_code.casefold() or home_name.casefold() == away_name.casefold():
             return None
 
         started = bool(item.get("matchStarted"))
         ended = bool(item.get("matchEnded"))
         scheduled = cls._parse_datetime(item.get("dateTimeGMT") or item.get("date"))
-        # CricAPI supplies GMT timestamps; fixture-day labels follow the product's
-        # Indian match-day timezone, independent of the server's local timezone.
-        category = "COMPLETED" if ended else "LIVE" if started else "TODAY"
-        if not started and scheduled:
-            local_today = datetime.now(timezone.utc).astimezone(CRICKET_LOCAL_TZ).date()
-            local_match_day = scheduled.replace(tzinfo=timezone.utc).astimezone(CRICKET_LOCAL_TZ).date()
-            days_until = (local_match_day - local_today).days
-            if days_until == 1:
-                category = "TOMORROW"
-            elif days_until > 1:
-                category = "UPCOMING"
+        # Persist lifecycle only. Day labels change at IST midnight even without a sync.
+        category = "COMPLETED" if ended else "LIVE" if started else "UPCOMING"
         status = str(item.get("status") or ("Completed" if ended else "Live" if started else "Scheduled"))[:100]
         toss_winner = cls._find_winner(item.get("tossWinner"), home_code, home_name, away_code, away_name)
         match_winner = cls._find_winner(item.get("matchWinner"), home_code, home_name, away_code, away_name)
@@ -362,31 +334,30 @@ class CricketService(CricketLiveMixin):
     @classmethod
     def get_matches(cls, session: Session, category: Optional[str] = None) -> List[Dict[str, Any]]:
         query = session.query(CricketMatch).filter(CricketMatch.id.like(f"{PROVIDER_MATCH_PREFIX}%"))
-        if category and category.upper() == "LIVE":
-            # Only authoritative, currently running provider matches belong in-play.
-            query = query.filter(CricketMatch.is_live.is_(True), CricketMatch.is_completed.is_(False), CricketMatch.category == "LIVE")
-        elif category and category.upper() != "ALL":
-            query = query.filter(CricketMatch.category == category.upper())
-        # Only today's and yesterday's matches (plus anything currently live).
-        window_start, window_end = cls._display_window_utc()
+        requested = (category or "ALL").upper()
+        # Use one set of boundaries even if the read spans midnight.
+        window = cls._display_window_utc()
+        window_start, window_end = window
         query = query.filter(or_(
-            CricketMatch.is_live.is_(True),
+            and_(CricketMatch.is_live.is_(True), CricketMatch.is_completed.is_not(True)),
             and_(CricketMatch.scheduled_at >= window_start, CricketMatch.scheduled_at < window_end),
         ))
         matches = query.all()
         ratings_map = cached_ratings_map(session)
-        for match in matches:
-            cls._apply_prediction_prices(session, match, ratings_map)
-        # Keep live/today first, then upcoming (nearest first), then historical
-        # results newest first. The timestamp is stored in UTC-naive form.
-        today = datetime.now(timezone.utc).astimezone(CRICKET_LOCAL_TZ).date()
+
         def ordering(match: CricketMatch):
             ts = match.scheduled_at.replace(tzinfo=timezone.utc).timestamp() if match.scheduled_at else 0
             is_in_play = bool(match.is_live and not match.is_completed)
             return (0 if is_in_play else 1, -ts)
         matches.sort(key=ordering)
-        response = [cls._to_match_dict(match) for match in matches]
-        session.rollback()          
+        response = []
+        for match in matches:
+            label = cls._match_category(match, window)
+            if requested != "ALL" and requested != label:
+                continue
+            cls._apply_prediction_prices(session, match, ratings_map)
+            response.append(cls._to_match_dict(match, category=label))
+        session.rollback()
         return response
 
     @classmethod
@@ -774,21 +745,39 @@ class CricketService(CricketLiveMixin):
 
 
     @staticmethod
-    def _display_window_utc() -> tuple:
-        """[start, end) in UTC-naive form covering yesterday 00:00 -> tomorrow 00:00 (Asia/Kolkata)."""
-        local_today = datetime.now(timezone.utc).astimezone(CRICKET_LOCAL_TZ).date()
-        start_local = datetime.combine(local_today - timedelta(days=1), datetime.min.time(), tzinfo=CRICKET_LOCAL_TZ)
-        end_local = start_local + timedelta(days=2)
-        to_utc_naive = lambda value: value.astimezone(timezone.utc).replace(tzinfo=None)
-        return to_utc_naive(start_local), to_utc_naive(end_local)
+    def _display_window_utc() -> tuple[datetime, datetime]:
+        """Yesterday through tomorrow IST, as a half-open range of UTC database timestamps."""
+        midnight = datetime.now(CRICKET_LOCAL_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+        start = midnight - timedelta(days=1)
+        end = midnight + timedelta(days=2)
+        return start.astimezone(timezone.utc).replace(tzinfo=None), end.astimezone(timezone.utc).replace(tzinfo=None)
 
     @classmethod
-    def _in_display_window(cls, scheduled_at: Optional[datetime], is_live: bool = False) -> bool:
+    def _match_category(cls, match: CricketMatch, window: Optional[tuple[datetime, datetime]] = None) -> str:
+        """Classify legacy and newly synced rows by provider flags and the current IST day."""
+        if match.is_completed:
+            return "COMPLETED"
+        if match.is_live:
+            return "LIVE"
+        start, end = window or cls._display_window_utc()
+        scheduled = match.scheduled_at
+        if scheduled is None or scheduled >= end:
+            return "UPCOMING"
+        if scheduled >= end - timedelta(days=1):
+            return "TOMORROW"
+        if scheduled >= start + timedelta(days=1):
+            return "TODAY"
+        # The date alone cannot confirm a missed feed update or a result.
+        return "UPCOMING"
+
+    @classmethod
+    def _in_display_window(cls, scheduled_at: Optional[datetime], is_live: bool = False,
+                           *, window: Optional[tuple[datetime, datetime]] = None) -> bool:
         if is_live:
             return True                      # a running match is always relevant
         if scheduled_at is None:
             return False
-        start, end = cls._display_window_utc()
+        start, end = window or cls._display_window_utc()
         return start <= scheduled_at < end
 
     # NOTE: sync_live_matches now comes from CricketLiveMixin (adaptive polling, quota guard,

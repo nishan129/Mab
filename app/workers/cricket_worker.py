@@ -10,6 +10,7 @@ from app.core.observability import initialize_sentry
 from app.database import SessionLocal, engine
 from app.models.cricket import CricketBet
 from app.services.cricket_service import CricketService
+from app.services.cricket_live_stream import start_exchange_redis_fanout, stop_exchange_redis_fanout
 from app.core.websocket_manager import ws_manager
 from app.workers.leadership import CRICKET_LOCK_ID, LeadershipLease, advisory_leadership
 from app.workers.metrics import publish
@@ -34,6 +35,7 @@ async def run():
     stopping = install_shutdown_handlers()
     health_task = asyncio.create_task(heartbeat("cricket", stopping))
     await ws_manager.start()
+    await start_exchange_redis_fanout()
     interval = max(30, settings.CRICKET_WORKER_INTERVAL_SECONDS)
     settlements_total = 0
     failure_count = 0
@@ -75,6 +77,7 @@ async def run():
                         wait_for = bounded_backoff_seconds(failure_count)
                     await sleep_or_stop(stopping, max(1, wait_for - (time.perf_counter() - started)))
     finally:
+        await stop_exchange_redis_fanout()
         await asyncio.gather(health_task, return_exceptions=True)
         await ws_manager.stop()
 

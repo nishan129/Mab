@@ -1,21 +1,23 @@
+import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from decimal import Decimal
-import uuid
-from sqlalchemy import event
-from conftest import test_engine
+from threading import Barrier
 
 import pytest
-from concurrent.futures import ThreadPoolExecutor
 from conftest import TestSessionLocal, test_engine
 from pydantic import SecretStr
+from sqlalchemy import event, select
 
 from app.config import settings
 from app.core.exceptions import BadRequestException
 from app.models.lottery import LotteryBet, LotteryPeriod
+from app.models.outbox import OutboxEvent
 from app.models.user import User
-from app.models.wallet import Wallet
+from app.models.wallet import Wallet, WalletLedger
 from app.schemas.lottery import LotteryBetRequest
 from app.services.lottery_service import LotteryService
+from app.services.wallet_ledger_service import WalletLedgerService
 
 
 def _period(db_session, game_type="wingo_1min", days=150):
@@ -105,32 +107,60 @@ def test_cron_tick_requires_secret_and_returns_sanitized_summary(client, monkeyp
 
 
 @pytest.mark.skipif(test_engine.dialect.name != "postgresql", reason="Advisory and row-lock concurrency requires PostgreSQL")
-def test_concurrent_settlement_pays_expired_period_once(db_session):
+@pytest.mark.parametrize("settlers,outbox", [(2, False), (10, False), (10, True)])
+def test_concurrent_settlement_pays_expired_period_once(db_session, monkeypatch, settlers, outbox):
+    monkeypatch.setattr(settings, "OUTBOX_LOTTERY_SETTLEMENT_ENABLED", outbox)
     user = User(mobile=f"919{uuid.uuid4().int % 10**9:09d}", nickname="Concurrent settlement", status="ACTIVE")
     db_session.add(user)
     db_session.flush()
-    wallet = Wallet(user_id=user.id, cash_balance=Decimal("0.00"))
+    wallet = Wallet(user_id=user.id)
+    db_session.add(wallet)
+    db_session.flush()
+    WalletLedgerService.credit(db_session, wallet.id, "cash_balance", Decimal("100.00"),
+                               "OPENING_BALANCE", "settlement-test-opening")
     period = _period(db_session, days=153)
     draw = LotteryService._draw_result(period)
-    bet = LotteryBet(user_id=user.id, period_id=period.id, game_type=period.game_type,
-        issue_number=period.issue_number, bet_type="NUMBER", bet_select=str(draw["number"]),
-        bet_amount=Decimal("10.00"), multiple=1, fee_amount=Decimal("0.20"),
-        net_amount=Decimal("9.80"), status="PENDING")
+
+    def place(kind, selection):
+        request = LotteryBetRequest(gameType=period.game_type, issueNumber=period.issue_number,
+                                    betType=kind, betSelect=str(selection), amount="10.00")
+        return LotteryService.place_bet(db_session, user.id, request, uuid.uuid4().hex).betId
+
+    number_win = place("NUMBER", draw["number"])
+    size_win = place("SIZE", draw["size"])
+    loss = place("NUMBER", (draw["number"] + 1) % 10)
+    assert wallet.cash_balance == Decimal("70.00")
+    period_id, wallet_id = period.id, wallet.id
     period.end_time = datetime.utcnow() - timedelta(seconds=1)
-    db_session.add_all([wallet, bet])
     db_session.commit()
-    period_id, bet_id, user_id = period.id, bet.id, user.id
+    ready = Barrier(settlers, timeout=10)
 
-    def settle_once():
+    def settle_once(_):
         with TestSessionLocal() as session:
-            locked_period = session.get(LotteryPeriod, period_id)
-            return LotteryService._settle_period(session, locked_period)
+            # All sessions must cache OPEN before any of them can acquire the lock.
+            preloaded = session.get(LotteryPeriod, period_id)
+            assert preloaded.status == "OPEN"
+            ready.wait()
+            return LotteryService._settle_period(session, preloaded)
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        outcomes = list(pool.map(lambda _: settle_once(), range(2)))
-    assert sum(result is not None for result in outcomes) == 1
+    with ThreadPoolExecutor(max_workers=settlers) as pool:
+        outcomes = list(pool.map(settle_once, range(settlers)))
     db_session.expire_all()
-    settled_bet = db_session.get(LotteryBet, bet_id)
-    settled_wallet = db_session.query(Wallet).filter(Wallet.user_id == user_id).one()
-    assert settled_bet.status == "WON"
-    assert settled_wallet.cash_balance == Decimal("88.20")
+    assert period.status == "SETTLED"
+    bets = db_session.scalars(select(LotteryBet).where(LotteryBet.period_id == period_id)).all()
+    assert {bet.id: (bet.status, bet.win_amount) for bet in bets} == {
+        number_win: ("WON", Decimal("88.20")), size_win: ("WON", Decimal("19.60")),
+        loss: ("LOST", Decimal("0.00")),
+    }
+    entries = db_session.scalars(select(WalletLedger).where(WalletLedger.wallet_id == wallet_id)).all()
+    payouts = [row for row in entries if row.entry_type == "BET_PAYOUT"]
+    assert len(payouts) == 2
+    assert all(row.reference_type == "LOTTERY_BET" and row.field == "cash_balance" for row in payouts)
+    assert {row.reference_id: row.amount for row in payouts} == {
+        str(number_win): Decimal("88.20"), str(size_win): Decimal("19.60"),
+    }
+    assert wallet.cash_balance == sum(row.amount for row in entries) == Decimal("177.80")
+    assert db_session.query(OutboxEvent).filter_by(event_type="LOTTERY_RESULT").count() == int(outbox)
+    results = [result for result in outcomes if result is not None]
+    assert len(results) == 1
+    assert results[0]["issueNumber"] == period.issue_number

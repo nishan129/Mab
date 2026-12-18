@@ -258,7 +258,11 @@ class LotteryService:
 
     @classmethod
     def _settle_period(cls, session: Session, period: LotteryPeriod, leadership=None) -> Optional[Dict[str, Any]]:
-        locked = session.execute(select(LotteryPeriod).where(LotteryPeriod.id == period.id).with_for_update()).scalars().first()
+        # A competing settler may have committed while this session cached OPEN.
+        locked = session.scalar(
+            select(LotteryPeriod).where(LotteryPeriod.id == period.id)
+            .with_for_update().execution_options(populate_existing=True)
+        )
         if not locked or locked.status == "SETTLED":
             return None
         if _as_utc(locked.end_time) > datetime.now(timezone.utc):

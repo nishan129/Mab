@@ -109,12 +109,14 @@ async def lifespan(app: FastAPI):
     async def cricket_clock():
         interval = max(30, settings.CRICKET_SYNC_INTERVAL_SECONDS)
         while True:
+            delay = interval
             if settings.CRICKET_API_KEY.strip():
                 try:
                     result = await asyncio.to_thread(sync_cricket_once)
                     if result is None:
                         await asyncio.sleep(interval)
                         continue
+                    delay = max(1, result.get("nextSyncInSeconds", interval))
                     for match in result.get("matches", []):
                         await ws_manager.broadcast_json({"code": "CRICKET_MATCH_UPDATED", "data": {"match": match}})
                     for settlement in result.get("settlements", []):
@@ -126,7 +128,7 @@ async def lifespan(app: FastAPI):
                     logger.warning("Cricket provider sync unavailable (%s): %s", exc.message_code or "provider_error", exc.message)
                 except Exception:
                     logger.exception("Cricket provider sync failed")
-            await asyncio.sleep(interval)
+            await asyncio.sleep(delay)
 
     cricket_task = None if settings.TESTING or not settings.ENABLE_BACKGROUND_CLOCK or not settings.CRICKET_API_KEY.strip() else asyncio.create_task(cricket_clock())
     aviator_mode = aviator_engine_mode()
