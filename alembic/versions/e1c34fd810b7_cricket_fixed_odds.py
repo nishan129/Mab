@@ -43,10 +43,12 @@ def upgrade():
     CREATE TRIGGER cricket_event_immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON cricket_market_events
       FOR EACH STATEMENT EXECUTE FUNCTION reject_cricket_event_change();
     DO $$ BEGIN IF EXISTS (SELECT 1 FROM wallet_ledger WHERE reference_type='CRICKET_BET'
+      AND reference_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
       GROUP BY reference_type, reference_id, entry_type HAVING count(*)>1)
       THEN RAISE EXCEPTION 'Duplicate CRICKET_BET ledger references'; END IF; END $$;
     CREATE UNIQUE INDEX uq_cricket_ledger_movement ON wallet_ledger(reference_type,reference_id,entry_type)
-      WHERE reference_type='CRICKET_BET';
+      WHERE reference_type='CRICKET_BET'
+      AND reference_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
     """)
 
 
