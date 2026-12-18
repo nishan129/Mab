@@ -16,8 +16,79 @@ from app.services.idempotency_service import execute_idempotent
 from app.core.websocket_manager import ws_manager
 from app.models.wallet import Wallet
 from sqlalchemy import select
+from uuid import UUID
+from fastapi import HTTPException
+from typing import Literal
+from app.services import cricket_exchange_service as exchange
 
 router = APIRouter(prefix="/cricket", tags=["Cricket Arena & Match Betting"])
+
+
+def exchange_enabled():
+    if not settings.EXCHANGE_BETTING_ENABLED:
+        raise HTTPException(404, "Cricket exchange is disabled.")
+
+
+exchange_routes = APIRouter(dependencies=[Depends(exchange_enabled)])
+
+
+class ExchangeWagerRequest(BaseModel):
+    marketId: int = Field(gt=0)
+    selectionId: int = Field(gt=0)
+    side: Literal["BACK", "LAY"]
+    stake: Decimal
+    odds: Decimal
+
+
+class ExchangeSettlementRequest(BaseModel):
+    winningSelectionId: int = Field(gt=0)
+
+
+class ExchangeVoidRequest(BaseModel):
+    reason: str = Field(min_length=1, max_length=500)
+
+
+@exchange_routes.get("/matches/{match_id}/markets")
+def exchange_markets(match_id: str, db: Session = Depends(get_db)):
+    with db.begin():
+        return success_response(exchange.ensure_markets(db, match_id))
+
+
+@exchange_routes.post("/bets")
+def submit_exchange_bet(payload: ExchangeWagerRequest, key: str = Header(alias="Idempotency-Key"),
+                        user: User = Depends(get_current_user), db: Session = Depends(get_db, use_cache=False)):
+    from app.services.aviator_games import _check_rate_limit
+    try:
+        _check_rate_limit(user.id, "cricket.exchange.bet")
+    except ValueError:
+        raise HTTPException(429, "Too many cricket bet requests.", headers={"Retry-After": "10"}) from None
+    with db.begin():
+        return success_response(exchange.place_bet(db, user.id, payload.marketId, payload.selectionId,
+                                                   payload.side, payload.stake, payload.odds, key))
+
+
+@exchange_routes.get("/bets/my")
+def exchange_history(matchId: str | None = None, cursor: UUID | None = None, limit: int = Query(50, ge=1, le=100),
+                     user: User = Depends(get_current_user), db: Session = Depends(get_db, use_cache=False)):
+    with db.begin():
+        return success_response(exchange.my_bets(db, user.id, matchId, cursor, limit))
+
+
+@exchange_routes.post("/markets/{market_id}/settle")
+def finalize_exchange_market(market_id: int, payload: ExchangeSettlementRequest, admin: User = Depends(get_current_admin),
+                             db: Session = Depends(get_db, use_cache=False)):
+    with db.begin():
+        return success_response(exchange.settle_market(db, market_id, payload.winningSelectionId, admin.id))
+
+
+@exchange_routes.post("/markets/{market_id}/void")
+def void_exchange_market(market_id: int, payload: ExchangeVoidRequest, admin: User = Depends(get_current_admin),
+                         db: Session = Depends(get_db, use_cache=False)):
+    with db.begin():
+        return success_response(exchange.void_market(db, market_id, payload.reason, admin.id))
+
+
+router.include_router(exchange_routes)
 
 
 class CricketBetRequest(BaseModel):
