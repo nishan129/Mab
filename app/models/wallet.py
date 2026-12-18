@@ -102,6 +102,8 @@ class WalletLedger(Base):
     __table_args__ = (
         UniqueConstraint("wallet_id", "idempotency_key", "field", name="uq_wallet_ledger_idempotency_field"),
         UniqueConstraint("transaction_id", "field", name="uq_wallet_ledger_transaction_field"),
+        Index("uq_cricket_ledger_movement", "reference_type", "reference_id", "entry_type", unique=True,
+              postgresql_where=text("reference_type='CRICKET_BET'")),
         Index("uq_wallet_ledger_reference_entry_kind", "reference_type", "reference_id", "entry_type", "field",
             unique=True,
             postgresql_where=text("reference_type IS NOT NULL AND reference_id IS NOT NULL"),
