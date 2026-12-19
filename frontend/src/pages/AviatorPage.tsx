@@ -50,28 +50,106 @@ const avatarBg = (name = '') => avatarColors[[...name].reduce((a, c) => a + c.ch
 /* ------------------------------------------------------------------ */
 /* Flight path model                                                   */
 /*                                                                     */
-/* The path is defined by its heading angle θ(u), where u = ln(mult).  */
-/* It starts at 20° and bends smoothly upward as the multiplier grows  */
-/* (~53° at 50x). The path is integrated from θ so the plane's         */
-/* rotation is always the tangent of the drawn curve.                  */
-/* Tune the look with the constants below.                             */
+/* The trail ends at the tail, with its tangent set by the pitch.     */
 /* ------------------------------------------------------------------ */
 const MAX_MULTIPLIER = 50;                      // unchanged display cap from the original code
 const LN_MAX = Math.log(MAX_MULTIPLIER);
 const THETA_START = (20 * Math.PI) / 180;       // initial climb angle
 const THETA_GAIN = (38 * Math.PI) / 180;        // extra bend (20° -> ~58° asymptote)
 const THETA_TAU = 2.0;                          // how quickly it bends (in ln-multiplier units)
-const PLANE_ROTATION_OFFSET = 0;                // radians; adjust if plane.png is not drawn nose-right
-const PATH_STEPS = 56;
+const SPRITE_WIDTH = 1709;
+const SPRITE_HEIGHT = 920;
+const TAIL_X = 285, TAIL_Y = 690;
+const HUB_X = 1622, HUB_Y = 438;
+const PARKED_PITCH = Math.atan2(TAIL_Y - HUB_Y, HUB_X - TAIL_X);
+const TAU = Math.PI * 2;
+const PROP_SPEED = 5.4 * TAU;                  // radians per second
 const RAY_WEDGE = Math.PI / 12;                 // 15° light / 15° dark wedges
 const RAY_PERIOD = RAY_WEDGE * 2;               // pattern repeats every 30°, so wrapping is seamless
 const RAY_SPEED = (9 * Math.PI) / 180;          // background rotation, radians per second
-const PROP_FRAME_MS = 40;                       // propeller sprite swap interval while flying
 const smoothstep = (t: number) => { const x = Math.max(0, Math.min(1, t)); return x * x * (3 - 2 * x); };
 const thetaAt = (u: number) => THETA_START + THETA_GAIN * (1 - Math.exp(-u / THETA_TAU));
 const multiplierAt = (st: GameState) => st.phase === 'flying' && st.ts > 0
   ? Math.min(MAX_MULTIPLIER, Math.exp(st.growth * Math.max(0, (aviatorServerNow() - st.ts) / 1000)))
   : 1;
+
+function createPlaneRenderer(ctx: CanvasRenderingContext2D) {
+  // Keep all pivots in plane.png coordinates. Cache the body without its painted blades.
+  const body = document.createElement('canvas');
+  body.width = 512;
+  body.height = Math.round(body.width * SPRITE_HEIGHT / SPRITE_WIDTH);
+  const sprite = new Image();
+  let ready = false;
+  sprite.onload = () => {
+    const layer = body.getContext('2d');
+    if (!layer) return;
+    layer.scale(body.width / SPRITE_WIDTH, body.height / SPRITE_HEIGHT);
+    layer.clip(new Path2D('M0 0 H1540 V300 L1588 398 V920 H0 Z'));
+    layer.imageSmoothingQuality = 'high';
+    layer.drawImage(sprite, 0, 0, SPRITE_WIDTH, SPRITE_HEIGHT);
+    ready = true;
+  };
+  sprite.src = '/images/games/plane.png';
+
+  const blade = new Path2D('M-24 0 Q-104 -184 -57 -285 C-35 -343 44 -326 60 -259 Q87 -126 25 0Z');
+  const paint = ctx.createLinearGradient(0, -320, 0, 0);
+  paint.addColorStop(0, '#ff4c50');
+  paint.addColorStop(.12, '#ff2545');
+  paint.addColorStop(.13, '#ffe6bf');
+  paint.addColorStop(.26, '#fff2d6');
+  paint.addColorStop(.27, '#ff123c');
+  paint.addColorStop(1, '#be0028');
+  const spinner = new Path2D('M-49 -26 Q-7 -79 88 0 Q-6 81 -49 28Z');
+  const metal = ctx.createLinearGradient(0, -43, 0, 43);
+  metal.addColorStop(0, '#ff9781');
+  metal.addColorStop(.38, '#ff173e');
+  metal.addColorStop(1, '#a80022');
+
+  return (size: number, pitch: number, angle: number, power: number) => {
+    if (!ready) return;
+    ctx.save();
+    ctx.rotate(PARKED_PITCH - pitch);
+    ctx.scale(size / SPRITE_WIDTH, size / SPRITE_WIDTH);
+    ctx.translate(-TAIL_X, -TAIL_Y);
+    ctx.shadowColor = 'rgba(0,0,0,.5)';
+    ctx.shadowBlur = 6;
+    ctx.shadowOffsetY = 3;
+    ctx.drawImage(body, 0, 0, SPRITE_WIDTH, SPRITE_HEIGHT);
+    ctx.shadowColor = 'transparent';
+
+    ctx.translate(HUB_X, HUB_Y);
+    ctx.rotate(-.11);
+    ctx.save();
+    // Project a rotating disc into the side view of the airplane.
+    ctx.scale(.38, 1.04);
+    const opacity = ctx.globalAlpha;
+    if (power > 0) {
+      ctx.globalAlpha = opacity * power * .19;
+      ctx.fillStyle = '#ff2850';
+      ctx.beginPath();
+      ctx.arc(0, 0, 317, 0, TAU);
+      ctx.fill();
+    }
+    ctx.rotate(angle);
+    ctx.fillStyle = paint;
+    for (let side = 0; side < 2; side++) {
+      if (power > 0) {
+        ctx.save();
+        ctx.rotate(-.36 * power);
+        ctx.globalAlpha = opacity * power * .3;
+        ctx.fill(blade);
+        ctx.restore();
+      }
+      ctx.globalAlpha = opacity;
+      ctx.fill(blade);
+      ctx.rotate(Math.PI);
+    }
+    ctx.restore();
+    ctx.fillStyle = metal;
+    ctx.fill(spinner);
+    ctx.restore();
+  };
+}
 
 const dedupeRows = (rows: AnyRow[]) => {
   const seen = new Set<string>();
@@ -232,42 +310,38 @@ export const AviatorPage: React.FC = () => {
   });
 
   /* ------------------ stage canvas: rays + flight + plane ------------------ */
-  // One requestAnimationFrame loop for the whole page lifetime. It reads the latest round state from a ref,
-  // so it is never restarted by state updates and can never be duplicated.
+  // The canvas mounts after authentication. Keep one loop for its mounted lifetime.
   useEffect(() => {
     const canvas = stageCanvasRef.current;
     const context = canvas?.getContext('2d');
     if (!canvas || !context) return;
-    const planeA = new Image(); planeA.src = '/images/games/plane.png';    // propeller frame A (also the parked frame)
-    const planeB = new Image(); planeB.src = '/images/games/plane1.png';   // propeller frame B
-    const reduceMotion = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const wx = new Float64Array(PATH_STEPS + 1);
-    const wy = new Float64Array(PATH_STEPS + 1);
+    const drawPlane = createPlaneRenderer(context);
+    const motionPreference = window.matchMedia?.('(prefers-reduced-motion: reduce)');
     let width = 0, height = 0, frame = 0;
     let lastNow = performance.now();
     let prevPhase: Phase | null = null;
-    let crashAt = 0, waitAt = 0;
-    let camScale = 0;
+    let crashAt = 0, waitAt = 0, flightAt = 0;
+    let propAngle = 0, propPower = 0;
     let rayPhase = 0;                         // persists across rounds: the background never "restarts"
-    let last: { u: number; scale: number; pitch: number } | null = null;
+    type FlightPose = { progress: number; pitch: number; lift: number; drift: number };
+    const parked: FlightPose = { progress: 0, pitch: PARKED_PITCH, lift: 0, drift: 0 };
+    let last: FlightPose | null = null;
 
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
       width = rect.width; height = rect.height;
-      const dpr = Math.max(1, window.devicePixelRatio || 1);
-      canvas.width = Math.round(width * dpr); canvas.height = Math.round(height * dpr);
-      context.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (!width || !height) return;
+      const dpr = Math.min(2.5, Math.max(1, window.devicePixelRatio || 1));
+      const w = Math.round(width * dpr), h = Math.round(height * dpr);
+      if (canvas.width !== w) canvas.width = w;
+      if (canvas.height !== h) canvas.height = h;
+      context.setTransform(w / width, 0, 0, h / height, 0, 0);
     };
     const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
     observer?.observe(canvas);
     window.addEventListener('resize', resize);
     resize();
 
-    const metrics = () => {
-      const planeW = Math.max(60, Math.min(112, width * 0.2));
-      const pad = planeW * 0.55;
-      return { planeW, pad, availW: Math.max(1, width - pad * 2), availH: Math.max(1, height - pad * 2) };
-    };
     // Sunburst anchored at the bottom-left corner. Radius exceeds the stage diagonal and the pattern period
     // is 30°, so the whole stage is always covered and the rotation wraps without any visible seam.
     const drawRays = () => {
@@ -282,51 +356,48 @@ export const AviatorPage: React.FC = () => {
         context.fill();
       }
     };
-    // Integrate the heading angle (midpoint rule) into world-space points.
-    const integrate = (u: number) => {
-      const du = u / PATH_STEPS;
-      let x = 0, y = 0;
-      wx[0] = 0; wy[0] = 0;
-      for (let i = 1; i <= PATH_STEPS; i++) {
-        const th = thetaAt(du * (i - 0.5));
-        x += Math.cos(th) * du; y += Math.sin(th) * du;
-        wx[i] = x; wy[i] = y;
-      }
-    };
-    const drawFlight = (now: number, u: number, scale: number, curveAlpha: number, planeAlpha: number, shift: number, pitch: number, spin: boolean, slideX: number) => {
-      const { planeW, pad } = metrics();
-      const ox = pad, oy = height - pad;
-      const line = new Path2D();
-      line.moveTo(ox, oy);
-      for (let i = 1; i <= PATH_STEPS; i++) line.lineTo(ox + wx[i] * scale, oy - wy[i] * scale);
-      const ex = ox + wx[PATH_STEPS] * scale, ey = oy - wy[PATH_STEPS] * scale;
-      if (u > 0.0005 && curveAlpha > 0) {
+    const drawFlight = (pose: FlightPose, exit = 0, entry = 1) => {
+      const { progress, lift, drift } = pose;
+      const parkedSize = Math.min(116, height * .31, Math.max(76, width * .22));
+      const ox = parkedSize * .33, oy = height - parkedSize * .34;
+      // On narrow stages bank up the right side, clear of the centred multiplier.
+      const narrow = 1 - smoothstep((width - 335) / 270);
+      const bank = narrow * smoothstep((progress - .28) / .57);
+      const pitch = pose.pitch + .29 * bank;
+      const size = parkedSize * (1 - (.28 - .12 * smoothstep((width - 318) / 24)) * bank);
+      const travel = progress + (1 - progress) * .97 * bank;
+      const run = Math.max(0, width - ox - size * (.82 - .21 * bank) - 5);
+      const climb = Math.max(0, oy - size * .92 - 6);
+      const rise = run * Math.tan(PARKED_PITCH) * progress;
+      const ex = ox + run * travel + size * drift;
+      const ey = oy - rise - (climb * progress - rise) * progress ** 4 - size * lift;
+      const cos = Math.cos(pitch), sin = Math.sin(pitch);
+
+      if (progress > .001) {
+        const dx = ex - ox, dy = oy - ey;
+        const handle = Math.min(.36 * Math.hypot(dx, dy), .75 * dy / sin);
+        const line = new Path2D();
+        line.moveTo(ox, oy);
+        line.bezierCurveTo(ox + dx * .42, oy - dy * .08, ex - handle * cos, ey + handle * sin, ex, ey);
         context.save();
-        context.globalAlpha = curveAlpha;
+        context.globalAlpha = 1 - .55 * exit;
         const area = new Path2D(line);
         area.lineTo(ex, oy); area.closePath();
         const gradient = context.createLinearGradient(0, ey, 0, oy);
         gradient.addColorStop(0, 'rgba(229,5,57,.55)'); gradient.addColorStop(1, 'rgba(229,5,57,.04)');
         context.fillStyle = gradient; context.fill(area);
-        context.strokeStyle = '#e50539'; context.lineWidth = 3.5; context.lineCap = 'round'; context.lineJoin = 'round';
+        context.strokeStyle = '#e50539'; context.lineWidth = 3.5; context.lineCap = 'round';
         context.shadowColor = 'rgba(229,5,57,.75)'; context.shadowBlur = 10;
         context.stroke(line);
         context.restore();
       }
-      if (planeAlpha <= 0) return;
-      const useB = spin && Math.floor(now / PROP_FRAME_MS) % 2 === 1 && planeB.complete && planeB.naturalWidth > 0;
-      const img = useB ? planeB : planeA;
-      if (!img.complete || !img.naturalWidth) return;
-      const ang = thetaAt(u);
-      const forward = planeW * 0.18 + shift;
-      const px = ex + Math.cos(ang) * forward + slideX, py = ey - Math.sin(ang) * forward;
-      const ph = planeW * img.naturalHeight / img.naturalWidth;
+
+      if (exit >= 1) return;
+      const shift = exit * (.12 + .88 * exit) * Math.max(width, height);
       context.save();
-      context.globalAlpha = planeAlpha;
-      context.shadowColor = 'rgba(0,0,0,.55)'; context.shadowBlur = 8; context.shadowOffsetY = 3;
-      context.translate(px, py);
-      context.rotate(-pitch + PLANE_ROTATION_OFFSET);
-      context.drawImage(img, -planeW / 2, -ph / 2, planeW, ph);
+      context.globalAlpha = entry * (1 - smoothstep(exit));
+      context.translate(ex + shift * cos - (1 - entry) * size * 1.2, ey - shift * sin);
+      drawPlane(size, pitch, propAngle, propPower);
       context.restore();
     };
 
@@ -334,13 +405,18 @@ export const AviatorPage: React.FC = () => {
       const dt = Math.min(0.1, Math.max(0, (now - lastNow) / 1000));
       lastNow = now;
       const st = sRef.current;
+      const reduceMotion = motionPreference?.matches;
       if (st.phase !== prevPhase) {
         if (st.phase === 'crashed') crashAt = now;
-        if (st.phase === 'flying') camScale = 0;
-        if (st.phase === 'waiting') { last = null; waitAt = now; }
+        if (st.phase === 'flying') { last = null; flightAt = now; }
+        if (st.phase === 'waiting') { last = null; waitAt = now; propAngle = propPower = 0; }
         prevPhase = st.phase;
       }
       const flying = st.phase === 'flying' && st.ts > 0 && width > 0 && height > 0;
+      // Rotor speed follows real frame time, independently of flight position and multiplier.
+      const throttle = flying ? (reduceMotion ? .18 : 1) : 0;
+      propPower += (throttle - propPower) * (1 - Math.exp(-dt * (flying ? 9 : 3)));
+      propAngle = (propAngle + PROP_SPEED * propPower * dt) % TAU;
       // Background spins only while a round is actually flying; it freezes on crash/waiting and resumes
       // from the same angle on the next round.
       if (flying && !reduceMotion) rayPhase = (rayPhase + dt * RAY_SPEED) % RAY_PERIOD;
@@ -356,18 +432,18 @@ export const AviatorPage: React.FC = () => {
         rootRef.current?.classList.toggle('av-high', multiplier > 10);
         rootRef.current?.classList.toggle('av-low', multiplier <= 10);
 
-        integrate(u);
-        const { availW, availH } = metrics();
-        const fit = 0.98 * Math.min(availW / Math.max(wx[PATH_STEPS], 1e-3), availH / Math.max(wy[PATH_STEPS], 1e-3));
-        const base = availW * 0.3;                    // pixels per ln-unit before any zoom-out
-        if (camScale <= 0 || camScale > base) camScale = base;
-        // Camera eases (frame-rate independent) so zooming out as the plane climbs never jumps.
-        camScale += (Math.min(base, fit) - camScale) * (1 - Math.exp(-dt * 6));
-        const scale = Math.min(camScale, fit);        // hard guarantee the plane stays inside the stage
-        // Plane levels in from its parked (flat) pose over the first 0.6s of flight, then follows the tangent exactly.
-        const pitch = thetaAt(u) * smoothstep(elapsed / 0.6);
-        last = { u, scale, pitch };
-        drawFlight(now, u, scale, 1, 1, 0, pitch, true, 0);
+        // Ease the camera towards the current position. Leave space to keep moving at altitude.
+        const target = (1 - Math.exp(-u)) * (1 - .8 * Math.exp(-elapsed * 3.5));
+        const progress = last ? last.progress + (target - last.progress) * (1 - Math.exp(-dt * 12)) : target;
+        const takeoff = smoothstep(elapsed / .95);
+        const t = (now - flightAt) / 1000;
+        const air = reduceMotion ? 0 : smoothstep(progress / .35);
+        const lift = air * (.038 * Math.sin(2.2 * t) + .014 * Math.sin(3.5 * t));
+        const drift = air * .022 * Math.sin(1.45 * t);
+        const pitch = PARKED_PITCH + (thetaAt(u) - PARKED_PITCH) * takeoff
+          + air * (.026 * Math.cos(2.2 * t) + .009 * Math.cos(3.5 * t));
+        last = { progress, pitch, lift, drift };
+        drawFlight(last);
 
         for (const panel of [1, 2] as const) {
           const payout = potentialRefs.current[panel];
@@ -375,10 +451,8 @@ export const AviatorPage: React.FC = () => {
           if (payout && stake > 0) payout.textContent = inr(stake * multiplier);
         }
       } else if (st.phase === 'crashed' && last && width > 0) {
-        // Propeller stops; plane accelerates away along its last heading and fades; curve stays faintly visible.
-        const t = Math.min(1, (now - crashAt) / 900);
-        integrate(last.u);
-        drawFlight(now, last.u, last.scale, 1 - 0.55 * t, 1 - t, t * t * Math.max(width, height) * 0.9, last.pitch, false, 0);
+        // Coast away from the last visible point while the rotor winds down.
+        drawFlight(last, reduceMotion ? 1 : Math.min(1, (now - crashAt) / 820));
         rootRef.current?.classList.remove('av-high');
       } else {
         // Waiting / preparing: plane is parked on the "runway", propeller still, sliding in after a crash.
@@ -391,16 +465,14 @@ export const AviatorPage: React.FC = () => {
         rootRef.current?.classList.remove('av-high');
         rootRef.current?.classList.remove('av-low');
         if (width > 0 && height > 0 && st.phase !== 'crashed') {
-          const e = smoothstep((now - waitAt) / 600);
-          integrate(0);
-          drawFlight(now, 0, 0, 0, e, 0, 0, false, -(1 - e) * metrics().planeW * 1.2);
+          drawFlight(parked, 0, reduceMotion ? 1 : smoothstep((now - waitAt) / 560));
         }
       }
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
     return () => { cancelAnimationFrame(frame); observer?.disconnect(); window.removeEventListener('resize', resize); };
-  }, []);
+  }, [isLoading, isAuthenticated]);
 
   useEffect(() => { if (!toast || cashoutCreditPending) return; const id = setTimeout(() => setToast(''), 3500); return () => clearTimeout(id); }, [toast, cashoutCreditPending]);
   // Top / Previous refresh when opened and again whenever a round ends or restarts, so they never go stale.
