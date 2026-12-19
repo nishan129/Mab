@@ -3,6 +3,7 @@ import { ArrowLeft, CheckCircle2, CircleHelp, Clock3, RotateCcw, ShieldCheck, Tr
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { miniRouletteService } from '../services/miniRouletteService';
+import { wsService } from '../services/websocketService';
 import type { MiniRouletteConfig, MiniRouletteRound, MiniRouletteState } from '../types/miniRoulette';
 import { RouletteWheel } from '../components/games/RouletteWheel';
 import './MiniRoulettePage.css';
@@ -18,6 +19,8 @@ const multiplier = (config: MiniRouletteConfig | null, positionId: string) => {
 };
 const cloneLayout = (layout: Record<string, number>) => ({ ...layout });
 const totalMinor = (layout: Record<string, number>) => Object.values(layout).reduce((total, rupees) => total + rupees * 100, 0);
+const requestKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
+  (byte) => byte.toString(16).padStart(2, '0')).join('');
 const POSITIONS = [
   ['2', '4', '6', '8', '10', '12'],
   ['1', '3', '5', '7', '9', '11'],
@@ -53,8 +56,12 @@ export const MiniRoulettePage: React.FC = () => {
   const [showResultToast, setShowResultToast] = useState(false);
   const [showProof, setShowProof] = useState(false);
   const recoveryRef = useRef<string | null>(null);
+  const [recoveryRoundId, setRecoveryRoundId] = useState<string | null>(null);
   const commitmentRequestRef = useRef(false);
   const commitmentAttemptedRef = useRef(false);
+  const activeRoundRef = useRef<string | null>(null);
+  const completedRoundRef = useRef<string | null>(null);
+  const submittingRef = useRef(false);
 
   const wageringEnabled = config?.wagering_enabled === true && snapshot?.wagering_enabled === true;
   const roundNeedsReview = snapshot?.active_round?.status === 'REVIEW_REQUIRED';
@@ -68,13 +75,16 @@ export const MiniRoulettePage: React.FC = () => {
     [config]);
 
   const applyRound = useCallback((round: MiniRouletteRound) => {
+    if (completedRoundRef.current === round.roundId) return true;
     setLastRound(round);
     if (round.status === 'SETTLED' && round.winningNumber != null) {
+      completedRoundRef.current = round.roundId;
+      activeRoundRef.current = null;
+      setRecoveryRoundId(null);
       setResultNumber(round.winningNumber);
       setSpinToken(round.roundId);
       setWheelAnimating(true);
       setShowResultToast(true);
-      commitmentAttemptedRef.current = false;
       setSnapshot((current) => current ? {
         ...current,
         active_round: null,
@@ -87,6 +97,9 @@ export const MiniRoulettePage: React.FC = () => {
       return true;
     }
     if (round.status === 'REFUNDED') {
+      completedRoundRef.current = round.roundId;
+      activeRoundRef.current = null;
+      setRecoveryRoundId(null);
       setError('This spin was refunded to your Main Wallet. You can place a new layout.');
       setCommitment(null);
       commitmentAttemptedRef.current = false;
@@ -99,6 +112,7 @@ export const MiniRoulettePage: React.FC = () => {
       return true;
     }
     if (round.status === 'REVIEW_REQUIRED') {
+      setRecoveryRoundId(null);
       setError('This round is being reviewed. Your reserved stake remains protected. Please check the round again shortly.');
       setSnapshot((current) => current ? { ...current, active_round: round } : current);
       setCommitment(null);
@@ -107,20 +121,41 @@ export const MiniRoulettePage: React.FC = () => {
       setWheelAnimating(false);
       return true;
     }
+    if (round.status === 'ACCEPTED') {
+      activeRoundRef.current = round.roundId;
+      setCommitment(null);
+      setSnapshot((current) => current ? { ...current, active_round: round } : current);
+    }
     return false;
   }, [refreshAccount]);
 
   const recoverRound = useCallback(async (roundId: string) => {
-    if (recoveryRef.current === roundId) return;
+    if (completedRoundRef.current === roundId || recoveryRef.current === roundId) return;
     recoveryRef.current = roundId;
+    activeRoundRef.current = roundId;
+    setRecoveryRoundId(roundId);
     setBusy(true);
     setWheelAnimating(true);
     setSpinToken(roundId);
     setError(null);
     try {
       for (let attempt = 0; attempt < 90; attempt += 1) {
-        const round = await miniRouletteService.getRound(roundId);
-        if (applyRound(round)) return;
+        if (completedRoundRef.current === roundId) return;
+        try {
+          const round = await miniRouletteService.getRound(roundId);
+          if (applyRound(round)) return;
+          if (round.status === 'COMMITTED' || round.status === 'EXPIRED') {
+            activeRoundRef.current = null;
+            setRecoveryRoundId(null);
+            setCommitment(round.status === 'COMMITTED' ? round : null);
+            commitmentAttemptedRef.current = false;
+            setSnapshot((current) => current ? { ...current, active_round: null } : current);
+            setError('The spin was not accepted. Check your bet and try again.');
+            return;
+          }
+        } catch (e) {
+          if (attempt === 89) throw e;
+        }
         await wait(1000);
       }
       setError('The verified result is taking longer than expected. This page will keep your round available; retry in a moment.');
@@ -129,6 +164,10 @@ export const MiniRoulettePage: React.FC = () => {
     } finally {
       recoveryRef.current = null;
       setBusy(false);
+      if (completedRoundRef.current !== roundId) {
+        setSpinToken(null);
+        setWheelAnimating(false);
+      }
     }
   }, [applyRound]);
 
@@ -137,7 +176,7 @@ export const MiniRoulettePage: React.FC = () => {
     commitmentRequestRef.current = true;
     setCommitmentLoading(true);
     try {
-      const next = await miniRouletteService.createCommitment(crypto.randomUUID());
+      const next = await miniRouletteService.createCommitment(requestKey());
       if (next.status === 'COMMITTED') {
         setCommitment(next);
         setError(null);
@@ -174,6 +213,7 @@ export const MiniRoulettePage: React.FC = () => {
       if (!nextState.active_round) commitmentAttemptedRef.current = false;
       setLastRound(nextState.history[0] || null);
       const active = nextState.active_round;
+      activeRoundRef.current = active && active.status !== 'COMMITTED' ? active.roundId : null;
       if (active?.status === 'ACCEPTED') void recoverRound(active.roundId);
       if (active?.status === 'REVIEW_REQUIRED') {
         setLastRound(active);
@@ -187,11 +227,30 @@ export const MiniRoulettePage: React.FC = () => {
   useEffect(() => { void loadGame(); }, [loadGame]);
 
   useEffect(() => {
-    if (!wageringEnabled || !snapshot || snapshot.active_round || commitment || commitmentLoading
+    const unsubscribe = wsService.subscribe((message) => {
+      const type = message?.type || message?.code;
+      const round = message?.data as MiniRouletteRound | undefined;
+      if ((type === 'MR_ROUND_SETTLED' || type === 'MR_ROUND_REFUNDED')
+          && round?.roundId === activeRoundRef.current) {
+        // Read the authoritative final round. Polling remains the fallback.
+        void miniRouletteService.getRound(round.roundId).then(applyRound).catch(() => {});
+      }
+    });
+    const reconnect = wsService.subscribeConnection((connected) => {
+      if (connected && activeRoundRef.current && !submittingRef.current) {
+        const roundId = activeRoundRef.current;
+        void miniRouletteService.getRound(roundId).then(applyRound).catch(() => {});
+      }
+    });
+    return () => { unsubscribe(); reconnect(); };
+  }, [applyRound]);
+
+  useEffect(() => {
+    if (!wageringEnabled || !snapshot || snapshot.active_round || commitment || commitmentLoading || busy || wheelAnimating
         || commitmentAttemptedRef.current) return;
     commitmentAttemptedRef.current = true;
     void requestCommitment();
-  }, [wageringEnabled, snapshot, commitment, commitmentLoading, requestCommitment]);
+  }, [wageringEnabled, snapshot, commitment, commitmentLoading, busy, wheelAnimating, requestCommitment]);
 
   useEffect(() => {
     if (!showResultToast) return;
@@ -246,7 +305,7 @@ export const MiniRoulettePage: React.FC = () => {
   };
 
   const finishSpin = async () => {
-    if (!config || !wageringEnabled || busy || wheelAnimating || roundNeedsReview) return;
+    if (!config || !wageringEnabled || busy || wheelAnimating || roundPending || roundNeedsReview || recoveryRoundId || submittingRef.current) return;
     if (total < 100) {
       setError('Select at least ₹1 in chips before spinning.');
       return;
@@ -260,6 +319,7 @@ export const MiniRoulettePage: React.FC = () => {
       return;
     }
 
+    submittingRef.current = true;
     setBusy(true);
     setWheelAnimating(true);
     setError(null);
@@ -268,7 +328,7 @@ export const MiniRoulettePage: React.FC = () => {
     setShowProof(false);
     setShowResultToast(false);
     setLastLayout(cloneLayout(selection));
-    let roundCommitment = commitment;
+    const roundCommitment = commitment;
     try {
       if (!roundCommitment) {
         throw new Error('A verified round commitment is being prepared. Please wait and try again.');
@@ -281,35 +341,61 @@ export const MiniRoulettePage: React.FC = () => {
       }
       if (roundCommitment.status !== 'COMMITTED') throw new Error('The roulette commitment has expired. Please try again.');
       if (!roundCommitment.commitmentId) throw new Error('The secure roulette commitment is unavailable.');
+      activeRoundRef.current = roundCommitment.roundId;
       setSpinToken(roundCommitment.roundId);
-      const spinKey = crypto.randomUUID();
-      const clientSeed = crypto.randomUUID().replaceAll('-', '');
+      const spinKey = requestKey();
+      const clientSeed = requestKey();
       const bets = Object.entries(selection).map(([positionId, rupees]) => ({
         position_id: positionId,
         stake_minor: rupees * 100,
       }));
-      const round = await miniRouletteService.spin({
+      const payload = {
         round_id: roundCommitment.roundId,
         commitment_id: roundCommitment.commitmentId,
         client_seed: clientSeed,
         bets,
-      }, spinKey);
-      setLastRound(round);
+      };
+      let round: MiniRouletteRound;
+      try {
+        round = await miniRouletteService.spin(payload, spinKey);
+      } catch (e) {
+        // A lost transport response can hide an accepted spin. Replay the
+        // same request key and client seed, so the wallet cannot be charged again.
+        if (typeof (e as { status?: number }).status === 'number') throw e;
+        round = await miniRouletteService.spin(payload, spinKey);
+      }
       if (round.status === 'SETTLED' || round.status === 'REFUNDED' || round.status === 'REVIEW_REQUIRED') {
         applyRound(round);
         setBusy(false);
         return;
       }
-      setSnapshot((current) => current ? { ...current, active_round: round } : current);
-      await recoverRound(round.roundId);
+      if (!applyRound(round)) await recoverRound(round.roundId);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'The spin could not be submitted. Your Main Wallet was not charged unless the round was accepted.');
+      const message = e instanceof Error ? e.message : 'Could not confirm the roulette spin.';
+      // Check the submitted round by ID before requesting any new commitment.
+      if (roundCommitment && activeRoundRef.current === roundCommitment.roundId) {
+        try {
+          const round = await miniRouletteService.getRound(roundCommitment.roundId);
+          if (applyRound(round)) return;
+          if (round.status === 'ACCEPTED') {
+            await recoverRound(round.roundId);
+            return;
+          }
+        } catch {
+          await recoverRound(roundCommitment.roundId);
+          return;
+        }
+      }
+      activeRoundRef.current = null;
       setSpinToken(null);
       setResultNumber(null);
       setWheelAnimating(false);
-      setBusy(false);
       await loadGame();
+      setError(message);
       void refreshAccount();
+    } finally {
+      submittingRef.current = false;
+      setBusy(false);
     }
   };
 
@@ -347,14 +433,15 @@ export const MiniRoulettePage: React.FC = () => {
           {configError && <div className="mr-alert" role="alert"><span>{configError}</span><button type="button" onClick={() => void loadGame()}>Retry</button></div>}
           {error && <div className="mr-alert" role="alert"><span>{error}</span><button type="button"
             onClick={() => {
-              if (roundPending && snapshot?.active_round) void recoverRound(snapshot.active_round.roundId);
+              if (recoveryRoundId) void recoverRound(recoveryRoundId);
+              else if (roundPending && snapshot?.active_round) void recoverRound(snapshot.active_round.roundId);
               else if (roundNeedsReview || (wageringEnabled && !commitment)) void loadGame();
               else setError(null);
             }}
-            aria-label={roundPending || roundNeedsReview || (wageringEnabled && !commitment) ? 'Refresh game status' : 'Dismiss message'}>
-            {roundPending || roundNeedsReview || (wageringEnabled && !commitment) ? 'Refresh' : '×'}
+            aria-label={recoveryRoundId || roundPending || roundNeedsReview || (wageringEnabled && !commitment) ? 'Refresh game status' : 'Dismiss message'}>
+            {recoveryRoundId || roundPending || roundNeedsReview || (wageringEnabled && !commitment) ? 'Refresh' : '×'}
           </button></div>}
-          {config && !wageringEnabled && <div className="mr-notice"><ShieldCheck size={17} /> Roulette wagering is currently paused. Your INR wallet is not charged while this game is unavailable.</div>}
+          {config && !wageringEnabled && <div className="mr-notice"><ShieldCheck size={17} /> {config.unavailable_reason || 'Roulette wagering is currently paused.'}</div>}
 
           <div className="mr-game-layout">
             <section className="mr-wheel-panel" aria-label="Roulette wheel result">
@@ -437,7 +524,7 @@ export const MiniRoulettePage: React.FC = () => {
                 </button>)}
             </div>
             <button className="mr-spin-button" type="button" onClick={() => void finishSpin()}
-              disabled={!wageringEnabled || busy || wheelAnimating || commitmentLoading || !commitment || roundNeedsReview || total < 100 || total > MAX_TOTAL_MINOR}
+              disabled={!wageringEnabled || busy || wheelAnimating || commitmentLoading || !commitment || !!recoveryRoundId || roundPending || roundNeedsReview || total < 100 || total > MAX_TOTAL_MINOR}
               aria-label="Spin Mini Roulette">
               <RotateCcw size={27} strokeWidth={2.8} /><span>{busy ? 'WAIT' : commitmentLoading ? 'PREPARE' : 'SPIN'}</span>
             </button>

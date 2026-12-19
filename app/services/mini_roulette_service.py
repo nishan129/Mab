@@ -8,6 +8,7 @@ import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from urllib.parse import urlsplit
 
 import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -32,6 +33,31 @@ class RngRejectedRequest(Exception):
     """The RNG service rejected an accepted round permanently; require operator review."""
 
 
+def wagering_unavailable_reason() -> str | None:
+    if not settings.MINI_ROULETTE_WAGERING_ENABLED:
+        return "Mini Roulette wagering is paused."
+    try:
+        endpoint = urlsplit(settings.MINI_ROULETTE_RNG_URL or "")
+        token = settings.MINI_ROULETTE_RNG_SERVICE_TOKEN
+        raw_key = settings.MINI_ROULETTE_RNG_PUBLIC_KEY or ""
+        key = base64.urlsafe_b64decode(raw_key + "=" * (-len(raw_key) % 4))
+        private_render = endpoint.scheme == "http" and endpoint.hostname == "sat-mini-roulette-rng"
+        if not endpoint.hostname or endpoint.scheme not in {"http", "https"} or not token or not token.get_secret_value() or len(key) != 32:
+            raise ValueError("Missing RNG configuration")
+        if settings.ENVIRONMENT.lower() == "production":
+            if (endpoint.scheme != "https" and not private_render) or len(token.get_secret_value()) < 32:
+                raise ValueError("Invalid production RNG configuration")
+    except (ValueError, TypeError):
+        return "Mini Roulette is unavailable until its private RNG service is configured."
+    return None
+
+
+def require_wagering() -> None:
+    reason = wagering_unavailable_reason()
+    if reason:
+        raise AppException(status=503, message=reason, message_code="MR_WAGERING_PAUSED")
+
+
 def _money_minor(value: int) -> Decimal:
     return (Decimal(value) / Decimal(100)).quantize(Decimal("0.01"))
 
@@ -47,7 +73,7 @@ def _rng_call(path: str, payload: dict | None = None) -> dict:
     try:
         response = _RNG_CLIENT.post(url, json=payload,
             headers={"Authorization": f"Bearer {settings.MINI_ROULETTE_RNG_SERVICE_TOKEN.get_secret_value()}"})
-        if 400 <= response.status_code < 500:
+        if response.status_code in {404, 409, 422}:
             raise RngRejectedRequest(f"RNG service rejected request ({response.status_code})")
         response.raise_for_status()
         value = response.json()
@@ -127,20 +153,24 @@ def create_commitment(session: Session, *, user_id: int, idempotency_key: str) -
         raise AppException(status=400, message="A valid Idempotency-Key is required.", message_code="ERR_IDEMPOTENCY_KEY")
     existing = session.scalar(select(MiniRouletteRound).where(
         MiniRouletteRound.user_id == user_id,
-        MiniRouletteRound.commitment_idempotency_key == idempotency_key))
+        MiniRouletteRound.commitment_idempotency_key == idempotency_key)
+        .with_for_update().execution_options(populate_existing=True))
     if existing:
-        return commitment_view(existing)
+        if existing.status == "COMMITTED" and existing.commitment_expires_at and existing.commitment_expires_at <= datetime.utcnow():
+            existing.status = "EXPIRED"
+            session.commit()
+        return round_view(existing)
     current = session.scalar(select(MiniRouletteRound).where(
         MiniRouletteRound.user_id == user_id,
-        MiniRouletteRound.status.in_(("COMMITTED", "ACCEPTED", "REVIEW_REQUIRED"))).with_for_update())
+        MiniRouletteRound.status.in_(("COMMITTED", "ACCEPTED", "REVIEW_REQUIRED")))
+        .with_for_update().execution_options(populate_existing=True))
     now = datetime.utcnow()
     if current:
         if current.status == "COMMITTED" and current.commitment_expires_at and current.commitment_expires_at <= now:
             current.status = "EXPIRED"
             session.commit()
         else:
-            raise AppException(status=409, message="Finish or recover the existing roulette spin first.",
-                               message_code="MR_ROUND_IN_PROGRESS", data={"roundId": current.id, "status": current.status})
+            return commitment_view(current) if current.status == "COMMITTED" else round_view(current)
     round_id = str(uuid.uuid4())
     try:
         receipt = _rng_call("commitments", {"round_id": round_id, "protocol_version": "v1"})
@@ -195,6 +225,8 @@ def commitment_view(row: MiniRouletteRound) -> dict:
 
 
 def round_view(row: MiniRouletteRound) -> dict:
+    if row.status == "COMMITTED":
+        return commitment_view(row)
     result = {"roundId": row.id, "status": row.status, "currency": "INR", "totalStakeMinor": row.total_stake_minor,
         "totalStake": f"{_money_minor(row.total_stake_minor):.2f}", "winningNumber": row.winning_number,
         "colour": ("red" if row.winning_number in {1, 3, 5, 8, 10, 12} else "black") if row.winning_number else None,
@@ -229,7 +261,8 @@ def settle_accepted_round(round_id: str, session: Session) -> MiniRouletteRound 
     except (ValueError, InvalidSignature, RngRejectedRequest) as exc:
         logger.error("mini_roulette.draw_verification_failed round_id=%s error=%s", round_id, type(exc).__name__)
         session.rollback()
-        locked = session.scalar(select(MiniRouletteRound).where(MiniRouletteRound.id == round_id).with_for_update())
+        locked = session.scalar(select(MiniRouletteRound).where(MiniRouletteRound.id == round_id)
+                                .with_for_update().execution_options(populate_existing=True))
         if locked is not None and locked.status == "ACCEPTED":
             locked.status = "REVIEW_REQUIRED"
             session.commit()
@@ -238,7 +271,8 @@ def settle_accepted_round(round_id: str, session: Session) -> MiniRouletteRound 
     except Exception as exc:
         logger.warning("mini_roulette.draw_pending round_id=%s error=%s", round_id, type(exc).__name__)
         return None
-    locked = session.scalar(select(MiniRouletteRound).where(MiniRouletteRound.id == round_id).with_for_update())
+    locked = session.scalar(select(MiniRouletteRound).where(MiniRouletteRound.id == round_id)
+                            .with_for_update().execution_options(populate_existing=True))
     if locked is None or locked.status == "SETTLED":
         return locked
     if locked.status != "ACCEPTED":
@@ -247,11 +281,13 @@ def settle_accepted_round(round_id: str, session: Session) -> MiniRouletteRound 
         bet.is_winner = number in bet.covered_numbers
         bet.payout_minor = payout_minor({"covered_numbers": bet.covered_numbers, "stake_minor": bet.stake_minor,
             "multiplier_milli": bet.multiplier_milli}, number)
-    hold = session.scalar(select(WalletHold).where(WalletHold.id == locked.wallet_hold_id))
+    hold = session.scalar(select(WalletHold).where(WalletHold.id == locked.wallet_hold_id)
+                          .with_for_update().execution_options(populate_existing=True))
     if hold is None:
         locked.status = "REVIEW_REQUIRED"
         session.commit()
         return locked
+    WalletLedgerService.lock_for_user(session, locked.user_id)
     WalletLedgerService.settle(session, hold.id, f"mini-roulette:{round_id}:settle",
         as_payout=payout > 0, payout_field="cash_balance", payout_amount=_money_minor(payout) if payout else None,
         settle_amount=_money_minor(locked.total_stake_minor), entry_type=WalletEntryType.MINI_ROULETTE_SETTLE.value)
@@ -278,8 +314,6 @@ def settle_accepted_round(round_id: str, session: Session) -> MiniRouletteRound 
 
 def submit_spin(session: Session, *, user_id: int, round_id: str, commitment_id: str,
                 client_seed: str, bets: list[dict], idempotency_key: str) -> dict:
-    if not settings.MINI_ROULETTE_WAGERING_ENABLED:
-        raise AppException(status=503, message="Mini Roulette is not accepting spins yet.", message_code="MR_WAGERING_PAUSED")
     idempotency_key = idempotency_key.strip()
     if not 1 <= len(idempotency_key) <= 128:
         raise AppException(status=400, message="A valid Idempotency-Key is required.", message_code="ERR_IDEMPOTENCY_KEY")
@@ -302,7 +336,8 @@ def submit_spin(session: Session, *, user_id: int, round_id: str, commitment_id:
             session.refresh(existing)
         return round_view(existing)
     row = session.scalar(select(MiniRouletteRound).where(
-        MiniRouletteRound.id == round_id, MiniRouletteRound.user_id == user_id).with_for_update())
+        MiniRouletteRound.id == round_id, MiniRouletteRound.user_id == user_id)
+        .with_for_update().execution_options(populate_existing=True))
     if row is None or row.commitment_id != commitment_id:
         raise AppException(status=404, message="Roulette commitment not found.", message_code="MR_COMMITMENT_NOT_FOUND")
     if row.idempotency_key == idempotency_key:
@@ -310,16 +345,21 @@ def submit_spin(session: Session, *, user_id: int, round_id: str, commitment_id:
             raise AppException(status=409, message="Idempotency key was used with different spin data.",
                                message_code="ERR_IDEMPOTENCY_CONFLICT")
         if row.status == "ACCEPTED":
+            session.commit()  # Release the round lock before the RNG network request.
             settle_accepted_round(row.id, session)
             session.expire_all()
             row = session.get(MiniRouletteRound, row.id)
-            return round_view(row)
+        return round_view(row)
+    require_wagering()
     if row.status != "COMMITTED" or (row.commitment_expires_at and row.commitment_expires_at <= datetime.utcnow()):
         raise AppException(status=409, message="Roulette commitment has expired. Request another spin.", message_code="MR_COMMITMENT_EXPIRED")
-    wallet_id = session.scalar(select(Wallet.id).where(Wallet.user_id == user_id))
-    if wallet_id is None:
-        raise AppException(status=503, message="Main Wallet is unavailable. No spin was accepted.",
-                           message_code="MR_WALLET_UNAVAILABLE")
+    if row.config_hash != CONFIG_HASH:
+        row.status = "EXPIRED"
+        session.commit()
+        raise AppException(status=409, message="Roulette rules have changed. Prepare a new spin.", message_code="MR_COMMITMENT_EXPIRED")
+    # Authentication preloads the wallet. Refresh its values under the ledger
+    # lock before checking funds or reserving a new stake.
+    wallet_id = WalletLedgerService.lock_for_user(session, user_id).id
     hold_result = WalletLedgerService.hold(session, wallet_id,
         _money_minor(total_minor), f"mini-roulette:{round_id}:reserve", reference_type="MINI_ROULETTE",
         reference_id=round_id, reserve_entry_type=WalletEntryType.MINI_ROULETTE_RESERVE.value)
@@ -368,6 +408,7 @@ def refund_reviewed_round(session: Session, *, round_id: str, operator_user_id: 
 
     session.add(MiniRouletteRoundResolution(round_id=row.id, operator_user_id=operator_user_id,
         action="REFUND", reason=reason, idempotency_key=idempotency_key))
+    WalletLedgerService.lock_for_user(session, row.user_id)
     WalletLedgerService.release(session, hold.id, f"mini-roulette:admin-refund:{idempotency_key}",
         entry_type=WalletEntryType.MINI_ROULETTE_RELEASE.value)
     row.status = "REFUNDED"

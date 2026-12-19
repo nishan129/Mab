@@ -35,8 +35,6 @@ services:
         sync: false
       - key: SENTRY_DSN
         sync: false
-      - key: MINI_ROULETTE_WAGERING_ENABLED
-        value: "false"
       - key: MINI_ROULETTE_RNG_URL
         value: http://sat-mini-roulette-rng:10000
       - key: MINI_ROULETTE_RNG_SERVICE_TOKEN
@@ -44,7 +42,7 @@ services:
       - key: MINI_ROULETTE_RNG_PUBLIC_KEY
         sync: false
       - key: OUTBOX_MINI_ROULETTE_ENABLED
-        value: "false"
+        value: "true"
 
   - type: pserv
     name: sat-mini-roulette-rng
@@ -400,16 +398,16 @@ envVarGroups:
       - key: AVIATOR_IDEMPOTENCY_ENABLED
         value: "false"
       - key: MINI_ROULETTE_WAGERING_ENABLED
-        value: "false"
-      - key: OUTBOX_MINI_ROULETTE_ENABLED
-        value: "false"
+        value: "true"
 
   - name: sat-mini-roulette-worker-config
     envVars:
       - key: ENVIRONMENT
         value: production
       - key: MINI_ROULETTE_WAGERING_ENABLED
-        value: "false"
+        value: "true"
+      - key: OUTBOX_MINI_ROULETTE_ENABLED
+        value: "true"
       - key: DB_POOL_SIZE
         value: "2"
       - key: DB_MAX_OVERFLOW

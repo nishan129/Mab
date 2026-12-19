@@ -20,7 +20,7 @@ def producer_enabled(event_type: str) -> bool:
     if event_type == "WALLET_STATUS":
         return bool(settings.OUTBOX_WALLET_STATUS_ENABLED)
     if event_type.startswith("MINI_ROULETTE_"):
-        return bool(settings.OUTBOX_ENABLED and settings.OUTBOX_MINI_ROULETTE_ENABLED)
+        return bool(settings.OUTBOX_MINI_ROULETTE_ENABLED)
     return False
 
 

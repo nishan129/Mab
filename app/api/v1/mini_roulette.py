@@ -19,7 +19,8 @@ from app.models.wallet import Wallet
 from app.schemas.common import success_response
 from app.services.mini_roulette_rules import CHIPS, CONFIG, CONFIG_HASH, MAX_BET_MINOR, MIN_BET_MINOR
 from app.services.mini_roulette_service import (commitment_view, create_commitment, round_view,
-                                                refund_reviewed_round, settle_accepted_round, submit_spin)
+                                                refund_reviewed_round, require_wagering,
+                                                settle_accepted_round, submit_spin, wagering_unavailable_reason)
 
 router = APIRouter(prefix="/api/v1/mini-roulette", tags=["Mini Roulette"])
 
@@ -54,30 +55,39 @@ class RefundRequest(BaseModel):
 
 @router.get("/config")
 def game_config():
+    unavailable = wagering_unavailable_reason()
     return success_response({**CONFIG, "config_hash": CONFIG_HASH,
-        "wagering_enabled": settings.MINI_ROULETTE_WAGERING_ENABLED,
-        "availability": "OPEN" if settings.MINI_ROULETTE_WAGERING_ENABLED else "PAUSED"})
+        "wagering_enabled": unavailable is None, "unavailable_reason": unavailable,
+        "availability": "OPEN" if unavailable is None else "PAUSED"})
+
+
+def _active_round(db: Session, user_id: int) -> MiniRouletteRound | None:
+    active = db.scalar(select(MiniRouletteRound).where(MiniRouletteRound.user_id == user_id,
+        MiniRouletteRound.status.in_(("COMMITTED", "ACCEPTED", "REVIEW_REQUIRED"))))
+    if active and active.status == "COMMITTED" and active.commitment_expires_at and active.commitment_expires_at <= datetime.utcnow():
+        # A concurrent spin may have reserved its stake since this row was read.
+        active = db.scalar(select(MiniRouletteRound).where(MiniRouletteRound.id == active.id)
+                           .with_for_update().execution_options(populate_existing=True))
+        if active.status == "COMMITTED" and active.commitment_expires_at <= datetime.utcnow():
+            active.status = "EXPIRED"
+        db.commit()
+    if active and active.status == "ACCEPTED":
+        round_id = active.id
+        settle_accepted_round(round_id, db)
+        db.expire_all()
+        active = _round_for_user(db, user_id, round_id)
+    return active if active and active.status in {"COMMITTED", "ACCEPTED", "REVIEW_REQUIRED"} else None
 
 
 @router.get("/state")
 def game_state(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _eligible(user, db)
-    wallet = db.scalar(select(Wallet).where(Wallet.user_id == user.id))
-    active = db.scalar(select(MiniRouletteRound).where(MiniRouletteRound.user_id == user.id,
-        MiniRouletteRound.status.in_(("COMMITTED", "ACCEPTED", "REVIEW_REQUIRED"))).order_by(MiniRouletteRound.created_at.desc()))
-    if active and active.status == "COMMITTED" and active.commitment_expires_at and active.commitment_expires_at <= datetime.utcnow():
-        active.status = "EXPIRED"
-        db.commit()
-        active = None
-    if active and active.status == "ACCEPTED":
-        settle_accepted_round(active.id, db)
-        db.expire_all()
-        refreshed = _round_for_user(db, user.id, active.id)
-        active = refreshed if refreshed.status in {"COMMITTED", "ACCEPTED", "REVIEW_REQUIRED"} else None
+    active = _active_round(db, user.id)
+    wallet = db.scalar(select(Wallet).where(Wallet.user_id == user.id).execution_options(populate_existing=True))
     history = db.scalars(select(MiniRouletteRound).where(MiniRouletteRound.user_id == user.id,
         MiniRouletteRound.status.in_(("SETTLED", "REFUNDED"))).order_by(
             MiniRouletteRound.created_at.desc(), MiniRouletteRound.id.desc()).limit(20)).all()
-    return success_response({"game_id": "mini_roulette", "wagering_enabled": settings.MINI_ROULETTE_WAGERING_ENABLED,
+    return success_response({"game_id": "mini_roulette", "wagering_enabled": wagering_unavailable_reason() is None,
         "currency": "INR", "cash_balance": str(wallet.cash_balance) if wallet else "0.00",
         "wallet_version": wallet.balance_version if wallet else 0,
         "active_round": round_view(active) if active else None,
@@ -88,25 +98,15 @@ def game_state(user: User = Depends(get_current_user), db: Session = Depends(get
 def issue_commitment(*, idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128),
                      user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _eligible(user, db)
-    if not settings.MINI_ROULETTE_WAGERING_ENABLED:
-        raise AppException(status=503, message="Mini Roulette is not accepting spins yet.", message_code="MR_WAGERING_PAUSED")
+    require_wagering()
     return success_response(create_commitment(db, user_id=user.id, idempotency_key=idempotency_key))
 
 
 @router.get("/rounds/active")
 def active_round(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _eligible(user, db)
-    row = db.scalar(select(MiniRouletteRound).where(MiniRouletteRound.user_id == user.id,
-        MiniRouletteRound.status.in_(("COMMITTED", "ACCEPTED", "REVIEW_REQUIRED"))).order_by(MiniRouletteRound.created_at.desc()))
-    if row is None:
-        return success_response({"round": None})
-    if row.status == "ACCEPTED":
-        settle_accepted_round(row.id, db)
-        db.expire_all()
-        row = _round_for_user(db, user.id, row.id)
-        if row.status not in {"COMMITTED", "ACCEPTED", "REVIEW_REQUIRED"}:
-            return success_response({"round": None})
-    return success_response({"round": commitment_view(row) if row.status == "COMMITTED" else round_view(row)})
+    row = _active_round(db, user.id)
+    return success_response({"round": round_view(row) if row else None})
 
 
 @router.post("/spins")

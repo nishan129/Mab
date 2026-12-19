@@ -17,6 +17,7 @@ export type MiniRouletteConfig = {
   config_hash: string;
   wagering_enabled: boolean;
   availability: 'OPEN' | 'PAUSED';
+  unavailable_reason?: string | null;
 };
 
 export type MiniRouletteBet = {
