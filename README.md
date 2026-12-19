@@ -1,4 +1,4 @@
-# SAT Gaming Backend
+# MAB Gaming Backend
 
 ## Lottery settlement on serverless deployments
 
