@@ -129,7 +129,7 @@ class Settings(BaseSettings):
 
     # Hybrid cricket exchange limits. Monetary values are parsed as Decimal by consumers.
     EXCHANGE_MIN_STAKE: str = "50.00"
-    EXCHANGE_BETTING_ENABLED: bool = False
+    EXCHANGE_BETTING_ENABLED: bool = True
     QUOTE_TTL_SECONDS: int = Field(8, ge=1)
     PRICE_TOLERANCE: Decimal = Field(Decimal("0.00"), ge=0)
     CRICKET_EXCHANGE_MAX_ODDS: Decimal = Field(Decimal("50.00"), gt=Decimal("1.01"))
