@@ -163,7 +163,7 @@ async function pageState() {
   const internals = React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
   const refs = [];
   let game, callbacks;
-  function render() {
+  function renderPanel() {
     let index = 0;
     const previous = internals.H;
     internals.H = {
@@ -181,12 +181,12 @@ async function pageState() {
     };
     try {
       const page = AviatorPage();
-      return descendants(page).find(node => node.props?.panel === 1).props;
+      return descendants(page).find(node => node.props?.panel === 1);
     } finally { internals.H = previous; }
   }
-  render();
+  renderPanel();
   callbacks.setConnected(true);
-  return { render, state: () => game, resync: () => callbacks.resync(),
+  return { render: () => renderPanel().props, renderPanel, state: () => game, resync: () => callbacks.resync(),
     emit: data => dispatchAviatorSocketMessage(JSON.stringify(data), callbacks, new Map()) };
 }
 
@@ -464,18 +464,40 @@ function descendants(node) {
   return [node, ...(Array.isArray(children) ? children : [children]).flatMap(descendants)];
 }
 
-test('amount controls default to 100, use the 100 step, clamp limits, and expose all quick chips', () => {
+test('Bet defaults to ₹10 and resets after cash-out and on the next round', async () => {
+  const page = await pageState();
+  const waiting = { t: 'state', rid: 42, phase: 'waiting', phase_seq: 1, server_time: 1,
+    wagering_enabled: true, betting_closes_at_ms: Date.now() + 5000, min_bet: 1, mine: [] };
+  page.emit(waiting);
+  const panel = () => renderToStaticMarkup(page.renderPanel());
+  assert.equal(page.render().minBet, 10);
+  assert.match(panel(), />Bet<.*₹10\.00</);
+
+  const flight = { ...waiting, phase: 'flying', phase_seq: 2, server_time: 2, mine: [activeBet] };
+  page.emit(flight);
+  assert.match(panel(), />Cash Out<.*data-stake="100"/);
+  page.emit({ ...flight, server_time: 3, mine: [{ ...activeBet, status: 'won', payout: 345 }] });
+  const settled = panel();
+  assert.match(settled, /<strong>10<\/strong>/);
+  assert.match(settled, />Cashed Out<.*₹10\.00</);
+  assert.doesNotMatch(settled, /data-stake|₹345/);
+  page.emit({ ...waiting, rid: 43, server_time: 4 });
+  assert.match(panel(), />Bet<.*₹10\.00</);
+});
+
+test('amount controls default to 10, step by 10 and stop at the minimum', () => {
   const changed = [];
   const element = AviatorBetAmount({ balance: 10000, onChange: value => changed.push(value) });
   const html = renderToStaticMarkup(element);
-  assert.match(html, />100</);
-  assert.deepEqual(AVIATOR_QUICK_AMOUNTS, [200, 500, 1000, 2000]);
+  assert.match(html, /<strong>10<\/strong>/);
+  assert.deepEqual(AVIATOR_QUICK_AMOUNTS, [100, 200, 500, 1000]);
   for (const chip of AVIATOR_QUICK_AMOUNTS) assert.match(html, new RegExp(`>${chip}<`));
   const buttons = descendants(element).filter(node => node.type === 'button');
+  assert.equal(buttons[0].props.disabled, true);
   buttons[1].props.onClick();
   for (const button of buttons.slice(2)) button.props.onClick();
-  assert.deepEqual(changed, [200, 200, 500, 1000, 2000]);
-  assert.equal(clampAviatorBetAmount(-100), 1);
+  assert.deepEqual(changed, [20, 100, 200, 500, 1000]);
+  assert.equal(clampAviatorBetAmount(-100), 10);
   assert.equal(clampAviatorBetAmount(5100), 5000);
   assert.equal(clampAviatorBetAmount(100.555), 100.56);
 });

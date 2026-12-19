@@ -46,8 +46,11 @@ export function AviatorPanelAction(props: Props) {
   };
   return <div className="av-bet-wrap">
     <button className={`av-bet av-bet--${kind}`} disabled={!action} onClick={onClick}>
-      <span>{label}</span><span ref={potentialRef} className="av-potential"
-        data-stake={kind === 'cashout' ? bet?.amount : undefined}>{potential}</span>
+      <span>{label}</span>
+      {/* The live payout is updated directly, so the stake needs its own text node. */}
+      {kind === 'cashout'
+        ? <span key="payout" ref={potentialRef} className="av-potential" data-stake={bet?.amount}>{potential}</span>
+        : <span key="stake" className="av-potential">{potential}</span>}
     </button>
   </div>;
 }
