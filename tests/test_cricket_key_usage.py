@@ -34,12 +34,15 @@ def new_feed(conn, keys, get):
 
 def test_numbered_keys_require_authorization_and_deduplicate():
     config = Settings(_env_file=None, SECRET_KEY="test-local", DATABASE_URL=settings.DATABASE_URL,
+                      CRICKET_API_KEY="",
                       **{f"CRICKET_API_KEY{i}": "" for i in range(1, 11)})
     from pydantic import SecretStr
     config.CRICKET_API_KEY1 = SecretStr("alpha")
     config.CRICKET_API_KEY3 = SecretStr("alpha")
     config.CRICKET_API_KEY10 = SecretStr("last")
     assert config.cricket_worker_keys() == ("alpha",)
+    config.CRICKET_API_KEY = "existing"
+    assert config.cricket_worker_keys() == ()
     config.CRICKET_KEY_POOL_AUTHORIZED = True
     assert config.cricket_worker_keys() == ("alpha", "last")
     assert "alpha" not in repr(config)
