@@ -310,3 +310,15 @@ def test_uuid_ledger_reference_uniqueness_across_fields(game):
         assert db.get(Wallet, wallet_id).bonus_balance == D("10")
         assert db.scalar(select(func.count(WalletLedger.id)).where(
             WalletLedger.reference_type=="CRICKET_BET", WalletLedger.reference_id==wager["id"])) == 1
+
+
+def test_combined_back_and_lay_exposure_for_same_outcome(game, monkeypatch):
+    Session, uid, (market, _) = game
+    monkeypatch.setattr(settings, "EXCHANGE_HOUSE_MARKET_EXPOSURE_CAP", "50.00")
+    with Session.begin() as db:
+        place(db, uid, market, side="BACK", team=0, key="back")
+    with pytest.raises(BadRequestException) as error, Session.begin() as db:
+        place(db, uid, market, side="LAY", team=1, key="lay")
+    assert error.value.message_code == "EXPOSURE_LIMIT"
+    with Session.begin() as db:
+        check(db, uid, "166.67", ["BET_DEBIT"])

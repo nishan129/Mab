@@ -390,6 +390,10 @@ def place_bet(db, user_id, market_id, selection_id, side, stake, odds, idempoten
     if code not in prices:
         fail("MARKET_CLOSED", "Selection prices are unavailable.")
     back, lay = prices[code]
+    validate_price(back)
+    validate_price(lay)
+    if lay < back:
+        fail("INVALID_ODDS", "Lay price must be at least the back price.")
     price = back if side == "BACK" else lay
     improvement = price - odds if side == "BACK" else odds - price
     if (
@@ -403,6 +407,8 @@ def place_bet(db, user_id, market_id, selection_id, side, stake, odds, idempoten
         fail("PRICE_CHANGED", "Refresh the market quote.", fresh.view())
     liability = stake if side == "BACK" else q2(stake * (price - 1))
     payout = q2(stake * price) if side == "BACK" else q2(liability + stake)
+    if liability <= 0:
+        fail("INVALID_BET", "The stake must reserve at least one cent.")
     open_bets = select(Wager).where(Wager.market_id == market_id, Wager.status == "OPEN").subquery()
 
     def total(expression, predicate):
@@ -414,6 +420,19 @@ def place_bet(db, user_id, market_id, selection_id, side, stake, odds, idempoten
         open_bets.c.potential_payout - open_bets.c.liability, open_bets.c.selection_id == selection_id
     ) + payout - liability > Decimal(settings.EXCHANGE_HOUSE_MARKET_EXPOSURE_CAP):
         fail("EXPOSURE_LIMIT", "Market exposure limit reached.")
+    # A lay on one team can win when another selection wins. Cap combined
+    # winning-bet exposure for every possible result, without netting losses.
+    selection_ids = db.scalars(select(Selection.id).where(Selection.market_id == market_id)).all()
+    for outcome in selection_ids:
+        winners = or_(
+            and_(open_bets.c.side == "BACK", open_bets.c.selection_id == outcome),
+            and_(open_bets.c.side == "LAY", open_bets.c.selection_id != outcome),
+        )
+        additional = payout - liability if (selection_id == outcome) == (side == "BACK") else Decimal("0.00")
+        if total(open_bets.c.potential_payout - open_bets.c.liability, winners) + additional > Decimal(
+            settings.EXCHANGE_HOUSE_MARKET_EXPOSURE_CAP
+        ):
+            fail("EXPOSURE_LIMIT", "Combined outcome exposure limit reached.")
     if wallet.cash_balance < liability:
         fail("INSUFFICIENT_BALANCE", "Insufficient main wallet cash.")
     recent = db.scalar(
