@@ -15,6 +15,8 @@ type BettingAmountSheetProps = {
   requiredBalance?: number | null;
   minimumStake?: number;
   maximumStake?: number;
+  quickAmounts?: number[];
+  allInStake?: string;
   onOddsChange?: (odds: number) => void;
   confirmLabel?: string;
   onAmountChange: (amount: string) => void;
@@ -35,6 +37,8 @@ export const BettingAmountSheet: React.FC<BettingAmountSheetProps> = ({
   requiredBalance,
   minimumStake = 50,
   maximumStake = 50000,
+  quickAmounts = [100, 500, 1000, 5000, 25000, 50000, 100000, 500000, 1000000],
+  allInStake,
   onOddsChange,
   confirmLabel = 'Place bet',
   onAmountChange,
@@ -96,11 +100,11 @@ export const BettingAmountSheet: React.FC<BettingAmountSheetProps> = ({
         <label className="mt-5 block text-xs font-bold text-slate-300">Bet amount
           <span className="mt-2 flex h-12 min-w-0 items-center rounded-xl border border-amber-200/25 bg-[var(--casino-surface)] px-3 focus-within:border-amber-200/70"><span className="mr-2 text-sm font-black text-amber-200">₹</span><input type="number" inputMode="decimal" step="any" value={draft} onChange={(event) => { setSubmissionError(null); setDraft(event.target.value); onAmountChange(event.target.value); }} className="min-w-0 flex-1 bg-transparent text-lg font-black tabular-nums text-white outline-none" aria-label="Bet amount" /></span>
         </label>
-        <div className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-5">{[100, 500, 1000, 5000, 25000, 50000, 100000, 500000, 1000000].map((value) => <button key={value} type="button" aria-pressed={numericAmount === value} onClick={() => { setSubmissionError(null); setDraft(String(value)); onAmountChange(String(value)); }} className="min-h-10 rounded-lg border border-[var(--casino-border)] bg-[var(--casino-raised)] px-2 text-xs font-bold tabular-nums text-slate-100 transition hover:border-amber-300/50 hover:bg-white/[.07]">+ {value.toLocaleString()}</button>)}</div>
+        <div className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-5">{quickAmounts.map((value) => <button key={value} type="button" aria-pressed={numericAmount === value} onClick={() => { setSubmissionError(null); setDraft(String(value)); onAmountChange(String(value)); }} className="min-h-10 rounded-lg border border-[var(--casino-border)] bg-[var(--casino-raised)] px-2 text-xs font-bold tabular-nums text-slate-100 transition hover:border-amber-300/50 hover:bg-white/[.07]">+ {value.toLocaleString()}</button>)}</div>
         <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">{[
           ['MIN STAKE', () => String(minimumStake)],
           ['MAX STAKE', () => String(maximumStake)],
-          ['ALL IN', () => String(availableBalance == null ? maximumStake : Math.min(maximumStake, Math.floor(availableBalance)))],
+          ['ALL IN', () => allInStake ?? String(availableBalance == null ? maximumStake : Math.min(maximumStake, Math.floor(availableBalance)))],
           ['CLEAR', () => ''],
         ].map(([label, value]) => <button key={label as string} type="button" onClick={() => { const next = (value as () => string)(); setSubmissionError(null); setDraft(next); onAmountChange(next); }} className="min-h-10 rounded-lg border border-[var(--casino-border)] bg-[var(--casino-raised)] px-2 text-[10px] font-black tracking-wide text-slate-200 transition hover:bg-white/[.07]">{label as string}</button>)}</div>
         {(validationMessage || feedback || submissionError) && <p role="status" className="mt-3 rounded-xl border border-amber-200/15 bg-amber-300/[.06] px-3 py-2.5 text-xs font-medium text-amber-100">{validationMessage || feedback || submissionError}</p>}

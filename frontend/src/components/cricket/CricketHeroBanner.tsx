@@ -1,14 +1,14 @@
 import React from 'react';
-import { motion } from 'framer-motion';
-import { Trophy, Coins, Zap, Clock, ArrowRight } from 'lucide-react';
+import { Trophy, Coins } from 'lucide-react';
 import { CricketMatch } from '../../types';
 
 interface CricketHeroBannerProps {
   featuredMatch?: CricketMatch;
+  showLegacyActions?: boolean;
   onOpenMatch: (match: CricketMatch, initialMarket?: 'TOSS_WINNER' | 'MATCH_WINNER', initialTeam?: string, initialOdds?: number | null) => void;
 }
 
-export const CricketHeroBanner: React.FC<CricketHeroBannerProps> = ({ featuredMatch, onOpenMatch }) => {
+export const CricketHeroBanner: React.FC<CricketHeroBannerProps> = ({ featuredMatch, onOpenMatch, showLegacyActions = true }) => {
   if (!featuredMatch) return null;
   const matchWinnerUnavailable = !featuredMatch.markets.matchWinner.orderPlacementEnabled;
   const tossUnavailable = !featuredMatch.markets.tossWinner.orderPlacementEnabled;
@@ -56,7 +56,7 @@ export const CricketHeroBanner: React.FC<CricketHeroBannerProps> = ({ featuredMa
           </div>
 
           {/* Quick Odds Bar Right On Hero */}
-          <div className="pt-2 space-y-2">
+          {showLegacyActions && <div className="pt-2 space-y-2">
             <div className="flex items-center justify-between text-xs font-bold text-gray-300">
               <span className="flex items-center gap-1.5 text-white">
                 <Trophy className="w-4 h-4 text-[#bf913a]" />
@@ -96,7 +96,7 @@ export const CricketHeroBanner: React.FC<CricketHeroBannerProps> = ({ featuredMa
                 </span>
               </button>
             </div>
-          </div>
+          </div>}
         </div>
 
         {/* Right Column: Visual Match Card & Live Coin Toss CTA */}
@@ -131,7 +131,7 @@ export const CricketHeroBanner: React.FC<CricketHeroBannerProps> = ({ featuredMa
           </div>
 
           {/* Quick Toss Winner Button */}
-          <div className="w-full pt-2">
+          {showLegacyActions && <div className="w-full pt-2">
             <button
               disabled={tossUnavailable}
               onClick={() => onOpenMatch(featuredMatch, 'TOSS_WINNER', featuredMatch.home.code, featuredMatch.markets.tossWinner.homeOdds)}
@@ -140,7 +140,7 @@ export const CricketHeroBanner: React.FC<CricketHeroBannerProps> = ({ featuredMa
               <Coins className="w-4 h-4" />
               <span>{featuredMatch.markets.tossWinner.homeOdds == null ? 'Toss market unavailable' : `Bet on Toss Winner (${featuredMatch.markets.tossWinner.homeOdds.toFixed(2)}x)`}</span>
             </button>
-          </div>
+          </div>}
         </div>
 
       </div>
