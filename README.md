@@ -1,4 +1,4 @@
-# SAT Gaming Backend
+# SAT Gaming Backend ok
 
 ## Lottery settlement on serverless deployments.
 
