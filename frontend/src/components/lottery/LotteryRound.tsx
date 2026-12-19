@@ -1,9 +1,9 @@
-import React, { memo } from 'react';
+import React, { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { List } from 'lucide-react';
 import { GameItem } from '../../types';
 import { LotteryHistoryItem, LotteryPeriod } from '../../services/lotteryService';
 import { useCountdown } from './useLotteryRound';
-import { DICE_PIPS, EMPTY_3, EMPTY_5, Family, ResultPayload, gameDurationLabel, pad2, shortGameName } from './lotteryTypes';
+import { DICE_PIPS, DIGITS, EMPTY_3, EMPTY_5, Family, ResultPayload, gameDurationLabel, pad2, shortGameName } from './lotteryTypes';
 
 /* ───────────── game picker & round ───────────── */
 
@@ -42,23 +42,110 @@ export const GameTabs = memo(function GameTabs({ family, games, selectedId, load
   );
 });
 
-export const K3Dice = memo(function K3Dice({ dice, rolling }: { dice?: number[]; rolling: boolean }) {
-  const values = dice?.length === 3 ? dice : EMPTY_3;
+// Opposite faces sum to seven. Inverting a face's rotation brings it to the front.
+const dieFaces = [[0, 0], [0, 90], [90, 0], [-90, 0], [0, -90], [0, 180]] as const;
+const digitStep = 360 / DIGITS.length;
+const rotation = (x: number, y: number) => `rotateX(${x}deg) rotateY(${y}deg)`;
+// Two small bounces per tumble. Sample the motion once, then let the browser play it.
+const bounce = (progress: number) => 12 - 24 * Math.abs(Math.sin(2 * Math.PI * progress + Math.PI / 6));
+const motionSteps = Array.from({ length: 25 }, (_, i) => i / 24);
+
+const cubeFaces = dieFaces.map(([x, y], i) => (
+  <div key={i} className="lt-face" style={{ transform: `${rotation(x, y)} translateZ(var(--half-die))` }}>
+    {DICE_PIPS[i + 1].map(pip => (
+      <i key={pip} style={{ gridRow: Math.floor(pip / 3) + 1, gridColumn: pip % 3 + 1 }} />
+    ))}
+  </div>
+));
+
+const reelFaces = DIGITS.map(digit => (
+  <div key={digit} className="lt-reel-face" style={{ transform: rotation(-digit * digitStep, 0) }}>
+    <span>{digit}</span>
+  </div>
+));
+
+// Pick the equivalent angle nearest the projected stopping point, across full turns.
+function landingAngle(start: number, target: number, travel: number) {
+  return target + 360 * Math.round((start + travel - target) / 360);
+}
+
+interface SpinnerProps {
+  kind: 'die' | 'reel';
+  index: number;
+  value: number | null;
+  rolling: boolean;
+}
+
+const Spinner = memo(function Spinner({ kind, index, value, rolling }: SpinnerProps) {
+  const die = kind === 'die';
+  const [faceX, faceY] = dieFaces[(value ?? 1) - 1] ?? dieFaces[0];
+  const x = die ? -faceX : (value ?? 0) * digitStep;
+  const y = die ? -faceY : 0;
+  const element = useRef<HTMLDivElement>(null);
+  const pose = useRef({ x, y, lift: 0, rolling: false, empty: value === null });
+
+  useLayoutEffect(() => {
+    const node = element.current;
+    const from = pose.current;
+    pose.current = { x, y, lift: 0, rolling: false, empty: !node };
+    if (!node?.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (!rolling && !from.rolling && (from.empty || (from.x === x && from.y === y))) return;
+
+    const direction = index % 2 ? -1 : 1;
+    const duration = die ? 1280 + index * 135 : 680 + index * 49;
+    const stopTime = die ? 540 + index * 110 : 480 + index * 105;
+    const turnX = die ? 720 : 360;
+    const turnY = die ? direction * 360 : 0;
+    const coast = from.rolling ? stopTime / duration : 0;
+    const endX = landingAngle(from.x, x, from.rolling ? 225 : 0);
+    const endY = landingAngle(from.y, y, turnY * coast / 2);
+    const at = (t: number) => {
+      if (rolling) return { x: from.x + turnX * t, y: from.y + turnY * t, lift: die ? bounce(t) : 0 };
+      // Cubic Hermite interpolation starts at the spin velocity and ends at rest.
+      const ease = t * t * (3 - 2 * t);
+      const momentum = coast * t * (1 - t) ** 2;
+      return {
+        x: from.x + (endX - from.x) * ease + turnX * momentum,
+        y: from.y + (endY - from.y) * ease + turnY * momentum,
+        lift: from.lift * (1 - ease),
+      };
+    };
+    const frames = (rolling && !die ? [0, 1] : motionSteps).map(t => {
+      const frame = at(t);
+      return { transform: `translateY(${frame.lift}%) ${rotation(frame.x, frame.y)}` };
+    });
+    const motion = node.animate(frames, rolling
+      ? { duration, iterations: Infinity }
+      : { duration: from.rolling ? stopTime : 360 });
+
+    return () => {
+      // Keep the exact in-flight orientation when the server result interrupts a spin.
+      const frame = at(motion.effect?.getComputedTiming().progress ?? 1);
+      pose.current = { ...frame, rolling, empty: false };
+      motion.cancel();
+    };
+  }, [die, index, rolling, value, x, y]);
+
+  if (value === null && !rolling) return <span className="lt-draw-empty">—</span>;
   return (
-    <section className="lt-stage" aria-label="Latest settled K3 dice result">
-      <div className="lt-dice">
+    <div ref={element} className={die ? 'lt-cube' : 'lt-drum'} style={{ transform: rotation(x, y) }}>
+      {die ? cubeFaces : reelFaces}
+    </div>
+  );
+});
+
+export const K3Dice = memo(function K3Dice({ dice, rolling }: { dice?: number[]; rolling: boolean }) {
+  const values = dice?.length === 3 && dice.every(n => Number.isInteger(n) && n >= 1 && n <= 6) ? dice : EMPTY_3;
+  return (
+    <section className={`lt-stage${rolling ? ' rolling' : ''}`} aria-label="K3 dice">
+      <span className="sr-only" role="status">
+        {rolling ? 'Rolling dice' : values[0] === null ? 'Waiting for result' : `Latest dice: ${values.join(', ')}`}
+      </span>
+      <div className="lt-dice" aria-hidden="true">
         {values.map((value, die) => (
-          <div
-            className={`lt-die ${rolling ? 'rolling' : ''}`}
-            key={`${die}-${value}`}
-            aria-label={value ? `Die ${die + 1}: ${value}` : 'Waiting for settled dice result'}
-          >
-            <div className="lt-cube">
-              <div className="lt-face">
-                {value
-                  ? Array.from({ length: 9 }, (_, pip) => <i key={pip} className={DICE_PIPS[value]?.includes(pip) ? 'shown' : ''} />)
-                  : <span>—</span>}
-              </div>
+          <div className="lt-die" key={die}>
+            <div className="lt-die-lift">
+              <Spinner kind="die" index={die} value={value} rolling={rolling} />
             </div>
           </div>
         ))}
@@ -68,17 +155,19 @@ export const K3Dice = memo(function K3Dice({ dice, rolling }: { dice?: number[];
 });
 
 export const FiveDReels = memo(function FiveDReels({ digits, rolling }: { digits?: number[]; rolling: boolean }) {
-  const values = digits?.length === 5 ? digits : EMPTY_5;
+  const values = digits?.length === 5 && digits.every(n => DIGITS.includes(n)) ? digits : EMPTY_5;
   return (
-    <section className="lt-stage" aria-label="Latest settled five digit result">
-      <div className="lt-reels">
+    <section className={`lt-stage${rolling ? ' rolling' : ''}`} aria-label="5D numbers">
+      <span className="sr-only" role="status">
+        {rolling ? 'Shuffling numbers' : values[0] === null ? 'Waiting for result' : `Latest digits: ${values.join(', ')}`}
+      </span>
+      <div className="lt-reels" aria-hidden="true">
         {values.map((digit, i) => (
-          <div
-            className={`lt-reel ${rolling ? 'rolling' : ''}`}
-            key={`${i}-${digit}`}
-            aria-label={digit === null ? 'Waiting for settled digit' : `Digit ${'ABCDE'[i]}: ${digit}`}
-          >
-            <span>{digit ?? '—'}</span>
+          <div className="lt-reel-slot" key={i}>
+            <div className="lt-reel">
+              <Spinner kind="reel" index={i} value={digit} rolling={rolling} />
+            </div>
+            <span>{'ABCDE'[i]}</span>
           </div>
         ))}
       </div>
@@ -110,10 +199,37 @@ interface RoundSectionProps {
   onShowRules: () => void;
 }
 
+/** History can update over the socket before or after the period advances. */
+function useDrawMotion(period: LotteryPeriod | null, urgent: boolean, payload: ResultPayload) {
+  const [draw, setDraw] = useState<{ game: string; issue: string; previous: ResultPayload } | null>(null);
+  const waiting = draw && period?.gameType === draw.game && payload === draw.previous
+    && period.lastResult?.issueNumber !== draw.issue;
+
+  useEffect(() => {
+    if (!period || (draw && draw.game !== period.gameType)) {
+      setDraw(null);
+    } else if (urgent && !draw) {
+      setDraw({ game: period.gameType, issue: period.issueNumber, previous: payload });
+    } else if (!urgent && draw && !waiting) {
+      setDraw(null);
+    }
+  }, [period, urgent, draw, payload, waiting]);
+
+  // Do not let polling restart the deadline if the result feed stalls.
+  useEffect(() => {
+    if (urgent || !waiting) return;
+    const timeout = window.setTimeout(() => setDraw(null), 4000);
+    return () => window.clearTimeout(timeout);
+  }, [urgent, waiting]);
+
+  return !!period && (urgent || !!waiting);
+}
+
 /** Owns the 1 Hz countdown so only this subtree re-renders each tick, not the whole page. */
 export const RoundSection = memo(function RoundSection({ period, loading, family, payload, onShowRules }: RoundSectionProps) {
   const secondsLeft = useCountdown(period?.periodEnd, period?.issueNumber, period?.serverTimeOffset);
   const urgent = secondsLeft >= 1 && secondsLeft <= 5;
+  const rolling = useDrawMotion(family === 'WinGo' ? null : period, urgent, payload);
 
   return (
     <>
@@ -132,16 +248,23 @@ export const RoundSection = memo(function RoundSection({ period, loading, family
           <button type="button" onClick={onShowRules} className="lt-howto lt-pressable">
             <List size={15} /> How to play
           </button>
-          {family === 'WinGo' && (
+          {family === 'WinGo' ? (
             <span className="lt-status"><em>Status</em> {period?.status || '—'}</span>
+          ) : (
+            <span className="lt-draw-status" aria-live="polite">
+              {rolling ? (urgent ? <>
+                {family === 'K3' ? 'Rolling' : 'Shuffling'}
+                <b key={secondsLeft}>{secondsLeft}</b>
+              </> : 'Awaiting result') : 'Last result'}
+            </span>
           )}
         </div>
       </section>
 
-      {family === 'K3' && <K3Dice dice={payload.dice} rolling={secondsLeft > 0 && secondsLeft <= 5} />}
-      {family === '5D' && <FiveDReels digits={payload.digits} rolling={secondsLeft > 0 && secondsLeft <= 5} />}
+      {family === 'K3' && <K3Dice dice={payload.dice} rolling={rolling} />}
+      {family === '5D' && <FiveDReels digits={payload.digits} rolling={rolling} />}
 
-      {urgent && (
+      {urgent && family === 'WinGo' && (
         <div
           key={`${period?.issueNumber ?? 'round'}-${secondsLeft}`}
           className="lt-count"
