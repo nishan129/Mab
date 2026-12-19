@@ -106,6 +106,7 @@ class Settings(BaseSettings):
     CRICKET_API_KEY: str = Field(
         default="", validation_alias=AliasChoices("CRICKETDATA_API_KEY", "CRICKET_API_KEY")
     )
+
     # Keep provider usage inside a 100-unit/day plan by default. Raise via env for
     # subscriptions with a larger quota.
     CRICKET_SYNC_INTERVAL_SECONDS: int = 1800
