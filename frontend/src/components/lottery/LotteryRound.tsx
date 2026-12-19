@@ -46,9 +46,18 @@ export const GameTabs = memo(function GameTabs({ family, games, selectedId, load
 const dieFaces = [[0, 0], [0, 90], [90, 0], [-90, 0], [0, -90], [0, 180]] as const;
 const digitStep = 360 / DIGITS.length;
 const rotation = (x: number, y: number) => `rotateX(${x}deg) rotateY(${y}deg)`;
-// Two small bounces per tumble. Sample the motion once, then let the browser play it.
-const bounce = (progress: number) => 12 - 24 * Math.abs(Math.sin(2 * Math.PI * progress + Math.PI / 6));
-const motionSteps = Array.from({ length: 25 }, (_, i) => i / 24);
+// Include each point of contact in the keyframes so the browser can run the throw on its own.
+const motionSteps = Array.from({ length: 37 }, (_, i) => i / 36);
+
+function tumble(t: number, direction: number) {
+  const phase = (t * 2) % 1;
+  const height = 4 * phase * (1 - phase);
+  const sway = direction * Math.sin(t * 2 * Math.PI);
+  return { lift: -22 * height, drift: 6 * sway, twist: 12 * sway };
+}
+
+const atRest = { lift: 0, drift: 0, twist: 0 };
+const supportsSpin = typeof Element !== 'undefined' && typeof Element.prototype.animate === 'function';
 
 const cubeFaces = dieFaces.map(([x, y], i) => (
   <div key={i} className="lt-face" style={{ transform: `${rotation(x, y)} translateZ(var(--half-die))` }}>
@@ -64,7 +73,7 @@ const reelFaces = DIGITS.map(digit => (
   </div>
 ));
 
-// Pick the equivalent angle nearest the projected stopping point, across full turns.
+// Only the number of extra turns changes. The target is always the supplied face.
 function landingAngle(start: number, target: number, travel: number) {
   return target + 360 * Math.round((start + travel - target) / 360);
 }
@@ -78,59 +87,103 @@ interface SpinnerProps {
 
 const Spinner = memo(function Spinner({ kind, index, value, rolling }: SpinnerProps) {
   const die = kind === 'die';
-  const [faceX, faceY] = dieFaces[(value ?? 1) - 1] ?? dieFaces[0];
-  const x = die ? -faceX : (value ?? 0) * digitStep;
+  // A result arriving during the loop must not restart it or reset its phase.
+  const target = rolling && supportsSpin ? null : value;
+  const [faceX, faceY] = dieFaces[(target ?? 1) - 1] ?? dieFaces[0];
+  const x = die ? -faceX : (target ?? 0) * digitStep;
   const y = die ? -faceY : 0;
   const element = useRef<HTMLDivElement>(null);
-  const pose = useRef({ x, y, lift: 0, rolling: false, empty: value === null });
+  const accent = useRef<HTMLSpanElement>(null);
+  const pose = useRef({ x, y, ...atRest, rolling: false, empty: value === null });
 
   useLayoutEffect(() => {
     const node = element.current;
     const from = pose.current;
-    pose.current = { x, y, lift: 0, rolling: false, empty: !node };
-    if (!node?.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    pose.current = { x, y, ...atRest, rolling: false, empty: !node };
+    if (!node?.animate || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
     if (!rolling && !from.rolling && (from.empty || (from.x === x && from.y === y))) return;
 
     const direction = index % 2 ? -1 : 1;
-    const duration = die ? 1280 + index * 135 : 680 + index * 49;
-    const stopTime = die ? 540 + index * 110 : 480 + index * 105;
+    const duration = die ? 1180 + index * 139 : 610 + index * 37;
+    const stopTime = die ? 590 + index * 115 : 650 + index * 110;
     const turnX = die ? 720 : 360;
     const turnY = die ? direction * 360 : 0;
     const coast = from.rolling ? stopTime / duration : 0;
-    const endX = landingAngle(from.x, x, from.rolling ? 225 : 0);
+    // A cubic stop needs at least one third of its initial velocity times its duration
+    // to avoid reversing. Choose a further turn when the next matching digit is too close.
+    const endX = landingAngle(from.x, x, from.rolling ? 180 + turnX * coast / 3 : 0);
     const endY = landingAngle(from.y, y, turnY * coast / 2);
     const at = (t: number) => {
-      if (rolling) return { x: from.x + turnX * t, y: from.y + turnY * t, lift: die ? bounce(t) : 0 };
+      if (rolling) {
+        return { x: from.x + turnX * t, y: from.y + turnY * t, ...(die ? tumble(t, direction) : atRest) };
+      }
       // Cubic Hermite interpolation starts at the spin velocity and ends at rest.
       const ease = t * t * (3 - 2 * t);
       const momentum = coast * t * (1 - t) ** 2;
+      const rebound = die && from.rolling && t > .6 ? Math.sin((t - .6) * Math.PI / .4) : 0;
       return {
         x: from.x + (endX - from.x) * ease + turnX * momentum,
         y: from.y + (endY - from.y) * ease + turnY * momentum,
-        lift: from.lift * (1 - ease),
+        lift: from.lift * (1 - ease) - 5 * rebound,
+        drift: from.drift * (1 - ease),
+        twist: from.twist * (1 - ease) + direction * 3 * rebound,
       };
     };
-    const frames = (rolling && !die ? [0, 1] : motionSteps).map(t => {
-      const frame = at(t);
-      return { transform: `translateY(${frame.lift}%) ${rotation(frame.x, frame.y)}` };
-    });
-    const motion = node.animate(frames, rolling
-      ? { duration, iterations: Infinity }
-      : { duration: from.rolling ? stopTime : 360 });
+    const frames = (rolling && !die ? [0, 1] : motionSteps).map(at);
+    // Let the first digit accelerate into the loop while the next faces are painted.
+    const ramp = rolling && !die ? 200 : 0;
+    const lead = turnX * ramp / (2 * duration);
+    const start = ramp ? node.animate([
+      { transform: rotation(from.x, 0) },
+      { transform: rotation(from.x + lead, 0) },
+    ], { duration: ramp, easing: 'cubic-bezier(.333, 0, .667, .333)' }) : undefined;
+    const timing = rolling
+      ? { duration, iterations: Infinity, delay: ramp, iterationStart: lead / turnX }
+      : { duration: from.rolling ? stopTime : 360 };
+    const motion = node.animate(frames.map(frame => ({
+      transform: `translate(${frame.drift}%, ${frame.lift}%) rotateZ(${frame.twist}deg) ${rotation(frame.x, frame.y)}`,
+    })), timing);
+
+    let highlight: Animation | undefined;
+    if (die) {
+      highlight = accent.current?.animate(frames.map(({ drift, lift }) => ({
+        transform: `translateX(${drift / 1.6}%) scale(${1 + lift / 75})`,
+        opacity: 1 + lift / 42,
+      })), timing);
+    } else if (!rolling) {
+      highlight = accent.current?.animate([
+        { opacity: 0, transform: 'translateX(-100%)' },
+        { opacity: 1, offset: .42 },
+        { opacity: 0, transform: 'translateX(100%)' },
+      ], { delay: timing.duration - 130, duration: 340, easing: 'ease-out' });
+    }
 
     return () => {
       // Keep the exact in-flight orientation when the server result interrupts a spin.
-      const frame = at(motion.effect?.getComputedTiming().progress ?? 1);
+      const progress = motion.effect?.getComputedTiming().progress;
+      const frame = at(progress ?? (start ? (start.effect?.getComputedTiming().progress ?? 0) * lead / turnX : 1));
       pose.current = { ...frame, rolling, empty: false };
+      start?.cancel();
       motion.cancel();
+      highlight?.cancel();
     };
-  }, [die, index, rolling, value, x, y]);
+  }, [die, index, rolling, target, x, y]);
 
-  if (value === null && !rolling) return <span className="lt-draw-empty">—</span>;
-  return (
+  const spinner = value === null && (!rolling || !supportsSpin) ? <span className="lt-draw-empty">—</span> : (
     <div ref={element} className={die ? 'lt-cube' : 'lt-drum'} style={{ transform: rotation(x, y) }}>
       {die ? cubeFaces : reelFaces}
     </div>
+  );
+  return die ? (
+    <>
+      <span ref={accent} className="lt-die-shadow" />
+      <div className="lt-die-lift">{spinner}</div>
+    </>
+  ) : (
+    <>
+      {spinner}
+      <span ref={accent} className="lt-reel-shine" />
+    </>
   );
 });
 
@@ -144,9 +197,7 @@ export const K3Dice = memo(function K3Dice({ dice, rolling }: { dice?: number[];
       <div className="lt-dice" aria-hidden="true">
         {values.map((value, die) => (
           <div className="lt-die" key={die}>
-            <div className="lt-die-lift">
-              <Spinner kind="die" index={die} value={value} rolling={rolling} />
-            </div>
+            <Spinner kind="die" index={die} value={value} rolling={rolling} />
           </div>
         ))}
       </div>
