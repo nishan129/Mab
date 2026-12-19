@@ -62,13 +62,12 @@ def validate_response(payload):
 
 
 class CricketFeed:
-    def __init__(self, get, now: datetime, hits_today, hits_limit, *, budget=None):
-        self.budget = budget
+    def __init__(self, get, now: datetime, hits_today, hits_limit):
         self.get = get
         self.now = now
         self.reset = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
         self.used = hits_today or 0
-        self.limit = hits_limit if hits_limit is not None else (100 if settings.CRICKET_LOW_QUOTA_MODE else None)
+        self.limit = hits_limit if hits_limit is not None else (settings.CRICKET_DAILY_HIT_LIMIT if settings.CRICKET_LOW_QUOTA_MODE else None)
         self.calls = 0
         self.pages = 0
         self.live_pages = 0
@@ -78,8 +77,6 @@ class CricketFeed:
 
     @property
     def remaining(self):
-        if self.budget is not None:
-            return self.budget.remaining
         if self.limit is None or self.used is None:
             return None
         return max(0, self.limit - self.used - settings.CRICKET_QUOTA_RESERVE)
@@ -118,31 +115,11 @@ class CricketFeed:
         return self.reset
 
     def _request(self, url, **params):
-        if self.budget is None:
-            return self._send(url, settings.CRICKET_API_KEY.strip(), params)
-        while True:
-            reservation = self.budget.reserve()
-            self.used = self.budget.used
-            self.limit = self.used + self.budget.remaining
-            if reservation is None:
-                self.retry_at = self.reset
-                raise AppException(503, "Daily CricketData allowance used.", "ERR_CRICKET_PROVIDER_QUOTA")
-            try:
-                return self._send(url, reservation[2], params, reservation)
-            except AppException as exc:
-                # A 429 applies to the worker. Never switch keys on transport,
-                # authentication, or rate-limit errors.
-                if (exc.message_code != "ERR_CRICKET_PROVIDER_QUOTA"
-                        or self.retry_at or not self.budget.remaining):
-                    raise
-
-    def _send(self, url, key, params, reservation=None):
         endpoint = url.rsplit("/", 1)[-1]
         self.calls += 1
-        if reservation is None:
-            self.used += 1
+        self.used += 1
         try:
-            payload = self.get(url, {**params, "apikey": key})
+            payload = self.get(url, {**params, "apikey": settings.CRICKET_API_KEY.strip()})
         except (httpx.HTTPError, ValueError) as exc:
             response = getattr(exc, "response", None)
             status = response.status_code if response is not None else None
@@ -162,13 +139,8 @@ class CricketFeed:
             value = number(info.get(field))
             if value is not None:
                 self.info[field] = value
-        if reservation is None:
-            self.limit = self.info.get("hitsLimit", self.limit)
-            self.used = max(self.used, self.info.get("hitsToday", 0))
-        else:
-            self.budget.reconcile(reservation, self.info.get("hitsToday"), self.info.get("hitsLimit"))
-            self.used = self.budget.used
-            self.limit = self.used + self.budget.remaining
+        self.limit = self.info.get("hitsLimit", self.limit)
+        self.used = max(self.used, self.info.get("hitsToday", 0))
         logger.info("CricketData endpoint=%s offset=%s totalRows=%s hitsToday=%s hitsLimit=%s credits=%s",
                     endpoint, params.get("offset"), number(info.get("totalRows")),
                     self.used, self.limit, self.info.get("credits"))
@@ -177,12 +149,7 @@ class CricketFeed:
         except AppException as exc:
             logger.warning("CricketData endpoint=%s error=%s", endpoint, exc.message_code)
             if exc.message_code == "ERR_CRICKET_PROVIDER_QUOTA":
-                reason = " ".join(str(payload.get(k) or "") for k in ("reason", "message", "error")).lower()
-                if reservation and ("daily" in reason or self.info.get("hitsToday", 0) >= 100):
-                    self.budget.reconcile(reservation, None, None, exhausted=True)
-                    self.limit = self.used + self.budget.remaining
-                else:
-                    self.retry_at = self.reset
+                self.retry_at = self.reset
             raise
         return payload, info
 
