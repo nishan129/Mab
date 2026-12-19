@@ -1,6 +1,7 @@
-# MAB Gaming Backend
 
-## Lottery settlement on serverless deployments
+# SAT Gaming Backend 
+
+## Lottery settlement on serverless deployments.
 
 Expired lottery periods settle lazily when the current period, history, or bet endpoint is
 called. The database row lock and settled status keep retries from paying a period twice.
