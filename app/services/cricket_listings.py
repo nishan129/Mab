@@ -1,5 +1,6 @@
 """Read-only CricketData listings. The settlement worker owns persisted matches."""
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -186,6 +187,52 @@ class MatchListings:
             error = self.current.error or self.archive.error
             matches = self.views[tab]
             return {"matches": matches, "total": len(matches), "stale": bool(error), "error": error}
+
+
+def _innings(sides):
+    """Recover the provider's score fields from persisted innings strings."""
+    for team in sides:
+        for n, innings in enumerate((team["score"] or "").split(" & "), 1):
+            parsed = re.fullmatch(r"(\d+)/(\d+)(?: \((\d+(?:\.\d+)?) ov\))?", innings)
+            if parsed:
+                runs, wickets, overs = parsed.groups()
+                yield dict(inning=f"{team['name']} Inning {n}", r=int(runs), w=int(wickets),
+                           o=float(overs) if overs else None)
+
+
+def stored_listings(db, tab: str) -> Row:
+    """Reuse worker data across processes without spending provider hits per visitor."""
+    now = now_utc()
+    today = now.astimezone(CRICKET_LOCAL_TZ).date()
+    matches = []
+    error = None
+    rows = CricketService.get_matches(db)
+    if not rows:
+        error = "Waiting for the first CricketData fixture sync."
+    for row in rows:
+        start = datetime.fromisoformat(row["scheduledAt"]) if row["scheduledAt"] else None
+        day = (start.astimezone(CRICKET_LOCAL_TZ).date() - today).days if start else None
+        live = row["isLive"]
+        ended = row["category"] == "COMPLETED"
+        if not (tab == "all" or (tab == "live" and live) or (tab == "completed" and ended)
+                or (tab == "today" and day == 0) or (tab == "tomorrow" and day == 1)):
+            continue
+        if live and (not row["lastUpdatedAt"] or now - datetime.fromisoformat(row["lastUpdatedAt"])
+                     >= timedelta(seconds=60) or row["statusText"].startswith("Live provider update delayed")):
+            error = "Live scores delayed. Showing the last recorded scores."
+        sides = [row["home"], row["away"]]
+        matches.append(dict(
+            id=row["id"].removeprefix(PROVIDER_MATCH_PREFIX), localId=row["id"],
+            name=row["tournament"], venue=row["stadium"], status=row["statusText"],
+            dateTimeGMT=row["scheduledAt"], dateTimeIST=start.astimezone(CRICKET_LOCAL_TZ).isoformat() if start else None,
+            teams=[s["name"] for s in sides],
+            teamInfo=[dict(name=s["name"], shortname=s["code"], img=s["logo"]) for s in sides],
+            score=list(_innings(sides)),
+            matchStarted=live or ended, matchEnded=ended,
+            **{k: row[k] for k in ("matchType", "home", "away", "category", "startTime")}
+        ))
+    matches.sort(key=lambda item: item["dateTimeGMT"] or "~")
+    return dict(matches=matches, total=len(matches), stale=bool(error), error=error)
 
 
 listings = MatchListings()

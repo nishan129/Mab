@@ -47,11 +47,14 @@ def feed(monkeypatch, db_session):
         calls = []
         pages = {}
         details = {}
+        scoreboard = []
 
         def get(self, url, params):
             endpoint = url.rsplit("/", 1)[-1]
             key = params.get("offset", params.get("id"))
             self.calls.append((endpoint, key))
+            if endpoint == "cricScore":
+                return page(self.scoreboard, used=len(self.calls), limit=100)
             if endpoint == "currentMatches":
                 result = self.pages[key]
             else:
@@ -67,6 +70,7 @@ def feed(monkeypatch, db_session):
             return CricketService.sync_live_matches(db_session)
 
     fake = Feed()
+    monkeypatch.setattr(settings, "CRICKET_LOW_QUOTA_MODE", False)
     monkeypatch.setattr(settings, "CRICKET_API_KEY", "local-fixture-only")
     monkeypatch.setattr(settings, "CRICKET_SYNC_INTERVAL_SECONDS", 1800)
     monkeypatch.setattr(settings, "CRICKET_LIVE_SYNC_INTERVAL_SECONDS", 15)
@@ -154,6 +158,79 @@ def test_live_refresh_does_not_fetch_fixture_pages_or_miss_other_matches(feed, d
     assert result["matches"][0]["home"]["score"] == "121/3 (16 ov)"
     assert db_session.get(CricketMatch, "cric_api_live").home_score == "121/3 (16 ov)"
     assert db_session.get(CricketMatch, "cric_api_later").category == "UPCOMING"
+
+
+def test_exchange_live_batch_keeps_prices_fresh_until_quota_backoff(feed, db_session, monkeypatch):
+    from decimal import Decimal
+    from app.services import cricket_exchange_service as exchange
+
+    monkeypatch.setattr(settings, "EXCHANGE_BETTING_ENABLED", True)
+    monkeypatch.setattr(settings, "CRICKET_MATCH_ODDS", {
+        team: (Decimal("1.90"), Decimal("2.00")) for team in ("IND", "AUS")
+    })
+    monkeypatch.setattr(exchange, "now", lambda: cricket_live_mixin.datetime.now(timezone.utc))
+    fixtures = [game(str(i)) for i in range(15)]
+    feed.pages[0] = page(fixtures, used=40, limit=100)
+    assert feed.run()["nextSyncInSeconds"] == 15
+
+    def status():
+        return next(m["status"] for m in exchange.ensure_markets(db_session, "14")
+                    if m["marketType"] == "MATCH_WINNER")
+
+    for _ in range(5):
+        tick = feed.run(15)
+        assert tick["nextSyncInSeconds"] == 15 and tick["pagesFetched"] == 1
+        assert tick["feedComplete"] is None
+        assert status() == "OPEN"
+    assert feed.calls == [("currentMatches", 0)] * 6
+    feed.pages[0] = page(fixtures, used=50, limit=100)
+    assert feed.run(15)["nextSyncInSeconds"] > 60
+    assert feed.run(61)["fromCache"]
+    assert status() == "SUSPENDED"
+
+
+def test_small_plan_shared_scores_demand_expiry_and_idle(feed, db_session, monkeypatch):
+    from decimal import Decimal
+    from app.services import cricket_exchange_service as exchange, cricket_listings
+
+    monkeypatch.setattr(settings, "CRICKET_LOW_QUOTA_MODE", True)
+    monkeypatch.setattr(settings, "CRICKET_QUOTA_RESERVE", 5)
+    monkeypatch.setattr(settings, "CRICKET_SCORE_POLL_SECONDS", 45)
+    monkeypatch.setattr(settings, "EXCHANGE_BETTING_ENABLED", True)
+    monkeypatch.setattr(settings, "CRICKET_MATCH_ODDS", {
+        team: (Decimal("1.90"), Decimal("2.00")) for team in ("IND", "AUS")
+    })
+    clock = lambda: cricket_live_mixin.datetime.now(timezone.utc)
+    monkeypatch.setattr(exchange, "now", clock)
+    monkeypatch.setattr(cricket_listings, "now_utc", clock)
+    feed.pages[0] = page([game("a"), game("b")], used=50, limit=100)
+    feed.run()
+    feed.run(600)
+    assert len(feed.calls) == 1
+
+    def status(key):
+        return next(m["status"] for m in exchange.ensure_markets(db_session, key)
+                    if m["marketType"] == "MATCH_WINNER")
+
+    assert status("a") == "SUSPENDED"
+    db_session.commit()
+    feed.scoreboard = [dict(id=k, ms="live", status="India batting", t1="Australia [AUS]",
+                            t2="India [IND]", t1s="", t2s="98/3 (12.1)") for k in ("a", "b")]
+    assert feed.run(10)["nextSyncInSeconds"] == 45
+    assert status("a") == status("b") == "OPEN"
+    db_session.commit()
+    assert feed.calls == [("currentMatches", 0), ("cricScore", None)]
+    for tab in ("today", "live", "all"):
+        rows = cricket_listings.stored_listings(db_session, tab)
+        assert rows["total"] == 2 and not rows["stale"]
+        assert rows["matches"][0]["home"]["score"].startswith("98/3")
+        assert rows["matches"][0]["score"][0]["r"] == 98
+    assert len(feed.calls) == 2
+    feed.scoreboard[0]["ms"] = "unknown"
+    feed.run(45)
+    feed.run(16)
+    assert status("a") == "SUSPENDED" and status("b") == "OPEN"
+    assert cricket_listings.stored_listings(db_session, "live")["stale"]
 
 
 def test_refresh_wakes_for_a_fixture_before_the_next_discovery(feed, db_session):

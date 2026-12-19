@@ -17,7 +17,7 @@ from app.config import settings
 from app.core.exceptions import AppException
 from app.models.cricket import CricketMatch, CricketProviderSyncState
 from app.services import cricket_results as results
-from app.services.cricket_feed import CricketFeed
+from app.services.cricket_feed import CricketFeed, freshness_seconds
 from app.services.cricket_exchange import cached_ratings_map
 
 
@@ -30,6 +30,28 @@ _HTTP = httpx.Client(timeout=httpx.Timeout(8.0, connect=4.0),
 
 
 class CricketLiveMixin:
+    @staticmethod
+    def _discovery_interval():
+        return timedelta(seconds=max(21600 if settings.CRICKET_LOW_QUOTA_MODE else 30,
+                                     settings.CRICKET_SYNC_INTERVAL_SECONDS))
+
+    @staticmethod
+    def _live_demand(session, now):
+        # Market GETs refresh selection quotes, including on suspended markets.
+        # This signal is shared by all API instances and never updates a match's age.
+        from app.models.cricket_exchange import Market, Selection
+        return settings.EXCHANGE_BETTING_ENABLED and session.scalar(
+            select(Market.id).join(Selection, Selection.market_id == Market.id)
+            .join(CricketMatch, CricketMatch.id == Market.match_id)
+            .where(Market.market_type == "MATCH_WINNER", Market.status.in_(("OPEN", "SUSPENDED")),
+                   CricketMatch.is_completed.is_not(True),
+                   or_(CricketMatch.is_live.is_(True), CricketMatch.scheduled_at.between(
+                       now - timedelta(hours=1), now)),
+                   Selection.updated_at >= now.replace(tzinfo=timezone.utc)
+                   - timedelta(seconds=settings.CRICKET_SCORE_POLL_SECONDS + 5))
+            .limit(1)
+        ) is not None
+
     # ------------------------------------------------------------------ scoring / results
     @staticmethod
     def _score_for(team_name: str, score_items: Any, team_code: str = "") -> str:
@@ -74,9 +96,18 @@ class CricketLiveMixin:
             session.rollback()
             return None, retry
 
+        if (settings.CRICKET_LOW_QUOTA_MODE and state.last_discovery_at
+                and now - state.last_discovery_at < cls._discovery_interval()
+                and not cls._live_demand(session, now)):
+            session.rollback()
+            return None, 10  # Check for viewers locally. No provider request.
+
         same_day = state.last_sync_at and state.last_sync_at.date() == now.date()
+        from app.services.cricket_key_usage import KeyBudget
+        keys = settings.cricket_worker_keys()
         feed = CricketFeed(cls._provider_get, now, state.hits_today if same_day else None,
-                           state.hits_limit if same_day else None)
+                           state.hits_limit if same_day else None,
+                           budget=KeyBudget(session.get_bind(), keys) if keys else None)
         last_discovery = state.last_discovery_at
         state.last_sync_at = now
         # A crashed claimant releases the slot after the bounded batch's request budget.
@@ -96,11 +127,17 @@ class CricketLiveMixin:
             return 1  # A newer claimant owns the schedule.
         if feed.pages:
             state.last_discovery_at = feed.now
-        next_discovery = (state.last_discovery_at or feed.now) + timedelta(
-            seconds=max(30, settings.CRICKET_SYNC_INTERVAL_SECONDS))
+        next_discovery = (state.last_discovery_at or feed.now) + cls._discovery_interval()
         next_tick = next_discovery
-        if settings.CRICKET_MAX_DETAIL_LOOKUPS:
-            if cls._refresh_candidates(session, feed.now).first():
+        live = False
+        if settings.CRICKET_LOW_QUOTA_MODE:
+            live = True  # The demand gate above handles idle periods.
+            next_tick = min(next_tick, feed.now + timedelta(seconds=settings.CRICKET_SCORE_POLL_SECONDS))
+        elif settings.CRICKET_MAX_DETAIL_LOOKUPS:
+            candidates = cls._refresh_candidates(session, feed.now)
+            if candidates.first():
+                live = (settings.EXCHANGE_BETTING_ENABLED and
+                        candidates.filter(CricketMatch.is_live.is_(True)).first() is not None)
                 next_tick = min(next_tick, feed.now + timedelta(seconds=settings.CRICKET_LIVE_SYNC_INTERVAL_SECONDS))
             else:
                 # An idle worker can enter the live refresh window between discoveries.
@@ -113,7 +150,7 @@ class CricketLiveMixin:
                 ).order_by(CricketMatch.scheduled_at).limit(1))
                 if kickoff:
                     next_tick = kickoff - lead
-        state.next_sync_at = feed.next_allowed(next_tick)
+        state.next_sync_at = feed.next_allowed(next_tick, live=live)
         state.hits_today, state.hits_limit = feed.used, feed.limit
         retry = max(1, math.ceil((state.next_sync_at - feed.now).total_seconds()))
         verify_leadership_epoch(session, leadership)
@@ -128,7 +165,7 @@ class CricketLiveMixin:
     def _to_match_dict(cls, match: CricketMatch, *, category: Optional[str] = None) -> Dict[str, Any]:
         category = category or cls._match_category(match)
         scheduled = match.scheduled_at.replace(tzinfo=timezone.utc) if match.scheduled_at else None
-        stale_after = max(60, settings.CRICKET_LIVE_SYNC_INTERVAL_SECONDS * 4)
+        stale_after = freshness_seconds()
         stale = category == "LIVE" and (
             match.category == "STALE" or
             (match.updated_at and datetime.utcnow() - match.updated_at > timedelta(seconds=stale_after))
@@ -335,13 +372,24 @@ class CricketLiveMixin:
         if seen is not None:
             query = query.filter(CricketMatch.is_live.is_(True), ~CricketMatch.id.in_(seen))
         query = query.order_by(CricketMatch.updated_at.asc(), CricketMatch.id)
-        if seen is None:
+        compact = seen is None and settings.CRICKET_LOW_QUOTA_MODE
+        bulk = (seen is None and settings.EXCHANGE_BETTING_ENABLED and feed.details_left
+                and query.offset(feed.details_left).first() is not None)
+        if seen is None and not bulk and not compact:
             query = query.limit(feed.details_left)
         candidates = query.with_entities(CricketMatch.id, CricketMatch.external_id).all()
         session.rollback()
 
+        scores = None
+        if compact:
+            scores = feed.scoreboard()
+        elif bulk:
+            wanted = {external_id for _, external_id in candidates if external_id}
+            scores = feed.live_scores(wanted, cls._current_match_list) if wanted else {}
+            logger.info("CricketData live batch requested=%d refreshed=%d calls=%d",
+                        len(wanted), len(scores), feed.calls)
         for match_id, external_id in candidates:
-            detail = feed.detail(external_id)
+            detail = scores.get(external_id) if scores is not None else feed.detail(external_id)
             if not detail and seen is None:
                 continue  # Failed refreshes never count as discovery misses.
             try:
@@ -350,6 +398,11 @@ class CricketLiveMixin:
                     session.rollback()
                     continue
                 verify_leadership_epoch(session, leadership)
+                if compact:
+                    detail = feed.score_detail(detail, match)
+                    if not detail:
+                        session.rollback()
+                        continue
                 if not detail:
                     if not match.is_live or match.category == "STALE":
                         session.rollback()
@@ -386,7 +439,7 @@ class CricketLiveMixin:
 
     @classmethod
     def sync_live_matches(cls, session, leadership=None) -> Dict[str, Any]:
-        if not settings.CRICKET_API_KEY.strip():
+        if not settings.cricket_worker_configured:
             raise AppException(status=503, message="Live cricket data is not configured. Set CRICKET_API_KEY to enable provider sync.",
                                message_code="ERR_CRICKET_PROVIDER_UNCONFIGURED")
 
@@ -397,7 +450,7 @@ class CricketLiveMixin:
             retry = previous
             message = "Cooldown active. Showing saved matches."
         else:
-            due = previous is None or feed.now - previous >= timedelta(seconds=max(30, settings.CRICKET_SYNC_INTERVAL_SECONDS))
+            due = previous is None or feed.now - previous >= cls._discovery_interval()
             try:
                 if due:
                     complete = cls._discover_fixtures(session, feed, changed, settlements, leadership)
@@ -405,7 +458,7 @@ class CricketLiveMixin:
                     cls._refresh_scores(session, feed, changed, settlements, leadership)
             except AppException:
                 session.rollback()
-                feed.retry_at = feed.now + timedelta(seconds=60)
+                feed.retry_at = feed.retry_at or feed.now + timedelta(seconds=60)
                 cls._finish_sync_slot(session, feed, leadership)
                 raise
             retry = cls._finish_sync_slot(session, feed, leadership)
@@ -423,7 +476,7 @@ class CricketLiveMixin:
             "syncedCount": session.query(CricketMatch).filter(CricketMatch.id.like(f"{PROVIDER_MATCH_PREFIX}%")).count(),
             "updatedCount": len(changed), "matches": changed, "settlements": settlements,
             "providerInfo": feed.info if feed else None,
-            "feedComplete": complete, "pagesFetched": feed.pages if feed else 0,
-            "fromCache": feed is None or (feed.blocked and not feed.pages and not changed),
+            "feedComplete": complete, "pagesFetched": feed.pages + feed.live_pages if feed else 0,
+            "fromCache": feed is None or (feed.blocked and not feed.pages and not feed.live_pages and not changed),
             "nextSyncInSeconds": retry, "message": message,
         }

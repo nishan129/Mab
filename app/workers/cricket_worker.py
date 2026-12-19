@@ -80,8 +80,9 @@ async def run():
                             "cricket_leadership_epoch": float(leadership.epoch),
                             "cricket_oldest_pending_age_seconds": max(0.0, (datetime.utcnow() - oldest).total_seconds()) if oldest else 0.0})
                         wait_for = int(result.get("nextSyncInSeconds", interval))
-                        logger.info("cricket sync duration=%.3fs updated=%d settlements=%d", duration,
-                                    result.get("updatedCount", 0), len(result.get("settlements", [])))
+                        logger.info("cricket sync duration=%.3fs updated=%d settlements=%d next_sync_seconds=%d result=%s",
+                                    duration, result.get("updatedCount", 0),
+                                    len(result.get("settlements", [])), wait_for, result.get("message"))
                         for match in result.get("matches", []):
                             await ws_manager.broadcast_json({"code": "CRICKET_MATCH_UPDATED", "data": {"match": match}})
                         for event in result.get("settlements", []):
