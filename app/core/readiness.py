@@ -31,6 +31,8 @@ async def readiness_response(redis, database_check: Callable[[], None]):
     if redis is None:
         return _unavailable("redis")
     workers = list(dict.fromkeys(settings.READINESS_REQUIRED_WORKERS))
+    if settings.MINI_ROULETTE_WAGERING_ENABLED and "mini_roulette" not in workers:
+        workers.append("mini_roulette")
 
     async def check_redis():
         if not await redis.ping():

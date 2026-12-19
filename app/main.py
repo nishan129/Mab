@@ -36,6 +36,7 @@ from app.api.v1.lottery import router as lottery_router
 from app.api.v1.activity import router as activity_router
 from app.api.v1.promotion import router as promotion_router
 from app.api.v1.live_wins import router as live_wins_router
+from app.api.v1.mini_roulette import router as mini_roulette_router
 from app.websocket.endpoint import router as ws_router, ticket_router as ws_ticket_router
 from app.services.lottery_service import LotteryService
 from app.services.cricket_service import CricketService
@@ -245,6 +246,7 @@ app.include_router(lottery_router)
 app.include_router(activity_router)
 app.include_router(promotion_router)
 app.include_router(live_wins_router)
+app.include_router(mini_roulette_router)
 app.include_router(aviator_router)
 app.include_router(ws_ticket_router)
 mount_api_websocket_routes(app)

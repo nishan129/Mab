@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 480">
+  <defs>
+    <radialGradient id="felt"><stop stop-color="#07934c"/><stop offset="1" stop-color="#004c2d"/></radialGradient>
+    <radialGradient id="rim"><stop stop-color="#d7c08a"/><stop offset=".78" stop-color="#846037"/><stop offset="1" stop-color="#302317"/></radialGradient>
+    <linearGradient id="red"><stop stop-color="#ff3150"/><stop offset="1" stop-color="#bb062f"/></linearGradient>
+  </defs>
+  <rect width="720" height="480" rx="48" fill="url(#felt)"/>
+  <circle cx="260" cy="240" r="190" fill="#031b11" opacity=".5"/>
+  <circle cx="255" cy="224" r="177" fill="url(#rim)" stroke="#f1d18c" stroke-width="8"/>
+  <circle cx="255" cy="224" r="153" fill="#0c0c0e" stroke="#d2ac6b" stroke-width="3"/>
+  <g font-family="system-ui, sans-serif" font-weight="800" text-anchor="middle" font-size="29" fill="white">
+    <path d="M255 75a149 149 0 0 1 74 20l-74 129z" fill="url(#red)"/><text x="290" y="123">5</text>
+    <path d="M329 95a149 149 0 0 1 54 54l-128 75z" fill="#111"/><text x="345" y="145">4</text>
+    <path d="M383 149a149 149 0 0 1 20 75h-148z" fill="url(#red)"/><text x="381" y="207">10</text>
+    <path d="M403 224a149 149 0 0 1-20 74l-128-74z" fill="#111"/><text x="380" y="270">6</text>
+    <path d="M383 298a149 149 0 0 1-54 54l-74-128z" fill="url(#red)"/><text x="341" y="337">12</text>
+    <path d="M329 352a149 149 0 0 1-74 21V224z" fill="#111"/><text x="290" y="357">2</text>
+    <path d="M255 373a149 149 0 0 1-74-21l74-128z" fill="url(#red)"/><text x="217" y="357">8</text>
+    <path d="M181 352a149 149 0 0 1-54-54l128-74z" fill="#111"/><text x="163" y="326">7</text>
+    <path d="M127 298a149 149 0 0 1-20-74h148z" fill="url(#red)"/><text x="129" y="268">3</text>
+    <path d="M107 224a149 149 0 0 1 20-75l128 75z" fill="#111"/><text x="130" y="186">11</text>
+    <path d="M127 149a149 149 0 0 1 54-54l74 129z" fill="url(#red)"/><text x="171" y="123">1</text>
+    <path d="M181 95a149 149 0 0 1 74-20v149z" fill="#111"/><text x="217" y="92">9</text>
+  </g>
+  <circle cx="255" cy="224" r="64" fill="#e6d8dc" stroke="#fff3d0" stroke-width="6"/>
+  <circle cx="255" cy="224" r="8" fill="#161616"/>
+  <text x="493" y="215" font-family="system-ui,sans-serif" font-size="36" font-weight="900" fill="#fff">MINI</text>
+  <text x="493" y="260" font-family="system-ui,sans-serif" font-size="36" font-weight="900" fill="#ffe08a">ROULETTE</text>
+  <circle cx="500" cy="324" r="19" fill="#ffdc47" stroke="#fff3ac" stroke-width="6"/>
+</svg>

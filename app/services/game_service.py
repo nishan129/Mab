@@ -35,6 +35,7 @@ class GameService:
         created = 0
         catalog = dict(GAME_DURATIONS)
         catalog["aviator"] = 0
+        catalog["mini_roulette"] = 0
         for game_id, duration in catalog.items():
             if game_id == "aviator":
                 desired = {"name": "Aviator", "provider": "INTERNAL", "category": "CRASH",
@@ -54,6 +55,26 @@ class GameService:
                             raise
                 for field, value in desired.items(): setattr(game, field, value)
                 if not game.icon_url: game.icon_url = "/images/games/Aviator.webp"
+                continue
+            if game_id == "mini_roulette":
+                desired = {"name": "Mini Roulette", "provider": "INTERNAL", "category": "TABLE",
+                    "is_hot": False, "is_new": True, "min_bet": 1, "max_bet": 10000,
+                    "rtp": 97.0, "status": "ACTIVE"}
+                game = session.get(Game, game_id)
+                if game is None:
+                    game = Game(id=game_id, icon_url="/images/games/mini-roulette.svg", **desired)
+                    try:
+                        with session.begin_nested():
+                            session.add(game)
+                            session.flush()
+                        created += 1
+                    except IntegrityError:
+                        game = session.get(Game, game_id)
+                        if game is None:
+                            raise
+                for field, value in desired.items(): setattr(game, field, value)
+                if not game.icon_url or game.icon_url.endswith("/mini-roulette.webp"):
+                    game.icon_url = "/images/games/mini-roulette.svg"
                 continue
             minutes, seconds = divmod(duration, 60)
             cadence = f"{seconds} sec" if seconds else f"{minutes} min"

@@ -1,0 +1,161 @@
+from __future__ import annotations
+
+import re
+from datetime import datetime
+
+from fastapi import APIRouter, Depends, Header, Query
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.config import settings
+from app.core.dependencies import get_current_user
+from app.core.exceptions import AppException
+from app.core.compliance_guard import compliance_guard
+from app.database import get_db
+from app.models.mini_roulette import MiniRouletteRound
+from app.models.user import User
+from app.models.wallet import Wallet
+from app.schemas.common import success_response
+from app.services.mini_roulette_rules import CHIPS, CONFIG, CONFIG_HASH, MAX_BET_MINOR, MIN_BET_MINOR
+from app.services.mini_roulette_service import (commitment_view, create_commitment, round_view,
+                                                refund_reviewed_round, settle_accepted_round, submit_spin)
+
+router = APIRouter(prefix="/api/v1/mini-roulette", tags=["Mini Roulette"])
+
+
+def _eligible(user: User, db: Session) -> None:
+    if user.is_guest or user.status != "ACTIVE" or not user.age_verified:
+        raise AppException(status=403, message="This account cannot use Mini Roulette.", message_code="MR_ACCOUNT_INELIGIBLE")
+    compliance_guard.verify_jurisdiction(user.state)
+    compliance_guard.check_self_exclusion(db, user.id)
+
+
+def _round_for_user(db: Session, user_id: int, round_id: str) -> MiniRouletteRound:
+    row = db.scalar(select(MiniRouletteRound).where(
+        MiniRouletteRound.id == round_id, MiniRouletteRound.user_id == user_id))
+    if row is None:
+        raise AppException(status=404, message="Roulette round not found.", message_code="MR_ROUND_NOT_FOUND")
+    return row
+
+
+class SpinRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    round_id: str = Field(min_length=36, max_length=36)
+    commitment_id: str = Field(min_length=36, max_length=36)
+    client_seed: str = Field(min_length=16, max_length=128)
+    bets: list[dict] = Field(min_length=1, max_length=39)
+
+
+class RefundRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field(min_length=1, max_length=500)
+
+
+@router.get("/config")
+def game_config():
+    return success_response({**CONFIG, "config_hash": CONFIG_HASH,
+        "wagering_enabled": settings.MINI_ROULETTE_WAGERING_ENABLED,
+        "availability": "OPEN" if settings.MINI_ROULETTE_WAGERING_ENABLED else "PAUSED"})
+
+
+@router.get("/state")
+def game_state(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _eligible(user, db)
+    wallet = db.scalar(select(Wallet).where(Wallet.user_id == user.id))
+    active = db.scalar(select(MiniRouletteRound).where(MiniRouletteRound.user_id == user.id,
+        MiniRouletteRound.status.in_(("COMMITTED", "ACCEPTED", "REVIEW_REQUIRED"))).order_by(MiniRouletteRound.created_at.desc()))
+    if active and active.status == "COMMITTED" and active.commitment_expires_at and active.commitment_expires_at <= datetime.utcnow():
+        active.status = "EXPIRED"
+        db.commit()
+        active = None
+    if active and active.status == "ACCEPTED":
+        settle_accepted_round(active.id, db)
+        db.expire_all()
+        refreshed = _round_for_user(db, user.id, active.id)
+        active = refreshed if refreshed.status in {"COMMITTED", "ACCEPTED", "REVIEW_REQUIRED"} else None
+    history = db.scalars(select(MiniRouletteRound).where(MiniRouletteRound.user_id == user.id,
+        MiniRouletteRound.status.in_(("SETTLED", "REFUNDED"))).order_by(
+            MiniRouletteRound.created_at.desc(), MiniRouletteRound.id.desc()).limit(20)).all()
+    return success_response({"game_id": "mini_roulette", "wagering_enabled": settings.MINI_ROULETTE_WAGERING_ENABLED,
+        "currency": "INR", "cash_balance": str(wallet.cash_balance) if wallet else "0.00",
+        "wallet_version": wallet.balance_version if wallet else 0,
+        "active_round": round_view(active) if active else None,
+        "history": [round_view(row) for row in history]})
+
+
+@router.post("/commitments")
+def issue_commitment(*, idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128),
+                     user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _eligible(user, db)
+    if not settings.MINI_ROULETTE_WAGERING_ENABLED:
+        raise AppException(status=503, message="Mini Roulette is not accepting spins yet.", message_code="MR_WAGERING_PAUSED")
+    return success_response(create_commitment(db, user_id=user.id, idempotency_key=idempotency_key))
+
+
+@router.get("/rounds/active")
+def active_round(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _eligible(user, db)
+    row = db.scalar(select(MiniRouletteRound).where(MiniRouletteRound.user_id == user.id,
+        MiniRouletteRound.status.in_(("COMMITTED", "ACCEPTED", "REVIEW_REQUIRED"))).order_by(MiniRouletteRound.created_at.desc()))
+    if row is None:
+        return success_response({"round": None})
+    if row.status == "ACCEPTED":
+        settle_accepted_round(row.id, db)
+        db.expire_all()
+        row = _round_for_user(db, user.id, row.id)
+        if row.status not in {"COMMITTED", "ACCEPTED", "REVIEW_REQUIRED"}:
+            return success_response({"round": None})
+    return success_response({"round": commitment_view(row) if row.status == "COMMITTED" else round_view(row)})
+
+
+@router.post("/spins")
+def spin(request: SpinRequest, idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128),
+         user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _eligible(user, db)
+    result = submit_spin(db, user_id=user.id, round_id=request.round_id, commitment_id=request.commitment_id,
+        client_seed=request.client_seed, bets=request.bets, idempotency_key=idempotency_key)
+    return success_response(result)
+
+
+@router.get("/rounds/{round_id}")
+def get_round(round_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _eligible(user, db)
+    row = _round_for_user(db, user.id, round_id)
+    if row.status == "ACCEPTED":
+        settle_accepted_round(row.id, db)
+        db.expire_all()
+        row = _round_for_user(db, user.id, round_id)
+    return success_response(round_view(row))
+
+
+@router.get("/rounds/{round_id}/proof")
+def get_proof(round_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _eligible(user, db)
+    row = _round_for_user(db, user.id, round_id)
+    if row.status != "SETTLED" or not row.rng_receipt:
+        raise AppException(status=409, message="The roulette fairness receipt is not ready yet.", message_code="MR_PROOF_PENDING")
+    return success_response(row.rng_receipt)
+
+
+@router.post("/admin/rounds/{round_id}/refund")
+def refund_round(round_id: str, request: RefundRequest,
+                 idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128),
+                 user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if user.role != "ADMIN":
+        raise AppException(status=403, message="Administrator access is required.", message_code="ERR_FORBIDDEN")
+    row = refund_reviewed_round(db, round_id=round_id, operator_user_id=user.id,
+        reason=request.reason, idempotency_key=idempotency_key)
+    return success_response(round_view(row))
+
+
+@router.get("/admin/review-queue")
+def review_queue(limit: int = Query(default=50, ge=1, le=100),
+                 user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if user.role != "ADMIN":
+        raise AppException(status=403, message="Administrator access is required.", message_code="ERR_FORBIDDEN")
+    rows = db.scalars(select(MiniRouletteRound).where(
+        MiniRouletteRound.status == "REVIEW_REQUIRED").order_by(
+            MiniRouletteRound.accepted_at.asc(), MiniRouletteRound.id.asc()).limit(limit)).all()
+    return success_response({"rounds": [{**round_view(row), "userId": row.user_id,
+        "walletHoldId": row.wallet_hold_id} for row in rows]})

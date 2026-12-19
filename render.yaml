@@ -35,6 +35,37 @@ services:
         sync: false
       - key: SENTRY_DSN
         sync: false
+      - key: MINI_ROULETTE_WAGERING_ENABLED
+        value: "false"
+      - key: MINI_ROULETTE_RNG_URL
+        value: http://sat-mini-roulette-rng:10000
+      - key: MINI_ROULETTE_RNG_SERVICE_TOKEN
+        sync: false
+      - key: MINI_ROULETTE_RNG_PUBLIC_KEY
+        sync: false
+      - key: OUTBOX_MINI_ROULETTE_ENABLED
+        value: "false"
+
+  - type: pserv
+    name: sat-mini-roulette-rng
+    runtime: docker
+    region: singapore
+    plan: 0.5c-512mb
+    dockerfilePath: ./services/mini_roulette_rng/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      # Provision a PostgreSQL database dedicated to RNG receipts and encrypted server seeds.
+      - key: MINI_ROULETTE_RNG_DATABASE_URL
+        sync: false
+      - key: MINI_ROULETTE_RNG_SERVICE_TOKEN
+        sync: false
+      - key: MINI_ROULETTE_RNG_SIGNING_KEY
+        sync: false
+      - key: MINI_ROULETTE_RNG_ENCRYPTION_KEY
+        sync: false
 
   - type: web
     name: sat-ws-gateway
@@ -160,6 +191,36 @@ services:
       - key: TURNSTILE_SECRET_KEY
         sync: false
       - key: BACKEND_CORS_ORIGINS
+        sync: false
+      - key: SENTRY_DSN
+        sync: false
+
+  - type: worker
+    name: sat-mini-roulette-worker
+    runtime: docker
+    region: singapore
+    plan: 0.5c-512mb
+    numInstances: 1
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: python -m app.workers.mini_roulette_worker
+    envVars:
+      - fromGroup: sat-mini-roulette-worker-config
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: SECRET_KEY
+        sync: false
+      - key: TURNSTILE_SECRET_KEY
+        sync: false
+      - key: BACKEND_CORS_ORIGINS
+        sync: false
+      - key: MINI_ROULETTE_RNG_URL
+        value: http://sat-mini-roulette-rng:10000
+      - key: MINI_ROULETTE_RNG_SERVICE_TOKEN
+        sync: false
+      - key: MINI_ROULETTE_RNG_PUBLIC_KEY
         sync: false
       - key: SENTRY_DSN
         sync: false
@@ -338,6 +399,27 @@ envVarGroups:
         value: legacy
       - key: AVIATOR_IDEMPOTENCY_ENABLED
         value: "false"
+      - key: MINI_ROULETTE_WAGERING_ENABLED
+        value: "false"
+      - key: OUTBOX_MINI_ROULETTE_ENABLED
+        value: "false"
+
+  - name: sat-mini-roulette-worker-config
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: MINI_ROULETTE_WAGERING_ENABLED
+        value: "false"
+      - key: DB_POOL_SIZE
+        value: "2"
+      - key: DB_MAX_OVERFLOW
+        value: "0"
+      - key: DB_POOL_TIMEOUT
+        value: "10"
+      - key: DB_POOL_PRE_PING
+        value: "true"
+      - key: DB_POOL_RECYCLE
+        value: "1800"
 
   - name: sat-lottery-worker-config
     envVars:

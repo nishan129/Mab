@@ -19,6 +19,7 @@ from app.models.exchange import ExchangeOrder, ExchangeMatch, ExchangeMarketStat
 from app.models.cricket_exchange import Market, MarketEvent, Selection, Wager
 from app.models.aviator import AviatorAction, AviatorRound, AviatorGameState, AviatorBet, AviatorAutoBetSetting
 from app.models.outbox import OutboxEvent
+from app.models.mini_roulette import MiniRouletteRound, MiniRouletteBet, MiniRouletteRoundResolution
 from app.models.leadership import LeadershipEpoch
 from app.models.aviator_redis import (AviatorRedisWallet, AviatorRedisRound, AviatorRedisBet,
     AviatorRedisWalletLedger, AviatorEngineEpoch, AviatorProjectionEvent)
@@ -78,6 +79,9 @@ __all__ = [
     "AviatorBet",
     "AviatorAutoBetSetting",
     "OutboxEvent",
+    "MiniRouletteRound",
+    "MiniRouletteBet",
+    "MiniRouletteRoundResolution",
     "LeadershipEpoch",
     "AviatorRedisWallet",
     "AviatorRedisRound",

@@ -46,6 +46,11 @@ class Settings(BaseSettings):
     AVIATOR_BETTING_SECONDS: int = Field(default=10, ge=1, le=60)
     AVIATOR_MIN_BET: Decimal = Field(default=Decimal("1.00"), ge=1, le=5000)
     AVIATOR_MAX_BET: Decimal = Field(default=Decimal("5000.00"), ge=1, le=5000)
+    MINI_ROULETTE_WAGERING_ENABLED: bool = False
+    MINI_ROULETTE_RNG_URL: str | None = None
+    MINI_ROULETTE_RNG_SERVICE_TOKEN: SecretStr | None = None
+    MINI_ROULETTE_RNG_PUBLIC_KEY: str | None = None
+    OUTBOX_MINI_ROULETTE_ENABLED: bool = False
     EPOCH_ENFORCEMENT_ENABLED: bool = False
     IDEMPOTENCY_ENABLED: bool = False
     IDEMPOTENCY_RETENTION_HOURS: int = 24 * 7
@@ -215,6 +220,15 @@ class Settings(BaseSettings):
     def validate_production_settings(self):
         if self.AVIATOR_MAX_BET < self.AVIATOR_MIN_BET:
             raise ValueError("AVIATOR_MAX_BET must be greater than or equal to AVIATOR_MIN_BET")
+        if self.MINI_ROULETTE_WAGERING_ENABLED and self.ENVIRONMENT.lower() == "production":
+            endpoint = urlsplit(self.MINI_ROULETTE_RNG_URL or "")
+            is_private_render_rng = (endpoint.scheme == "http" and endpoint.hostname == "sat-mini-roulette-rng")
+            if not endpoint.netloc or (endpoint.scheme != "https" and not is_private_render_rng):
+                raise ValueError("Production Mini Roulette requires HTTPS or the private sat-mini-roulette-rng service")
+            if not self.MINI_ROULETTE_RNG_SERVICE_TOKEN or len(self.MINI_ROULETTE_RNG_SERVICE_TOKEN.get_secret_value()) < 32:
+                raise ValueError("Production Mini Roulette requires an RNG service token of at least 32 characters")
+            if not self.MINI_ROULETTE_RNG_PUBLIC_KEY:
+                raise ValueError("Production Mini Roulette requires a pinned RNG signing public key")
         if self.WS_ALLOWED_ORIGINS:
             if set(self.WS_ALLOWED_ORIGINS) != set(self.BACKEND_CORS_ORIGINS):
                 raise ValueError("WS_ALLOWED_ORIGINS must match BACKEND_CORS_ORIGINS")

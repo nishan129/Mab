@@ -18,6 +18,7 @@ const CAT_ICON: Record<string, string> = { ALL: '🎮', HOT: '🔥', LOTTERY: '�
 const getGameImage = (game: GameItem) => {
   const name = game.gameName.toLowerCase();
   const id = game.gameId.toLowerCase();
+  if (id === 'mini_roulette') return '/images/games/mini-roulette.svg';
   if (id.startsWith('wingo_') || name.includes('win go')) return '/images/games/wingo.png';
   if (id.startsWith('5d_') || name.startsWith('5d ')) return '/images/games/5d.png';
   if (id.startsWith('k3_') || name.startsWith('k3 ')) return '/images/games/k3.png';
@@ -73,6 +74,7 @@ export const GameGrid: React.FC<GameGridProps> = ({ games, title = 'All games', 
     if (game.category.toUpperCase() === 'LOTTERY' && game.provider.toUpperCase() === 'INTERNAL') {
       return navigate(`/lottery?game=${encodeURIComponent(game.gameId)}`);
     }
+    if (game.gameId.toLowerCase() === 'mini_roulette') return navigate('/mini-roulette');
     if (game.gameId.toLowerCase() === 'aviator') return navigate('/aviator');
     setActiveGame(game);
   };

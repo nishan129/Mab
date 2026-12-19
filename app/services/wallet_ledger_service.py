@@ -222,7 +222,8 @@ class WalletLedgerService:
 
     @staticmethod
     def hold(session: Session, wallet_id: int, amount, idempotency_key: str,
-             field: str = "cash_balance", reference_type=None, reference_id=None) -> dict:
+             field: str = "cash_balance", reference_type=None, reference_id=None,
+             reserve_entry_type: str = WalletEntryType.WITHDRAW_RESERVE.value) -> dict:
         """Reserve stake S by moving it from the spendable field to frozen_game.
 
         For a win, payout P is the gross return (stake plus profit). Settlement
@@ -238,18 +239,25 @@ class WalletLedgerService:
         """
         amount = money(amount)
         wallet = session.execute(select(Wallet).where(Wallet.id == wallet_id).with_for_update()).scalars().one()
-        digest = _digest({"op": "hold", "amount": str(amount), "field": field,
-            "reference_type": reference_type, "reference_id": reference_id})
+        digest_payload = {"op": "hold", "amount": str(amount), "field": field,
+            "reference_type": reference_type, "reference_id": reference_id}
+        # Keep the historical digest for existing wallet holds; only new callers
+        # selecting a distinct reservation ledger type include it in the fingerprint.
+        if reserve_entry_type != WalletEntryType.WITHDRAW_RESERVE.value:
+            digest_payload["reserve_entry_type"] = reserve_entry_type
+        digest = _digest(digest_payload)
         existing = session.execute(select(WalletHold).where(WalletHold.wallet_id == wallet_id,
             WalletHold.idempotency_key == idempotency_key)).scalars().first()
         if existing:
             if existing.request_hash != digest:
                 raise BadRequestException("Idempotency key was already used with a different payload")
             return {"hold_id": existing.id, "status": existing.status, "amount": Decimal(existing.amount)}
-        WalletLedgerService.debit(session, wallet_id, field, amount, WalletEntryType.WITHDRAW_RESERVE.value,
+        if reserve_entry_type not in ENTRY_TYPES:
+            raise BadRequestException("Unknown wallet hold entry type")
+        WalletLedgerService.debit(session, wallet_id, field, amount, reserve_entry_type,
             idempotency_key + ":debit", reference_type, reference_id)
         WalletLedgerService.credit(session, wallet_id, "frozen_game", amount,
-            WalletEntryType.WITHDRAW_RESERVE.value, idempotency_key + ":lock", reference_type, reference_id)
+            reserve_entry_type, idempotency_key + ":lock", reference_type, reference_id)
         hold = WalletHold(wallet_id=wallet_id, user_id=wallet.user_id, amount=amount, field=field,
             status="ACTIVE", idempotency_key=idempotency_key, request_hash=digest,
             reference_type=reference_type, reference_id=reference_id)
@@ -261,6 +269,8 @@ class WalletLedgerService:
     def _finish_hold(session: Session, hold_id: int, key: str, settle_as: str | None,
                      payout_field: str = "cash_balance", payout_amount=None,
                      entry_type: str | None = None, settle_amount=None) -> dict:
+        if entry_type is not None and entry_type not in ENTRY_TYPES:
+            raise BadRequestException("Unknown wallet settlement entry type")
         hold = session.execute(select(WalletHold).where(WalletHold.id == hold_id).with_for_update()).scalars().one()
         session.execute(select(Wallet).where(Wallet.id == hold.wallet_id).with_for_update()).scalars().one()
         desired = "RELEASED" if settle_as is None else "SETTLED"
@@ -274,10 +284,11 @@ class WalletLedgerService:
         if hold.status != "ACTIVE":
             raise BadRequestException(f"Cannot {desired.lower()} a {hold.status.lower()} hold")
         if settle_as is None:
+            release_type = entry_type or WalletEntryType.WITHDRAW_RELEASE.value
             WalletLedgerService.debit(session, hold.wallet_id, "frozen_game", hold.amount,
-                WalletEntryType.WITHDRAW_RELEASE.value, key + ":unlock", hold.reference_type, hold.reference_id)
+                release_type, key + ":unlock", hold.reference_type, hold.reference_id)
             WalletLedgerService.credit(session, hold.wallet_id, hold.field, hold.amount,
-                WalletEntryType.WITHDRAW_RELEASE.value, key + ":return", hold.reference_type, hold.reference_id)
+                release_type, key + ":return", hold.reference_type, hold.reference_id)
         else:
             WalletLedgerService.debit(session, hold.wallet_id, "frozen_game", hold.amount,
                 entry_type or WalletEntryType.WITHDRAW_FINALIZE.value, key + ":consume", hold.reference_type, hold.reference_id)
@@ -289,8 +300,9 @@ class WalletLedgerService:
         return {"hold_id": hold.id, "status": desired}
 
     @staticmethod
-    def release(session: Session, hold_id: int, idempotency_key: str) -> dict:
-        return WalletLedgerService._finish_hold(session, hold_id, idempotency_key, None)
+    def release(session: Session, hold_id: int, idempotency_key: str,
+                entry_type: str | None = None) -> dict:
+        return WalletLedgerService._finish_hold(session, hold_id, idempotency_key, None, entry_type=entry_type)
 
     @staticmethod
     def settle(session: Session, hold_id: int, idempotency_key: str, *, as_payout: bool = False,
