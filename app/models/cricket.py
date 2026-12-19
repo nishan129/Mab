@@ -1,5 +1,5 @@
 from datetime import datetime
-from sqlalchemy import Column, Integer, BigInteger, String, Numeric, Float, Boolean, Date, DateTime, ForeignKey, Index, UniqueConstraint, Text
+from sqlalchemy import Column, Integer, BigInteger, String, Numeric, Float, Boolean, DateTime, ForeignKey, Index, UniqueConstraint, Text
 from sqlalchemy.orm import relationship
 from app.database import Base
 
@@ -71,15 +71,6 @@ class CricketFantasySnapshot(Base):
     points_synced_at = Column(DateTime, nullable=True)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
     match = relationship("CricketMatch")
-
-
-class CricketKeyUsage(Base):
-    """Only fingerprints are stored. Rows survive restarts and key reordering."""
-    __tablename__ = "cricket_key_usage"
-    day = Column(Date, primary_key=True)
-    fingerprint = Column(String(64), primary_key=True)
-    hits = Column(Integer, nullable=False, server_default="0")
-    ceiling = Column(Integer, nullable=False, server_default="100")
 
 
 class CricketProviderSyncState(Base):

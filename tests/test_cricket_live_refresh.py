@@ -46,6 +46,7 @@ def test_bulk_live_refresh_stops_after_requested_matches_and_keeps_discovery_sep
 def test_small_plan_protects_last_five_hits_even_without_metadata(monkeypatch):
     monkeypatch.setattr(settings, "CRICKET_LOW_QUOTA_MODE", True)
     monkeypatch.setattr(settings, "CRICKET_QUOTA_RESERVE", 5)
+    monkeypatch.setattr(settings, "CRICKET_DAILY_HIT_LIMIT", 100)
     calls = []
 
     def fetch(url, params):
@@ -56,6 +57,25 @@ def test_small_plan_protects_last_five_hits_even_without_metadata(monkeypatch):
     feed.scoreboard()
     feed.scoreboard()
     assert feed.used == 95 and feed.blocked and len(calls) == 1
+
+
+def test_single_paid_key_uses_1000_hit_allowance(monkeypatch):
+    monkeypatch.setattr(settings, "CRICKET_API_KEY", "synthetic-paid-key")
+    monkeypatch.setattr(settings, "CRICKET_LOW_QUOTA_MODE", True)
+    monkeypatch.setattr(settings, "CRICKET_DAILY_HIT_LIMIT", 1000)
+    monkeypatch.setattr(settings, "CRICKET_QUOTA_RESERVE", 5)
+    calls = []
+
+    def fetch(url, params):
+        calls.append(params["apikey"])
+        return {"status": "success", "data": []}
+
+    feed = CricketFeed(fetch, datetime(2026, 12, 19), 993, None)
+    feed.scoreboard()
+    feed.scoreboard()
+    feed.scoreboard()
+    assert feed.used == 995 and feed.blocked
+    assert calls == ["synthetic-paid-key", "synthetic-paid-key"]
 
 
 def test_bad_compact_scores_cannot_renew_freshness():

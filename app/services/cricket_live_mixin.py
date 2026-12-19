@@ -103,11 +103,8 @@ class CricketLiveMixin:
             return None, 10  # Check for viewers locally. No provider request.
 
         same_day = state.last_sync_at and state.last_sync_at.date() == now.date()
-        from app.services.cricket_key_usage import KeyBudget
-        keys = settings.cricket_worker_keys()
         feed = CricketFeed(cls._provider_get, now, state.hits_today if same_day else None,
-                           state.hits_limit if same_day else None,
-                           budget=KeyBudget(session.get_bind(), keys) if keys else None)
+                           state.hits_limit if same_day else None)
         last_discovery = state.last_discovery_at
         state.last_sync_at = now
         # A crashed claimant releases the slot after the bounded batch's request budget.
@@ -439,7 +436,7 @@ class CricketLiveMixin:
 
     @classmethod
     def sync_live_matches(cls, session, leadership=None) -> Dict[str, Any]:
-        if not settings.cricket_worker_configured:
+        if not settings.CRICKET_API_KEY.strip():
             raise AppException(status=503, message="Live cricket data is not configured. Set CRICKET_API_KEY to enable provider sync.",
                                message_code="ERR_CRICKET_PROVIDER_UNCONFIGURED")
 
