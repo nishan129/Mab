@@ -123,6 +123,11 @@ class Settings(BaseSettings):
                   for i in range(1, 11))
         keys = tuple(dict.fromkeys(value for value in values if value))
         return keys if self.CRICKET_KEY_POOL_AUTHORIZED else keys[:1]
+        if self.CRICKET_KEY_POOL_AUTHORIZED:
+            return keys or ((self.CRICKET_API_KEY.strip(),) if self.CRICKET_API_KEY.strip() else ())
+        legacy = self.CRICKET_API_KEY.strip()
+        # Prefer the existing working credential in single-key mode.
+        return () if legacy else keys[:1]
 
     @property
     def cricket_worker_configured(self) -> bool:
