@@ -24,6 +24,7 @@ from app.models.cricket_exchange import Market, MarketEvent, Selection, Wager
 from app.models.user import User
 from app.models.wallet import Wallet
 from app.services.cricket_demo_service import DEMO_MATCH_ID, _initial_state, _match_view
+from app.services.cricket_feed import freshness_seconds
 from app.services.wallet_ledger_service import WalletLedgerService as Ledger
 
 
@@ -177,7 +178,7 @@ def source_state(db, match_id) -> MatchState:
     if match.match_type.upper() == "TEST":
         teams.append(("DRAW", "Draw"))
     live_until = (match.updated_at or datetime(1970, 1, 1)).replace(tzinfo=timezone.utc) + timedelta(
-        seconds=max(60, settings.CRICKET_LIVE_SYNC_INTERVAL_SECONDS * 4)
+        seconds=freshness_seconds()
     )
     suspended = (
         (match.is_live and now() >= live_until)
@@ -225,7 +226,7 @@ def terms(state: MatchState, kind):
 
 def suspend_closed_markets(db):
     """Sweep open markets in bounded batches. Placement independently enforces the deadline."""
-    stale_before = now() - timedelta(seconds=max(60, settings.CRICKET_LIVE_SYNC_INTERVAL_SECONDS * 4))
+    stale_before = now() - timedelta(seconds=freshness_seconds())
     candidates = (
         select(Market)
         .outerjoin(CricketMatch, CricketMatch.id == Market.match_id)

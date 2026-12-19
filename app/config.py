@@ -106,13 +106,36 @@ class Settings(BaseSettings):
     CRICKET_API_KEY: str = Field(
         default="", validation_alias=AliasChoices("CRICKETDATA_API_KEY", "CRICKET_API_KEY")
     )
+    CRICKET_API_KEY1: SecretStr = SecretStr("")
+    CRICKET_API_KEY2: SecretStr = SecretStr("")
+    CRICKET_API_KEY3: SecretStr = SecretStr("")
+    CRICKET_API_KEY4: SecretStr = SecretStr("")
+    CRICKET_API_KEY5: SecretStr = SecretStr("")
+    CRICKET_API_KEY6: SecretStr = SecretStr("")
+    CRICKET_API_KEY7: SecretStr = SecretStr("")
+    CRICKET_API_KEY8: SecretStr = SecretStr("")
+    CRICKET_API_KEY9: SecretStr = SecretStr("")
+    CRICKET_API_KEY10: SecretStr = SecretStr("")
+    CRICKET_KEY_POOL_AUTHORIZED: bool = False
+
+    def cricket_worker_keys(self) -> tuple[str, ...]:
+        values = (getattr(self, f"CRICKET_API_KEY{i}").get_secret_value().strip()
+                  for i in range(1, 11))
+        keys = tuple(dict.fromkeys(value for value in values if value))
+        return keys if self.CRICKET_KEY_POOL_AUTHORIZED else keys[:1]
+
+    @property
+    def cricket_worker_configured(self) -> bool:
+        return bool(self.cricket_worker_keys() or self.CRICKET_API_KEY.strip())
     # Keep provider usage inside a 100-unit/day plan by default. Raise via env for
     # subscriptions with a larger quota.
     CRICKET_SYNC_INTERVAL_SECONDS: int = 1800
     CRICKET_LIVE_SYNC_INTERVAL_SECONDS: int = Field(15, ge=5)
     CRICKET_MAX_DISCOVERY_PAGES: int = Field(10, ge=1)
     CRICKET_MAX_DETAIL_LOOKUPS: int = Field(5, ge=0)
-    CRICKET_QUOTA_RESERVE: int = Field(50, ge=0)
+    CRICKET_QUOTA_RESERVE: int = Field(5, ge=0)
+    CRICKET_LOW_QUOTA_MODE: bool = False
+    CRICKET_SCORE_POLL_SECONDS: int = Field(45, ge=15, le=50)
     CRICKET_FANTASY_CACHE_SECONDS: int = 7200
     CRICKET_SSE_REDIS_ENABLED: bool = False
     CRICKET_SSE_MAX_CONNECTIONS_PER_PROCESS: int = 1000
@@ -129,7 +152,7 @@ class Settings(BaseSettings):
 
     # Hybrid cricket exchange limits. Monetary values are parsed as Decimal by consumers.
     EXCHANGE_MIN_STAKE: str = "50.00"
-    EXCHANGE_BETTING_ENABLED: bool = False
+    EXCHANGE_BETTING_ENABLED: bool = True
     QUOTE_TTL_SECONDS: int = Field(8, ge=1)
     PRICE_TOLERANCE: Decimal = Field(Decimal("0.00"), ge=0)
     CRICKET_EXCHANGE_MAX_ODDS: Decimal = Field(Decimal("50.00"), gt=Decimal("1.01"))

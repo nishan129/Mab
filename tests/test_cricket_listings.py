@@ -48,6 +48,7 @@ def provider(monkeypatch):
                              "hitsToday": len(self.calls), "hitsLimit": self.limit}}
 
     source = Provider()
+    monkeypatch.setattr(settings, "CRICKET_LOW_QUOTA_MODE", False)
     monkeypatch.setattr(settings, "CRICKET_API_KEY", "fixture-key")
     monkeypatch.setattr(CricketService, "_provider_get", staticmethod(source.get))
     from app.services import cricket_listings
