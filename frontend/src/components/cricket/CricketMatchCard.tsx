@@ -2,10 +2,12 @@ import React, { useState } from 'react';
 import { MapPin, Clock } from 'lucide-react';
 import { CricketMatch } from '../../types';
 import type { CricketFixture } from '../../services/cricketService';
+import { CricketExchangePanel, type ExchangeTarget } from './CricketExchangePanel';
 
 interface CricketMatchCardProps {
   match: CricketFixture;
   onOpenMatch: (match: CricketMatch) => void;
+  onExchangeSelect?: (target: ExchangeTarget) => void;
 }
 
 /* Team logo with a text fallback (team code) if the image is missing or fails to load */
@@ -62,7 +64,7 @@ const StatusBadge: React.FC<{ match: CricketFixture }> = ({ match }) => {
   );
 };
 
-export const CricketMatchCard: React.FC<CricketMatchCardProps> = ({ match, onOpenMatch }) => {
+export const CricketMatchCard: React.FC<CricketMatchCardProps> = ({ match, onOpenMatch, onExchangeSelect }) => {
   const isLive = match.category === 'LIVE';
   const isCompleted = match.category === 'COMPLETED';
 
@@ -74,13 +76,14 @@ export const CricketMatchCard: React.FC<CricketMatchCardProps> = ({ match, onOpe
 
   const teams = [match.home, match.away];
 
-  return (
+  const exchange = !!onExchangeSelect && !match.isDemoSimulation;
+  const card = (
     <button
       type="button"
-      disabled={!match.markets}
-      onClick={() => match.markets && onOpenMatch({ ...match, markets: match.markets })}
+      disabled={exchange || !match.markets}
+      onClick={() => !exchange && match.markets && onOpenMatch({ ...match, markets: match.markets })}
       aria-label={`${match.home.name} vs ${match.away.name}`}
-      className="w-full h-full text-left flex flex-col rounded-xl bg-[var(--casino-surface)] border border-[var(--casino-border)] hover:border-[#D9AC52]/50 focus:outline-none focus-visible:border-[#D9AC52] transition-colors"
+      className={`w-full text-left flex flex-col rounded-xl bg-[var(--casino-surface)] ${exchange ? '' : 'h-full border border-[var(--casino-border)] hover:border-[#D9AC52]/50 focus:outline-none focus-visible:border-[#D9AC52] transition-colors'}`}
     >
       {/* Header: tournament + status badge */}
       <div className="flex items-center justify-between gap-2 px-3 sm:px-4 py-2.5 border-b border-[var(--casino-border)]">
@@ -133,4 +136,10 @@ export const CricketMatchCard: React.FC<CricketMatchCardProps> = ({ match, onOpe
       </div>
     </button>
   );
+  return exchange && onExchangeSelect ? (
+    <article className="h-full rounded-xl bg-[var(--casino-surface)] border border-[var(--casino-border)] overflow-hidden">
+      {card}
+      <CricketExchangePanel matchId={match.id} onSelect={onExchangeSelect} />
+    </article>
+  ) : card;
 };

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Search, RefreshCw, Zap, History, ShieldCheck, X, AlertTriangle } from 'lucide-react';
 import { CricketMatch, CricketBetItem } from '../types';
-import { cricketService, type CricketFixture } from '../services/cricketService';
+import { cricketService, exchangeBetLabel, exchangeErrorMessage, type CricketFixture, type CricketExchangeHistory } from '../services/cricketService';
 import { CricketMatchCard } from '../components/cricket/CricketMatchCard';
 import { CricketBettingModal } from '../components/cricket/CricketBettingModal';
 import { CricketBetHistoryModal } from '../components/cricket/CricketBetHistoryModal';
@@ -10,6 +10,7 @@ import { CricketFantasyModal } from '../components/cricket/CricketFantasyModal';
 import { useAuth } from '../context/AuthContext';
 import { wsService } from '../services/websocketService';
 import { PollingBackoff } from '../services/pollingBackoff';
+import { CricketExchangeBetSlip, type ExchangeTarget } from '../components/cricket/CricketExchangePanel';
 
 type TabId = 'ALL' | 'LIVE' | 'INPLAY' | 'TODAY' | 'TOMORROW' | 'COMPLETED' | 'MY_BETS';
 type MarketId = 'TOSS_WINNER' | 'MATCH_WINNER';
@@ -43,7 +44,7 @@ const Spinner: React.FC<{ className?: string }> = ({ className = 'w-10 h-10 bord
 );
 
 export const CricketPage: React.FC = () => {
-  const { isAuthenticated, isAdmin } = useAuth();
+  const { isAuthenticated, isAdmin, user } = useAuth();
 
   const [matches, setMatches] = useState<CricketFixture[]>([]);
   const [activeTab, setActiveTab] = useState<TabId>('ALL');
@@ -55,18 +56,25 @@ export const CricketPage: React.FC = () => {
   const [wsConnected, setWsConnected] = useState(wsService.isConnected());
 
   const [activeMatchBetting, setActiveMatchBetting] = useState<BettingTarget | null>(null);
+  const [exchangeTarget, setExchangeTarget] = useState<ExchangeTarget | null>(null);
+  const [toast, setToast] = useState<{ message: string; error: boolean } | null>(null);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [fantasyMatch, setFantasyMatch] = useState<CricketMatch | null>(null);
 
   const [myBets, setMyBets] = useState<CricketBetItem[]>([]);
   const [loadingBets, setLoadingBets] = useState(false);
   const [betsError, setBetsError] = useState<string | null>(null);
+  const [exchangeHistory, setExchangeHistory] = useState<CricketExchangeHistory>({ bets: [], nextCursor: null });
+  const [exchangeHistoryError, setExchangeHistoryError] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
 
   // Refs: guard against stale responses, stale closures and leaked timers.
   const matchesRequestId = useRef(0);
   const betsRequestId = useRef(0);
+  const historyOwner = useRef<number | undefined>(undefined);
   const activeTabRef = useRef<TabId>(activeTab);
   const feedbackTimer = useRef<number | undefined>(undefined);
+  const toastTimer = useRef<number | undefined>(undefined);
   const mountedRef = useRef(true);
   const pollingBackoff = useRef(new PollingBackoff());
 
@@ -79,7 +87,14 @@ export const CricketPage: React.FC = () => {
     return () => {
       mountedRef.current = false;
       window.clearTimeout(feedbackTimer.current);
+      window.clearTimeout(toastTimer.current);
     };
+  }, []);
+
+  const showToast = useCallback((message: string, error = false) => {
+    window.clearTimeout(toastTimer.current);
+    setToast({ message, error });
+    toastTimer.current = window.setTimeout(() => { if (mountedRef.current) setToast(null); }, 4000);
   }, []);
 
   const showFeedback = useCallback((text: string) => {
@@ -120,24 +135,56 @@ export const CricketPage: React.FC = () => {
 
   const loadMyBets = useCallback(async () => {
     const requestId = ++betsRequestId.current;
+    if (historyOwner.current !== user?.userId) {
+      historyOwner.current = user?.userId;
+      setMyBets([]);
+      setExchangeHistory({ bets: [], nextCursor: null });
+    }
     if (!isAuthenticated) {
       setMyBets([]);
+      setExchangeHistory({ bets: [], nextCursor: null });
+      setExchangeHistoryError(null);
       setLoadingBets(false);
       return;
     }
     setLoadingBets(true);
     setBetsError(null);
+    setExchangeHistoryError(null);
     try {
-      const res = await cricketService.getMyBets();
+      const [legacy, exchange] = await Promise.allSettled([
+        cricketService.getMyBets(), cricketService.getMyExchangeBets(),
+      ]);
       if (requestId !== betsRequestId.current) return;
-      setMyBets(res.bets || []);
+      if (legacy.status === 'fulfilled') setMyBets(legacy.value.bets || []);
+      else setBetsError('Could not load older predictions. Try again.');
+      if (exchange.status === 'fulfilled') setExchangeHistory(exchange.value);
+      else {
+        setExchangeHistoryError(exchangeErrorMessage(exchange.reason));
+      }
     } catch (e) {
       console.error('Failed to load my bets:', e);
       if (requestId === betsRequestId.current) setBetsError('Could not load your predictions. Try again.');
     } finally {
       if (requestId === betsRequestId.current) setLoadingBets(false);
     }
-  }, [isAuthenticated]);
+  }, [isAuthenticated, user?.userId]);
+
+  const loadMoreExchange = async () => {
+    if (!exchangeHistory.nextCursor || loadingMore) return;
+    const requestId = betsRequestId.current;
+    setLoadingMore(true);
+    try {
+      const next = await cricketService.getMyExchangeBets(exchangeHistory.nextCursor);
+      if (requestId === betsRequestId.current) setExchangeHistory(current => ({
+        bets: [...current.bets, ...next.bets.filter(bet => !current.bets.some(old => old.id === bet.id))],
+        nextCursor: next.nextCursor,
+      }));
+    } catch (error) {
+      if (requestId === betsRequestId.current) setExchangeHistoryError(exchangeErrorMessage(error));
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   // Tab change: clear old list (no flash of the previous tab's matches) and load fresh data.
   useEffect(() => {
@@ -358,6 +405,7 @@ export const CricketPage: React.FC = () => {
             key={match.id}
             match={match}
             onOpenMatch={handleOpenMatchBetting}
+            onExchangeSelect={setExchangeTarget}
           />
         ))}
       </div>
@@ -371,9 +419,26 @@ export const CricketPage: React.FC = () => {
           <History className="w-5 h-5 text-amber-400 shrink-0" aria-hidden="true" />
           <span className="truncate">My Cricket Predictions</span>
         </h3>
-        {isAuthenticated && <span className="text-xs text-gray-400 shrink-0">Total: {myBets.length}</span>}
+        {isAuthenticated && <span className="text-xs text-gray-400 shrink-0">Shown: {myBets.length + exchangeHistory.bets.length}</span>}
       </div>
 
+      {isAuthenticated && !loadingBets && <>
+        {exchangeHistoryError && <p role="alert" className="text-xs text-amber-300">{exchangeHistoryError}</p>}
+        {exchangeHistory.bets.length > 0 && <ul className="space-y-3">
+          {exchangeHistory.bets.map(bet => <li key={bet.id} className="p-4 rounded-2xl border border-[var(--casino-border)] bg-[var(--casino-surface)] space-y-2">
+            <div className="flex justify-between gap-3">
+              <span className={`text-xs font-bold ${bet.side === 'BACK' ? 'text-sky-300' : 'text-pink-300'}`}>{bet.side} · {exchangeBetLabel(bet.selectionId)} @ {bet.odds}</span>
+              <span className={`text-xs font-bold ${bet.status === 'WON' ? 'text-emerald-300' : 'text-slate-300'}`}>{bet.status}</span>
+            </div>
+            <p className="text-xs text-gray-400">{new Date(bet.createdAt).toLocaleString()} · Stake ₹{bet.stake} · Debit ₹{bet.liability}</p>
+            <p className="text-xs text-gray-300">{bet.payout == null ? `Potential payout ₹${bet.potentialPayout}` : `${bet.status === 'VOID' ? 'Refund' : 'Payout'} ₹${bet.payout}`}</p>
+          </li>)}
+        </ul>}
+        {exchangeHistory.nextCursor && <button type="button" disabled={loadingMore} onClick={() => void loadMoreExchange()}
+          className="rounded-xl border border-[var(--casino-border)] px-4 py-2 text-xs font-bold text-slate-200">
+          {loadingMore ? 'Loading…' : 'Load more exchange predictions'}
+        </button>}
+      </>}
       {!isAuthenticated ? (
         <div className="py-14 text-center space-y-2 bg-[var(--casino-surface)] rounded-2xl border border-[var(--casino-border)] p-8">
           <h4 className="text-base font-black text-white">Log in to see your predictions</h4>
@@ -460,7 +525,7 @@ export const CricketPage: React.FC = () => {
             );
           })}
         </ul>
-      ) : (
+      ) : exchangeHistory.bets.length || exchangeHistoryError ? null : (
         <div className="py-16 text-center space-y-3 bg-[var(--casino-surface)] rounded-2xl border border-[var(--casino-border)] p-8">
           <div className="w-12 h-12 rounded-full bg-[var(--casino-raised)] mx-auto flex items-center justify-center text-xl" aria-hidden="true">
             🏏
@@ -486,7 +551,7 @@ export const CricketPage: React.FC = () => {
       <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 space-y-5 sm:space-y-8 min-w-0">
         {/* Hero spotlight */}
         {activeTab !== 'MY_BETS' && !isLoading && featuredMatch && (
-          <CricketHeroBanner featuredMatch={featuredMatch} onOpenMatch={handleOpenMatchBetting} />
+          <CricketHeroBanner featuredMatch={featuredMatch} onOpenMatch={handleOpenMatchBetting} showLegacyActions={!!featuredMatch.isDemoSimulation} />
         )}
 
         {/* Header, search & actions */}
@@ -550,7 +615,7 @@ export const CricketPage: React.FC = () => {
 
               <button
                 type="button"
-                onClick={() => setHistoryModalOpen(true)}
+                onClick={() => setActiveTab('MY_BETS')}
                 aria-label="View your prediction history"
                 title="View your prediction history"
                 className="px-3 py-2 rounded-2xl bg-gradient-to-r from-[#D9AC52]/15 to-[#bf913a]/15 border border-amber-500/30 text-white text-xs font-black flex items-center gap-1.5 transition-colors hover:border-amber-400/60 shrink-0"
@@ -623,6 +688,12 @@ export const CricketPage: React.FC = () => {
       </div>
 
       {/* Match betting modal */}
+      {exchangeTarget && <CricketExchangeBetSlip
+        key={`${exchangeTarget.marketId}:${exchangeTarget.selectionId}:${exchangeTarget.side}`}
+        target={exchangeTarget} onClose={() => setExchangeTarget(null)}
+        onBetPlaced={() => void loadMyBets()} onToast={showToast}
+      />}
+      {toast && <div role={toast.error ? 'alert' : 'status'} className={`fixed top-16 left-1/2 -translate-x-1/2 z-[130] max-w-[90vw] rounded-xl border px-4 py-3 text-sm font-bold shadow-xl ${toast.error ? 'bg-rose-950 border-rose-400/50 text-rose-100' : 'bg-emerald-950 border-emerald-400/50 text-emerald-100'}`}>{toast.message}</div>}
       {activeMatchBetting && (
         <CricketBettingModal
           match={matches.find((m): m is CricketMatch => m.id === activeMatchBetting.match.id && !!m.markets) || activeMatchBetting.match}

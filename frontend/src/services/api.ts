@@ -70,7 +70,9 @@ class ApiClient {
 
     if (!response.ok) {
       const detail = (data as any).message || (data as any).detail;
-      throw new Error(typeof detail === 'string' ? detail : `Request failed (${response.status}). Please try again.`);
+      throw Object.assign(new Error(typeof detail === 'string' ? detail : `Request failed (${response.status}). Please try again.`), {
+        status: response.status, messageCode: data.messageCode, data: data.data,
+      });
     }
 
     // Check application level status codes
@@ -86,7 +88,9 @@ class ApiClient {
     }
 
     if (data.status !== 200) {
-      throw new Error(data.message || 'Request failed');
+      throw Object.assign(new Error(data.message || 'Request failed'), {
+        status: data.status, messageCode: data.messageCode, data: data.data,
+      });
     }
 
     return data.data as T;
