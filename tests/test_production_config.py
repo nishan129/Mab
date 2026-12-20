@@ -26,6 +26,14 @@ def test_production_requires_redis_url():
         _production_settings(REDIS_URL=None)
 
 
+def test_road_crossing_defaults_to_free_play_and_can_be_paused():
+    default = _production_settings()
+    assert default.ROAD_CROSSING_FREE_PLAY_ENABLED is True
+    assert default.ROAD_CROSSING_WAGERING_ENABLED is False
+    paused = _production_settings(ROAD_CROSSING_FREE_PLAY_ENABLED=False)
+    assert paused.ROAD_CROSSING_FREE_PLAY_ENABLED is False
+
+
 @pytest.mark.parametrize("field", ["DATABASE_URL", "SECRET_KEY"])
 def test_production_requires_database_and_secret_settings(field):
     with pytest.raises(ValidationError):

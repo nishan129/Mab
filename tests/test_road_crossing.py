@@ -24,6 +24,7 @@ def _headers(user_id: int) -> dict:
 
 @pytest.fixture
 def road_ready(monkeypatch):
+    monkeypatch.setattr(settings, "ROAD_CROSSING_FREE_PLAY_ENABLED", False)
     monkeypatch.setattr(settings, "ROAD_CROSSING_WAGERING_ENABLED", True)
     monkeypatch.setattr(settings, "OUTBOX_ROAD_CROSSING_ENABLED", True)
 
