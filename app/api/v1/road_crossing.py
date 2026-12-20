@@ -6,12 +6,15 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
+from app.config import settings
 from app.core.dependencies import get_current_admin, get_current_user
 from app.core.exceptions import AppException
 from app.database import get_db
 from app.models.road_crossing import RoadAction, RoadResolution, RoadRound, RoadRuleset
 from app.models.user import User
 from app.schemas.common import success_response
+from app.services import road_crossing_free_service as arcade
+from app.services.road_crossing_rules import FREE_RULESET_ID
 from app.services.road_crossing_service import (approve_refund_resolution, approve_ruleset, cashout,
     config_view, create_commitment, execute_command, game_state, history_page, live_wins, pause_wagering, play,
     request_refund_resolution, return_stake, submit_ruleset, advance)
@@ -36,6 +39,13 @@ class PlayRequest(BaseModel):
     client_seed: str = Field(min_length=16, max_length=128)
 
 
+class FreePlayRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_version: int = Field(ge=0)
+    rules_hash: str = Field(min_length=64, max_length=64, pattern=r"^[a-f0-9]{64}$")
+    client_seed: str = Field(min_length=16, max_length=128)
+
+
 class VersionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_version: int = Field(ge=0)
@@ -51,6 +61,24 @@ def _user(user: User, db: Session, *, wager: bool = False) -> None:
     require_eligible(user, db, for_wager=wager)
 
 
+def _arcade_user(user: User) -> None:
+    if user.is_guest or user.status != "ACTIVE":
+        raise AppException(status=403, message="An active account is required for free play.", message_code="ROAD_ACCOUNT_INELIGIBLE")
+
+
+def _arcade_mode() -> bool:
+    return settings.ROAD_CROSSING_FREE_PLAY_ENABLED or settings.ENVIRONMENT.lower() == "production"
+
+
+def _arcade_action(user: User, action: str) -> None:
+    _arcade_user(user)
+    from app.services.aviator_games import _check_rate_limit
+    try:
+        _check_rate_limit(user.id, f"road.free.{action}")
+    except ValueError:
+        raise AppException(status=429, message="Too many game actions. Please wait a few seconds.", message_code="ROAD_RATE_LIMITED") from None
+
+
 def _key(value: str) -> str:
     value = value.strip()
     if not 1 <= len(value) <= 128:
@@ -60,14 +88,55 @@ def _key(value: str) -> str:
 
 @router.get("/config")
 def get_config(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if _arcade_mode():
+        _arcade_user(user)
+        return success_response(arcade.config_view(db))
     _user(user, db)
     return success_response(config_view(db))
 
 
 @router.get("/state")
 def get_state(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if _arcade_mode():
+        _arcade_user(user)
+        return success_response(arcade.state_view(db, user.id))
     _user(user, db)
     return success_response(game_state(db, user))
+
+
+@router.post("/free/commitments")
+def new_free_commitment(request: CommitmentRequest, idempotency_key: str = Header(..., alias="Idempotency-Key"),
+                        user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _arcade_action(user, "commitment")
+    if request.difficulty != "free":
+        raise AppException(status=422, message="The arcade difficulty is free.", message_code="ROAD_FREE_DIFFICULTY")
+    return success_response(execute_command(db, user_id=user.id, path="road:free:commitment", key=_key(idempotency_key),
+        body=request.model_dump(), operation=lambda: arcade.commitment(db, user.id)))
+
+
+@router.post("/free/rounds/{round_id}/play")
+def play_free_round(round_id: str, request: FreePlayRequest, idempotency_key: str = Header(..., alias="Idempotency-Key"),
+                    user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _arcade_action(user, "play")
+    body = request.model_dump()
+    return success_response(execute_command(db, user_id=user.id, path=f"road:free:play:{round_id}", key=_key(idempotency_key),
+        body=body, operation=lambda: arcade.play(db, user.id, round_id, **body)))
+
+
+@router.post("/free/rounds/{round_id}/advance")
+def advance_free_round(round_id: str, request: VersionRequest, idempotency_key: str = Header(..., alias="Idempotency-Key"),
+                       user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _arcade_action(user, "advance")
+    return success_response(execute_command(db, user_id=user.id, path=f"road:free:advance:{round_id}", key=_key(idempotency_key),
+        body=request.model_dump(), operation=lambda: arcade.advance(db, user.id, round_id, request.expected_version)))
+
+
+@router.post("/free/rounds/{round_id}/stop")
+def stop_free_round(round_id: str, request: VersionRequest, idempotency_key: str = Header(..., alias="Idempotency-Key"),
+                    user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _arcade_action(user, "stop")
+    return success_response(execute_command(db, user_id=user.id, path=f"road:free:stop:{round_id}", key=_key(idempotency_key),
+        body=request.model_dump(), operation=lambda: arcade.stop(db, user.id, round_id, request.expected_version)))
 
 
 @router.post("/commitments")
@@ -122,11 +191,14 @@ def return_round_stake(round_id: str, request: VersionRequest, idempotency_key: 
 
 @router.get("/rounds/{round_id}")
 def get_round(round_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    _user(user, db)
     row = db.scalar(select(RoadRound).options(selectinload(RoadRound.ruleset)).where(
         RoadRound.id == round_id, RoadRound.user_id == user.id))
     if row is None:
         raise AppException(status=404, message="Road Crossing round not found.", message_code="ROAD_ROUND_NOT_FOUND")
+    if row.ruleset_id == FREE_RULESET_ID:
+        _arcade_user(user)
+    else:
+        _user(user, db)
     from app.services.road_crossing_service import _snapshot, process_timeout
     if row.status in {"COMMITTED", "ACTIVE"} and row.expires_at and row.expires_at <= datetime.now(timezone.utc).replace(tzinfo=None):
         row = process_timeout(db, row.id)
@@ -135,10 +207,13 @@ def get_round(round_id: str, user: User = Depends(get_current_user), db: Session
 
 @router.get("/rounds/{round_id}/proof")
 def round_proof(round_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    _user(user, db)
     row = db.scalar(select(RoadRound).where(RoadRound.id == round_id, RoadRound.user_id == user.id))
     if row is None:
         raise AppException(status=404, message="Road Crossing round not found.", message_code="ROAD_ROUND_NOT_FOUND")
+    if row.ruleset_id == FREE_RULESET_ID:
+        _arcade_user(user)
+    else:
+        _user(user, db)
     if row.status not in {"LOST", "FINISHED", "CASHED_OUT", "REFUNDED"} or not row.receipt:
         raise AppException(status=409, message="The Road Crossing receipt is not ready.", message_code="ROAD_PROOF_PENDING")
     return success_response(row.receipt)
@@ -147,12 +222,18 @@ def round_proof(round_id: str, user: User = Depends(get_current_user), db: Sessi
 @router.get("/history")
 def rounds_history(cursor: str | None = None, limit: int = Query(default=20, ge=1, le=50),
                    user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if _arcade_mode():
+        _arcade_user(user)
+        return success_response(arcade.history(db, user.id, cursor, limit))
     _user(user, db)
     return success_response(history_page(db, user.id, cursor=cursor, limit=limit))
 
 
 @router.get("/live-wins")
 def recent_road_wins(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if _arcade_mode():
+        _arcade_user(user)
+        return success_response({"wins": []})
     _user(user, db)
     return success_response({"wins": live_wins(db)})
 

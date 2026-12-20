@@ -28,6 +28,16 @@ CANONICAL_TERMS = json.dumps(TERMS, sort_keys=True, separators=(",", ":"))
 RULESET_HASH = hashlib.sha256(CANONICAL_TERMS.encode("ascii")).hexdigest()
 RULESET_ID = "road-crossing-easy-v1"
 
+FREE_RULESET_ID = "road-crossing-free-v1"
+FREE_TERMS = {
+    "game_id": "road_crossing", "mode": "FREE_PLAY", "difficulty": "free", "version": 1,
+    "lane_count": len(MULTIPLIERS_BPS), "lane_scores": list(range(1, len(MULTIPLIERS_BPS) + 1)),
+    "survival_thresholds": list(SURVIVAL_THRESHOLDS), "probability_scale": PROBABILITY_SCALE,
+    "commitment_seconds": 120, "idle_timeout_seconds": 300, "hard_timeout_seconds": 1800,
+    "rng_protocol": "road-crossing-hmac-rejection-v1", "score_policy": "One point per safe crossing; no monetary value",
+}
+FREE_RULESET_HASH = hashlib.sha256(json.dumps(FREE_TERMS, sort_keys=True, separators=(",", ":")).encode("ascii")).hexdigest()
+
 
 def gross_payout_minor(stake_minor: int, multiplier_bps: int) -> int:
     return stake_minor * multiplier_bps // 10_000

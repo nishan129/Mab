@@ -57,6 +57,7 @@ export interface GameItem {
   minBet: number;
   maxBet: number;
   rtp: number;
+  playMode?: 'FREE_PLAY';
 }
 
 export interface FantasyMatchCard {

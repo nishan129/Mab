@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { wsService } from '../services/websocketService';
 import { roadCrossingService } from '../services/roadCrossingService';
-import type { RoadConfig, RoadPlayBody, RoadSnapshot, RoadState } from '../services/roadCrossingService';
+import type { FreeRoadPlayBody, RoadConfig, RoadPlayBody, RoadSnapshot, RoadState } from '../services/roadCrossingService';
 
-type Action = 'advance' | 'cashout' | 'return';
+type Action = 'advance' | 'cashout' | 'return' | 'stop';
 type Intent = { key: string; roundId: string; version: number } & (
-  { action: 'play'; body: RoadPlayBody } | { action: Action }
+  { action: 'play'; freePlay: true; body: FreeRoadPlayBody }
+  | { action: 'play'; freePlay?: false; body: RoadPlayBody }
+  | { action: Action; freePlay?: boolean }
 );
 
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : 'The server response could not be confirmed.';
@@ -18,16 +20,23 @@ function readIntent(userId: number): Intent | null {
     if (!raw) return null;
     const intent = JSON.parse(raw) as Intent;
     if (typeof intent.key !== 'string' || typeof intent.roundId !== 'string' || !Number.isInteger(intent.version)
-      || !['play', 'advance', 'cashout', 'return'].includes(intent.action)
+      || !['play', 'advance', 'cashout', 'return', 'stop'].includes(intent.action)
       || (intent.action === 'play' && (!intent.body || intent.body.expected_version !== intent.version))) return null;
     return intent;
   } catch { return null; }
 }
 
 function dispatch(intent: Intent) {
+  if (intent.freePlay) {
+    if (intent.action === 'play') return roadCrossingService.freePlay(intent.roundId, intent.body, intent.key);
+    if (intent.action === 'advance') return roadCrossingService.freeAdvance(intent.roundId, intent.version, intent.key);
+    if (intent.action === 'stop') return roadCrossingService.freeStop(intent.roundId, intent.version, intent.key);
+    throw new Error('Invalid free-play action.');
+  }
   if (intent.action === 'play') return roadCrossingService.play(intent.roundId, intent.body, intent.key);
   if (intent.action === 'advance') return roadCrossingService.advance(intent.roundId, intent.version, intent.key);
   if (intent.action === 'cashout') return roadCrossingService.cashout(intent.roundId, intent.version, intent.key);
+  if (intent.action === 'stop') throw new Error('Invalid paid-round action.');
   return roadCrossingService.returnStake(intent.roundId, intent.version, intent.key);
 }
 
@@ -103,6 +112,7 @@ export function useRoadCrossing(userId: number, refreshAccount: () => Promise<vo
         if (stamp < latestTime.current) continue;
         let game = configRef.current;
         if (refreshConfig.current || !game || game.wageringEnabled !== next.wageringEnabled
+          || (next.mode === 'FREE_PLAY') !== (game.mode === 'FREE_PLAY')
           || (next.activeRound && game.ruleset?.hash !== next.activeRound.rulesHash && next.activeRound.status === 'COMMITTED')) {
           refreshConfig.current = false;
           game = await roadCrossingService.config();
@@ -117,7 +127,11 @@ export function useRoadCrossing(userId: number, refreshAccount: () => Promise<vo
         acceptWallet(next.cashBalanceMinor, next.walletVersion);
         const current = roundRef.current;
         let candidate = next.activeRound ?? next.recentRounds[0] ?? null;
-        const intent = pendingRef.current;
+        let intent = pendingRef.current;
+        if (intent && !!intent.freePlay !== (game.mode === 'FREE_PLAY')) {
+          storeIntent(null);
+          intent = null;
+        }
         if (intent) {
           const observed = [next.activeRound, ...next.recentRounds].find(item => item?.roundId === intent.roundId)
             ?? await roadCrossingService.round(intent.roundId).catch(reason => {
@@ -219,7 +233,7 @@ export function useRoadCrossing(userId: number, refreshAccount: () => Promise<vo
       if (pendingRef.current?.key === intent.key) storeIntent(null);
       latestTime.current = Math.max(latestTime.current, Date.parse(result.serverTime));
       acceptRound(result, true);
-      if (intent.action !== 'advance' || result.status !== 'ACTIVE') void refreshAccount();
+      if (!intent.freePlay && (intent.action !== 'advance' || result.status !== 'ACTIVE')) void refreshAccount();
     } catch (reason) {
       const status = (reason as { status?: number })?.status;
       if (status && status >= 400 && status < 500 && status !== 408 && status !== 429) storeIntent(null);
@@ -241,18 +255,24 @@ export function useRoadCrossing(userId: number, refreshAccount: () => Promise<vo
   };
 
   const start = (stake: number, difficulty: string) => void run(async () => {
-    if (!synced || pendingRef.current || !config?.ruleset || !state?.wageringEnabled) return;
-    const commitment = await roadCrossingService.commitment(difficulty, crypto.randomUUID());
+    if (!synced || pendingRef.current || !config?.ruleset) return;
+    const free = config.mode === 'FREE_PLAY';
+    if (free ? !state?.freePlayEnabled : !state?.wageringEnabled) return;
+    const commitment = free ? await roadCrossingService.freeCommitment(crypto.randomUUID())
+      : await roadCrossingService.commitment(difficulty, crypto.randomUUID());
     if (!alive.current) return;
     if (commitment.rulesHash !== config.ruleset.hash) throw new Error('The rules changed. Review the updated terms before playing.');
-    await submit({ key: crypto.randomUUID(), action: 'play', roundId: commitment.roundId, version: commitment.version,
-      body: { expected_version: commitment.version, rules_hash: commitment.rulesHash, stake_minor: stake, client_seed: crypto.randomUUID().replaceAll('-', '') } });
+    const body = { expected_version: commitment.version, rules_hash: commitment.rulesHash, client_seed: crypto.randomUUID().replaceAll('-', '') };
+    const intent = { key: crypto.randomUUID(), action: 'play' as const, roundId: commitment.roundId, version: commitment.version };
+    await submit(free ? { ...intent, freePlay: true, body } : { ...intent, body: { ...body, stake_minor: stake } });
   });
 
   const act = (action: Action) => void run(async () => {
     const current = roundRef.current;
     if (!synced || pendingRef.current || !current || current.status !== 'ACTIVE') return;
-    await submit({ key: crypto.randomUUID(), action, roundId: current.roundId, version: current.version });
+    const free = current.mode === 'FREE_PLAY';
+    if (free ? !['advance', 'stop'].includes(action) : action === 'stop') return;
+    await submit({ key: crypto.randomUUID(), action, roundId: current.roundId, version: current.version, freePlay: free });
   });
 
   const retry = () => void run(async () => {

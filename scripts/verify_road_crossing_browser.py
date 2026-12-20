@@ -37,7 +37,9 @@ def main() -> None:
     settings.TESTING = True
     settings.ENVIRONMENT = 'testing'
     settings.AUTH_COOKIE_SECURE = False
-    settings.ROAD_CROSSING_WAGERING_ENABLED = True
+    free_play = '--free' in sys.argv
+    settings.ROAD_CROSSING_FREE_PLAY_ENABLED = free_play
+    settings.ROAD_CROSSING_WAGERING_ENABLED = not free_play
     settings.OUTBOX_ROAD_CROSSING_ENABLED = True
     settings.SENTRY_DSN = None
     settings.BACKEND_CORS_ORIGINS = [origin]
@@ -69,6 +71,7 @@ def main() -> None:
     app.mount('/images', StaticFiles(directory=dist / 'images'), name='browser-smoke-images')
 
     @app.get('/road-crossing', include_in_schema=False)
+    @app.get('/games', include_in_schema=False)
     def road_page():
         return FileResponse(dist / 'index.html')
 
@@ -82,15 +85,16 @@ def main() -> None:
         db.add_all([*admins, player]); db.flush()
         db.add(Wallet(user_id=player.id, cash_balance=Decimal('1000.00')))
         db.commit()
-        if ruleset.status != 'ACTIVE':
+        if not free_play and ruleset.status != 'ACTIVE':
             if ruleset.status != 'PENDING_APPROVAL':
                 submit_ruleset(db, ruleset_id=ruleset.id, admin_id=admins[0].id, reason='Local browser smoke test')
             approve_ruleset(db, ruleset_id=ruleset.id, admin_id=admins[1].id, reason='Local browser smoke test')
         game = db.get(Game, 'road_crossing')
-        game.status = 'ACTIVE'; db.commit()
+        game.status = 'PAUSED' if free_play else 'ACTIVE'; db.commit()
         env['ROAD_TEST_ACCESS_TOKEN'] = create_access_token(player.id)
         env['ROAD_TEST_COOKIE_NAME'] = settings.AUTH_COOKIE_NAME
         env['ROAD_TEST_ORIGIN'] = origin
+        env['ROAD_TEST_MODE'] = 'free' if free_play else 'paid'
 
     server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=8765, log_level='warning', access_log=False))
     server_thread = threading.Thread(target=server.run, daemon=True)

@@ -125,3 +125,16 @@ def create_result_receipt(round_record, action_rows: list, outcome: str, gross_p
         "gross_paid_minor": gross_paid_minor, "refund_minor": refund_minor,
         "net_result_minor": net_result_minor, "finalized_at": datetime.now(timezone.utc).isoformat()}
     return _sign(body)
+
+
+def create_free_result_receipt(round_record, action_rows: list, outcome: str) -> dict:
+    seed = decrypt_seed(round_record)
+    return _sign({"protocol": PROTOCOL, "mode": "FREE_PLAY", "round_id": round_record.id,
+        "ruleset_id": round_record.ruleset_id, "rules_hash": round_record.ruleset.rules_hash,
+        "rules": round_record.ruleset.terms, "nonce": round_record.nonce,
+        "commitment": round_record.commitment_hash, "server_seed_hash": hashlib.sha256(seed).hexdigest(),
+        "server_seed": seed.hex(), "client_seed": round_record.client_seed,
+        "actions": [{"version": row.version, "action": "STOP" if row.action == "RETURN" else row.action,
+            "outcome": row.outcome, "lane": row.lane, "draw_digest": row.draw_digest} for row in action_rows],
+        "outcome": outcome, "score": round_record.last_safe_lane,
+        "finalized_at": datetime.now(timezone.utc).isoformat()})

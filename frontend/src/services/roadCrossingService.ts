@@ -9,6 +9,7 @@ export interface RoadRuleset {
   hash: string;
   lane_count: number;
   multipliers_bps: number[];
+  lane_scores?: number[];
   minimum_stake_minor: number;
   maximum_stake_minor: number;
   stake_increment_minor: number;
@@ -20,6 +21,9 @@ export interface RoadRuleset {
 }
 
 export interface RoadSnapshot {
+  mode?: 'FREE_PLAY';
+  score?: number;
+  laneScores?: number[];
   roundId: string;
   version: number;
   status: 'COMMITTED' | 'ACTIVE' | 'LOST' | 'FINISHED' | 'CASHED_OUT' | 'REFUNDED' | 'EXPIRED' | 'REVIEW_REQUIRED';
@@ -27,7 +31,7 @@ export interface RoadSnapshot {
   rulesetId: string;
   rulesHash: string;
   difficulty: string;
-  currency: string;
+  currency: string | null;
   multipliersBps: number[];
   stakeMinor: number | null;
   lastSafeLane: number;
@@ -36,7 +40,7 @@ export interface RoadSnapshot {
   nextMultiplierBps: number | null;
   cashoutMinor: number | null;
   grossPaidMinor: number | null;
-  refundMinor: number;
+  refundMinor: number | null;
   netMinor: number | null;
   availableActions: string[];
   serverTime: string;
@@ -48,7 +52,9 @@ export interface RoadSnapshot {
 
 export interface RoadConfig {
   gameId: string;
-  currency: string;
+  mode?: 'FREE_PLAY';
+  currency: string | null;
+  freePlayEnabled?: boolean;
   available: boolean;
   wageringEnabled: boolean;
   availabilityReason: string | null;
@@ -58,12 +64,15 @@ export interface RoadConfig {
 
 export interface RoadState {
   gameId: string;
+  mode?: 'FREE_PLAY';
+  bestScore?: number;
+  freePlayEnabled?: boolean;
   wageringEnabled: boolean;
   availabilityReason: string | null;
   serverTime: string;
-  currency: string;
-  cashBalanceMinor: number;
-  walletVersion: number;
+  currency: string | null;
+  cashBalanceMinor: number | null;
+  walletVersion: number | null;
   activeRound: RoadSnapshot | null;
   recentRounds: RoadSnapshot[];
 }
@@ -86,6 +95,8 @@ export interface RoadPlayBody {
   client_seed: string;
 }
 
+export type FreeRoadPlayBody = Omit<RoadPlayBody, 'stake_minor'>;
+
 export interface RoadHistory {
   items: RoadSnapshot[];
   nextCursor: string | null;
@@ -103,8 +114,15 @@ export const roadCrossingService = {
   config: () => get<RoadConfig>('/config'),
   state: () => get<RoadState>('/state'),
   commitment: (difficulty: string, key: string) => post<RoadCommitment>('/commitments', { difficulty }, key),
+  freeCommitment: (key: string) => post<RoadCommitment>('/free/commitments', { difficulty: 'free' }, key),
   play: (id: string, body: RoadPlayBody, key: string) =>
     post<RoadSnapshot>(`/rounds/${encodeURIComponent(id)}/play`, body, key),
+  freePlay: (id: string, body: FreeRoadPlayBody, key: string) =>
+    post<RoadSnapshot>(`/free/rounds/${encodeURIComponent(id)}/play`, body, key),
+  freeAdvance: (id: string, version: number, key: string) =>
+    post<RoadSnapshot>(`/free/rounds/${encodeURIComponent(id)}/advance`, { expected_version: version }, key),
+  freeStop: (id: string, version: number, key: string) =>
+    post<RoadSnapshot>(`/free/rounds/${encodeURIComponent(id)}/stop`, { expected_version: version }, key),
   advance: (id: string, version: number, key: string) =>
     post<RoadSnapshot>(`/rounds/${encodeURIComponent(id)}/advance`, { expected_version: version }, key),
   cashout: (id: string, version: number, key: string) =>

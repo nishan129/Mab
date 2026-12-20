@@ -40,6 +40,7 @@ try {
   const events = [];
   let dropped = false;
   let dropCount = 0;
+  let authenticatedSocket = false;
   socket.onmessage = event => {
     const message = JSON.parse(event.data);
     if (message.id) {
@@ -50,6 +51,7 @@ try {
     } else if (message.method === 'Network.webSocketFrameReceived') {
       try { events.push(JSON.parse(message.params.response.payloadData)); } catch { /* Ignore non-JSON heartbeats. */ }
     } else if (message.method === 'Network.webSocketHandshakeResponseReceived') {
+      authenticatedSocket = message.params.response.status === 101;
       console.log('Browser WebSocket handshake:', message.params.response.status);
     } else if (message.method === 'Network.webSocketFrameError') {
       console.log('Browser WebSocket frame error');
@@ -93,10 +95,80 @@ try {
   await send('Page.enable'); await send('Network.enable'); await send('Runtime.enable');
   await send('Network.setCookie', { name: process.env.ROAD_TEST_COOKIE_NAME || 'sat_access_token', value: token, url: origin, httpOnly: true });
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
-  await send('Page.navigate', { url: `${origin}/road-crossing` });
-  await waitEnabled('.road-start');
+  const free = process.env.ROAD_TEST_MODE === 'free';
+  await send('Page.navigate', { url: `${origin}/${free ? 'games' : 'road-crossing'}` });
+  if (free) {
+    await until(() => evaluate(`Array.from(document.querySelectorAll('button')).some(button=>button.innerText.includes('Road Crossing'))`), 'free-play lobby card');
+    const card = await evaluate(`Array.from(document.querySelectorAll('button')).find(button=>button.innerText.includes('Road Crossing')).innerText`);
+    assert.match(card, /FREE PLAY/i);
+    assert.doesNotMatch(card, /₹|RTP/);
+    await until(() => authenticatedSocket, 'authenticated lobby session');
+    await evaluate(`Array.from(document.querySelectorAll('button')).find(button=>button.innerText.includes('Road Crossing')).click()`);
+  }
+  try { await waitEnabled('.road-start'); }
+  catch (error) {
+    console.log('Page diagnostic:', await evaluate(`({path:location.pathname, controls: document.querySelector('.road-controls')?.innerText ?? 'missing'})`));
+    throw error;
+  }
   await until(async () => (await text('.road-footer')).includes('Live connection'), 'authenticated WebSocket');
   assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), true, 'mobile layout overflows');
+  if (free) {
+    const accountCash = () => evaluate(`fetch('/api/account/info',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.json()).then(r=>r.data.info.cash)`);
+    const cashBefore = await accountCash();
+    assert.equal(await evaluate(`!document.querySelector('#road-stake, .road-deposit, .road-quick-stakes')`), true);
+    assert.match(await text('.road-topbar'), /FREE PLAY/);
+    assert.doesNotMatch(await text('.road-controls'), /₹|cash out|stake amount/i);
+    await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/v1/road-crossing/free/rounds/*/play', requestStage: 'Response' }] });
+    await click('.road-start');
+    let active = await waitRound(round => round.status === 'ACTIVE');
+    await until(() => dropCount === 1, 'free-play lost start response');
+    await send('Fetch.disable');
+    await waitEnabled('.road-secondary-action');
+    assert.equal(active.score, 0);
+    const initialId = active.roundId;
+    await send('Page.reload');
+    await waitEnabled('.road-secondary-action');
+    assert.equal((await state()).activeRound.roundId, initialId);
+    await click('.road-secondary-action');
+    await waitRound(round => round.roundId === initialId && round.status === 'FINISHED');
+    await until(() => events.some(event => event.type === 'ROAD_ROUND_CHANGED' && event.data.roundId === initialId && event.data.mode === 'FREE_PLAY'), 'free-play private WebSocket');
+    assert.equal(await accountCash(), cashBefore);
+    console.log('PASS free-play lobby, no monetary controls, lost Play response, reload, saved score, wallet unchanged');
+
+    let safe = false, collision = false;
+    for (let attempt = 0; attempt < 8 && (!safe || !collision); attempt++) {
+      const old = (await state()).recentRounds[0]?.roundId;
+      await click('.road-start');
+      active = await waitRound(round => round.status === 'ACTIVE' && round.roundId !== old);
+      while (active.status === 'ACTIVE') {
+        const prior = active;
+        await sleep(550);
+        await click('.road-action-row .road-play');
+        active = await waitRound(round => round.roundId === prior.roundId && round.version > prior.version);
+        if (active.lastSafeLane > prior.lastSafeLane) {
+          safe = true;
+          assert.equal(active.score, prior.score + 1);
+        }
+        if (active.status === 'LOST') { collision = true; assert.equal(active.score, prior.score); }
+      }
+      assert.equal(await accountCash(), cashBefore);
+      await until(async () => (await text('.road-result')).includes('Final score'), 'score result');
+      await click('.road-result button');
+      await until(async () => (await text('.road-proof-copy pre')).includes(active.roundId), 'free-play signed proof');
+      const proof = JSON.parse(await text('.road-proof-copy pre'));
+      assert.equal(proof.mode, 'FREE_PLAY');
+      assert.equal(proof.score, active.score);
+      assert.equal('stake_minor' in proof, false);
+      await click('.road-dialog-head button');
+    }
+    assert.ok(safe && collision, 'Real server outcomes must include a safe lane and collision');
+    await click('[aria-label="Open round history"]');
+    await until(async () => (await text('.road-history-list')).includes('Collision'), 'arcade score history');
+    assert.doesNotMatch(await text('.road-history-list'), /₹|stake|refund/i);
+    await click('.road-dialog-head button');
+    assert.equal(await accountCash(), cashBefore);
+    console.log('PASS real safe crossing, collision, signed score receipt, score history, wallet untouched');
+  } else {
   const starting = (await state()).cashBalanceMinor;
   await expectBalance(starting);
   await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/v1/road-crossing/rounds/*/play', requestStage: 'Response' }] });
@@ -182,6 +254,7 @@ try {
   await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), true, 'desktop layout overflows');
   console.log('PASS paginated API history and desktop layout');
+  }
 } finally {
   socket?.close();
   chrome.kill();

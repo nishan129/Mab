@@ -39,6 +39,8 @@ services:
         value: "true"
       - key: ROAD_CROSSING_WAGERING_ENABLED
         value: "false"
+      - key: ROAD_CROSSING_FREE_PLAY_ENABLED
+        value: "true"
 
   - type: web
     name: sat-ws-gateway

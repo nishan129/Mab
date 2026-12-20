@@ -4,11 +4,12 @@ import threading
 import time
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import select
+from sqlalchemy import select, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models import Game
+from app.config import settings
 from app.services.lottery_service import GAME_DURATIONS
 
 log = logging.getLogger("edugame.games")
@@ -141,14 +142,21 @@ class GameService:
     @classmethod
     def get_game_list(cls, session: Session, category: Optional[str] = None, provider: Optional[str] = None,
                       search: Optional[str] = None) -> List[Dict[str, Any]]:
-        key = ((category or "").upper(), (provider or "").upper(), (search or "").strip().lower())
+        free_play = settings.ROAD_CROSSING_FREE_PLAY_ENABLED
+        production = settings.ENVIRONMENT.lower() == "production"
+        key = ((category or "").upper(), (provider or "").upper(), (search or "").strip().lower(), free_play, production)
         now = time.monotonic()
         with cls._cache_lock:
             hit = cls._cache.get(key)
             if hit and hit[0] > now:
                 return [dict(g) for g in hit[1]]
 
-        query = select(Game).where(Game.status == "ACTIVE")
+        visible = Game.status == "ACTIVE"
+        if free_play:
+            visible = or_(visible, Game.id == "road_crossing")
+        elif production:
+            visible = visible & (Game.id != "road_crossing")
+        query = select(Game).where(visible)
         if category and category.upper() != "ALL":
             query = query.where(Game.is_hot.is_(True)) if category.upper() == "HOT" \
                 else query.where(Game.category == category.upper())
@@ -163,6 +171,10 @@ class GameService:
             "iconUrl": g.icon_url, "isHot": g.is_hot, "isNew": g.is_new,
             "minBet": float(g.min_bet), "maxBet": float(g.max_bet), "rtp": float(g.rtp),
         } for g in games]
+        if free_play:
+            for item in data:
+                if item["gameId"] == "road_crossing":
+                    item.update(gameName="Road Crossing · Free Play", playMode="FREE_PLAY", minBet=0, maxBet=0, rtp=0)
         with cls._cache_lock:
             cls._cache[key] = (now + cls.CATALOG_CACHE_SECONDS, data)
         return [dict(g) for g in data]

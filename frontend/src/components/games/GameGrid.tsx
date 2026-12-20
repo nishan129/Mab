@@ -166,7 +166,7 @@ export const GameGrid: React.FC<GameGridProps> = ({ games, title = 'All games', 
                     {game.isHot && <span className="flex items-center gap-0.5 rounded-full bg-gradient-to-r from-rose-600 to-orange-500 px-2 py-0.5 text-[9px] font-black text-white shadow"><Flame size={10} className="fill-white" />HOT</span>}
                     {game.isNew && <span className="flex items-center gap-0.5 rounded-full bg-[#00B86B] px-2 py-0.5 text-[9px] font-black text-black shadow"><Sparkles size={10} />NEW</span>}
                   </div>
-                  <span className="absolute right-2 top-2 z-10 rounded-full bg-black/60 px-2 py-0.5 text-[9px] font-black text-[#00B86B] backdrop-blur">{game.rtp}% RTP</span>
+                  <span className="absolute right-2 top-2 z-10 rounded-full bg-black/60 px-2 py-0.5 text-[9px] font-black text-[#00B86B] backdrop-blur">{game.playMode === 'FREE_PLAY' ? 'FREE PLAY' : `${game.rtp}% RTP`}</span>
 
                   {/* Desktop hover play; always-visible bottom fade for name legibility */}
                   <div className="absolute inset-0 z-20 hidden items-center justify-center bg-black/55 opacity-0 transition-opacity group-hover:opacity-100 sm:flex">
@@ -180,8 +180,10 @@ export const GameGrid: React.FC<GameGridProps> = ({ games, title = 'All games', 
                     <p className="truncate text-[10px] font-semibold text-stone-500">{game.provider}</p>
                   </div>
                   <div className="flex items-center justify-between rounded-lg bg-black/25 px-2 py-1.5 text-[10px] font-bold">
-                    <span className="text-stone-400">Min ₹{game.minBet}</span>
-                    <span className="text-[#D9AC52]">Max ₹{game.maxBet}</span>
+                    {game.playMode === 'FREE_PLAY' ? <span className="text-stone-300">Arcade · No stakes</span> : <>
+                      <span className="text-stone-400">Min ₹{game.minBet}</span>
+                      <span className="text-[#D9AC52]">Max ₹{game.maxBet}</span>
+                    </>}
                   </div>
                 </div>
               </button>

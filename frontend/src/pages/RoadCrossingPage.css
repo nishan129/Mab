@@ -28,3 +28,6 @@
 .road-odds-list li{display:grid;grid-template-columns:1fr auto 1fr;gap:12px;padding:5px 8px;background:#242627;border-radius:6px}
 .road-odds-list li span:last-child{text-align:right}
 .road-help-copy details{margin:12px 0}.road-help-copy a{color:#b1f7c4;text-decoration:underline}
+.road-arcade-summary{display:grid;grid-template-columns:1fr 1fr auto;gap:10px;align-items:center;padding:12px;border:1px solid #ffffff16;border-radius:10px;background:#414344}
+.road-arcade-summary>div:not(.road-countdown){display:grid;gap:4px}.road-arcade-summary small{color:#c2c6c4;font-size:9px;font-weight:850;letter-spacing:.07em}.road-arcade-summary strong{color:#fff;font-size:19px;font-variant-numeric:tabular-nums}
+@media(min-width:850px){.road-arcade-summary{grid-template-columns:1fr 1fr}.road-arcade-summary .road-countdown{grid-column:1/-1}}

@@ -10,6 +10,7 @@ from decimal import Decimal
 
 from fastapi import HTTPException
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.config import settings
@@ -27,7 +28,7 @@ from app.services.game_service import GameService
 from app.services.road_crossing_rng import (create_commitment as make_commitment, create_result_receipt,
     decrypt_seed, lane_result, public_key_info, verify_receipt)
 from app.services.road_crossing_rules import (MULTIPLIERS_BPS, PROBABILITY_SCALE, RULESET_HASH,
-    RULESET_ID, SURVIVAL_THRESHOLDS, TERMS, gross_payout_minor, public_terms)
+    RULESET_ID, SURVIVAL_THRESHOLDS, TERMS, FREE_RULESET_ID, FREE_RULESET_HASH, FREE_TERMS, gross_payout_minor, public_terms)
 from app.services.wallet_ledger_service import WalletLedgerService
 from app.services.runtime_cache import get_json, set_json
 
@@ -57,13 +58,32 @@ def ensure_default_ruleset(session: Session) -> RoadRuleset:
             rules_hash=RULESET_HASH, status="DRAFT")
         session.add(row)
         session.flush()
+    ensure_free_ruleset(session)
+    return row
+
+
+def ensure_free_ruleset(session: Session) -> RoadRuleset:
+    row = session.get(RoadRuleset, FREE_RULESET_ID)
+    if row is None:
+        try:
+            with session.begin_nested():
+                row = RoadRuleset(id=FREE_RULESET_ID, difficulty="free", version=1, terms=FREE_TERMS,
+                    rules_hash=FREE_RULESET_HASH, status="DRAFT")
+                session.add(row)
+                session.flush()
+        except IntegrityError:
+            row = session.get(RoadRuleset, FREE_RULESET_ID)
+            if row is None:
+                raise
+    if row.rules_hash != FREE_RULESET_HASH or row.terms != FREE_TERMS:
+        raise RuntimeError("Free Road Crossing ruleset does not match the pinned rules")
     return row
 
 
 def wagering_unavailable_reason(session: Session) -> str | None:
-    if not settings.ROAD_CROSSING_WAGERING_ENABLED:
+    if settings.ENVIRONMENT.lower() == "production" or settings.ROAD_CROSSING_FREE_PLAY_ENABLED or not settings.ROAD_CROSSING_WAGERING_ENABLED:
         return "Road Crossing wagering is paused."
-    ruleset = session.scalar(select(RoadRuleset).where(RoadRuleset.status == "ACTIVE").order_by(RoadRuleset.version.desc()))
+    ruleset = session.scalar(select(RoadRuleset).where(RoadRuleset.status == "ACTIVE", RoadRuleset.id != FREE_RULESET_ID).order_by(RoadRuleset.version.desc()))
     if ruleset is None:
         return "An approved Road Crossing ruleset is not active."
     game = session.get(Game, "road_crossing")
@@ -91,6 +111,9 @@ def _round_query(round_id: str, user_id: int | None = None, *, lock: bool = Fals
 
 
 def _snapshot(session: Session, row: RoadRound, *, wallet: Wallet | None = None, include_wallet: bool = True) -> dict:
+    if row.ruleset_id == FREE_RULESET_ID:
+        from app.services.road_crossing_free_service import free_snapshot
+        return free_snapshot(row)
     terms = row.ruleset.terms
     current_bps = terms["multipliers_bps"][row.last_safe_lane - 1] if row.last_safe_lane else None
     next_bps = terms["multipliers_bps"][row.last_safe_lane] if row.last_safe_lane < terms["lane_count"] else None
@@ -138,11 +161,11 @@ def _terms_public(ruleset: RoadRuleset) -> dict:
 
 
 def config_view(session: Session) -> dict:
-    rows = session.scalars(select(RoadRuleset).order_by(RoadRuleset.difficulty, RoadRuleset.version.desc())).all()
+    rows = session.scalars(select(RoadRuleset).where(RoadRuleset.id != FREE_RULESET_ID).order_by(RoadRuleset.difficulty, RoadRuleset.version.desc())).all()
     active = next((row for row in rows if row.status == "ACTIVE"), None)
     display = active or next((row for row in rows if row.status in {"DRAFT", "PENDING_APPROVAL", "PAUSED"}), None)
     unavailable = wagering_unavailable_reason(session)
-    return {"gameId": "road_crossing", "currency": "INR", "available": display is not None,
+    return {"gameId": "road_crossing", "currency": "INR", "available": display is not None, "freePlayEnabled": False,
         "wageringEnabled": unavailable is None, "availabilityReason": unavailable,
         "serverTime": _utcnow().isoformat() + "Z", "ruleset": _terms_public(display) if display else None,
         "fairness": {"protocol": "road-crossing-hmac-rejection-v1", **public_key_info()}}
@@ -169,13 +192,15 @@ def game_state(session: Session, user: User) -> dict:
 def create_commitment(session: Session, *, user_id: int, difficulty: str) -> dict:
     if wagering_unavailable_reason(session):
         _error(503, wagering_unavailable_reason(session), "ROAD_WAGERING_PAUSED")
-    ruleset = session.scalar(select(RoadRuleset).where(RoadRuleset.difficulty == difficulty.lower(), RoadRuleset.status == "ACTIVE"))
+    ruleset = session.scalar(select(RoadRuleset).where(RoadRuleset.difficulty == difficulty.lower(), RoadRuleset.status == "ACTIVE", RoadRuleset.id != FREE_RULESET_ID))
     if ruleset is None:
         _error(409, "That difficulty has no approved active ruleset.", "ROAD_RULESET_UNAVAILABLE")
     session.execute(select(User.id).where(User.id == user_id).with_for_update()).scalar_one()
     active = _active(session, user_id)
     now = _utcnow()
     if active:
+        if active.ruleset_id == FREE_RULESET_ID:
+            _error(409, "Finish the free-play round first.", "ROAD_ACTIVE_ROUND")
         if active.status == "COMMITTED" and active.expires_at and active.expires_at > now and active.ruleset_id == ruleset.id:
             return {"roundId": active.id, "version": active.version, "rulesetId": active.ruleset_id,
                 "rulesHash": ruleset.rules_hash, "nonce": active.nonce, "commitment": active.commitment_hash,
@@ -308,6 +333,9 @@ def _terminal(session: Session, row: RoadRound, *, status: str, reason: str, gro
 
 
 def _timeout_locked(session: Session, row: RoadRound) -> RoadRound:
+    if row.ruleset_id == FREE_RULESET_ID:
+        from app.services.road_crossing_free_service import expire_free_round
+        return expire_free_round(session, row)
     now = _utcnow()
     if row.status == "COMMITTED" and row.expires_at and row.expires_at <= now:
         row.status, row.version, row.result_reason = "EXPIRED", row.version + 1, "COMMITMENT_EXPIRED"
@@ -335,7 +363,7 @@ def process_timeout(session: Session, round_id: str) -> RoadRound:
 
 def _locked_owned(session: Session, user_id: int, round_id: str) -> RoadRound:
     row = session.scalar(_round_query(round_id, user_id, lock=True))
-    if row is None:
+    if row is None or row.ruleset_id == FREE_RULESET_ID:
         _error(404, "Road Crossing round not found.", "ROAD_ROUND_NOT_FOUND")
     return row
 
@@ -386,6 +414,8 @@ def advance(session: Session, *, user_id: int, round_id: str, expected_version: 
     row = _timeout_locked(session, row)
     if row.status != "ACTIVE":
         return _snapshot(session, row)
+    if settings.ENVIRONMENT.lower() == "production" or settings.ROAD_CROSSING_FREE_PLAY_ENABLED:
+        _error(503, "Additional paid crossings are disabled. Resolve the existing round using cash out or return.", "ROAD_WAGERING_PAUSED")
     if row.version != expected_version:
         _error(409, "This round changed. Review the current offer before acting.", "ROAD_VERSION_CONFLICT")
     terms, lane = row.ruleset.terms, row.last_safe_lane + 1
@@ -515,6 +545,8 @@ def recover_expired_rounds(session_factory, *, limit: int = 50) -> int:
 
 
 def submit_ruleset(session: Session, *, ruleset_id: str, admin_id: int, reason: str) -> dict:
+    if ruleset_id == FREE_RULESET_ID:
+        _error(409, "Free-play rules cannot be submitted for paid wagering.", "ROAD_FREE_RULESET")
     row = session.scalar(select(RoadRuleset).where(RoadRuleset.id == ruleset_id).with_for_update())
     if row is None or not reason.strip():
         _error(404 if row is None else 422, "Ruleset or approval reason is invalid.", "ROAD_RULESET_NOT_FOUND")
@@ -528,12 +560,14 @@ def submit_ruleset(session: Session, *, ruleset_id: str, admin_id: int, reason: 
 
 
 def approve_ruleset(session: Session, *, ruleset_id: str, admin_id: int, reason: str) -> dict:
+    if ruleset_id == FREE_RULESET_ID:
+        _error(409, "Free-play rules cannot be approved for paid wagering.", "ROAD_FREE_RULESET")
     row = session.scalar(select(RoadRuleset).where(RoadRuleset.id == ruleset_id).with_for_update())
     if row is None:
         _error(404, "Road Crossing ruleset not found.", "ROAD_RULESET_NOT_FOUND")
     if row.status != "PENDING_APPROVAL" or row.submitted_by == admin_id or not reason.strip():
         _error(409, "Approval requires a different administrator and a submitted ruleset.", "ROAD_RULESET_APPROVAL_REQUIRED")
-    for active in session.scalars(select(RoadRuleset).where(RoadRuleset.status == "ACTIVE").with_for_update()).all():
+    for active in session.scalars(select(RoadRuleset).where(RoadRuleset.status == "ACTIVE", RoadRuleset.id != FREE_RULESET_ID).with_for_update()).all():
         active.status = "RETIRED"
     row.status, row.approved_by, row.approved_at = "ACTIVE", admin_id, _utcnow()
     game = session.get(Game, "road_crossing")
@@ -549,7 +583,7 @@ def approve_ruleset(session: Session, *, ruleset_id: str, admin_id: int, reason:
 def pause_wagering(session: Session, *, admin_id: int, reason: str) -> dict:
     if not reason.strip():
         _error(422, "A pause reason is required.", "ROAD_PAUSE_REASON_REQUIRED")
-    row = session.scalar(select(RoadRuleset).where(RoadRuleset.status == "ACTIVE").with_for_update())
+    row = session.scalar(select(RoadRuleset).where(RoadRuleset.status == "ACTIVE", RoadRuleset.id != FREE_RULESET_ID).with_for_update())
     if row:
         row.status = "PAUSED"
     game = session.get(Game, "road_crossing")
