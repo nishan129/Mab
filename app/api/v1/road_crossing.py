@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from fastapi import APIRouter, Depends, Header, Query
+from fastapi import APIRouter, Depends, Header, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
@@ -16,7 +16,11 @@ from app.services.road_crossing_service import (approve_refund_resolution, appro
     config_view, create_commitment, execute_command, game_state, history_page, live_wins, pause_wagering, play,
     request_refund_resolution, return_stake, submit_ruleset, advance)
 
-router = APIRouter(prefix="/api/v1/road-crossing", tags=["Road Crossing"])
+def no_store(response: Response) -> None:
+    response.headers["Cache-Control"] = "no-store"
+
+
+router = APIRouter(prefix="/api/v1/road-crossing", tags=["Road Crossing"], dependencies=[Depends(no_store)])
 
 
 class CommitmentRequest(BaseModel):

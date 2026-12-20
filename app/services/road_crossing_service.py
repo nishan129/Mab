@@ -99,6 +99,7 @@ def _snapshot(session: Session, row: RoadRound, *, wallet: Wallet | None = None,
     return {"roundId": row.id, "version": row.version, "status": row.status,
         "reason": row.result_reason, "rulesetId": row.ruleset_id, "rulesHash": row.ruleset.rules_hash,
         "difficulty": row.ruleset.difficulty, "currency": row.currency, "stakeMinor": row.stake_minor,
+        "multipliersBps": terms["multipliers_bps"],
         "lastSafeLane": row.last_safe_lane, "attemptedLane": row.attempted_lane,
         "currentMultiplierBps": current_bps, "nextMultiplierBps": next_bps,
         "cashoutMinor": row.gross_offered_minor, "grossPaidMinor": row.gross_paid_minor,
@@ -149,13 +150,10 @@ def config_view(session: Session) -> dict:
 
 def game_state(session: Session, user: User) -> dict:
     active = _active(session, user.id)
-    if active and active.status == "COMMITTED" and active.expires_at and active.expires_at <= _utcnow():
-        active.status = "EXPIRED"
-        active.version += 1
-        session.commit()
-        active = None
-    elif active and active.status == "ACTIVE" and active.expires_at and active.expires_at <= _utcnow():
+    if active and active.status in {"COMMITTED", "ACTIVE"} and active.expires_at and active.expires_at <= _utcnow():
         active = process_timeout(session, active.id)
+        if active and active.status == "EXPIRED":
+            active = None
     wallet = session.scalar(select(Wallet).where(Wallet.user_id == user.id).execution_options(populate_existing=True))
     rounds = session.scalars(select(RoadRound).options(selectinload(RoadRound.ruleset)).where(
         RoadRound.user_id == user.id, RoadRound.bet_id.is_not(None)).order_by(
@@ -165,7 +163,7 @@ def game_state(session: Session, user: User) -> dict:
         "currency": "INR", "cashBalanceMinor": int(Decimal(wallet.cash_balance) * 100) if wallet else 0,
         "walletVersion": wallet.balance_version if wallet else 0,
         "activeRound": _snapshot(session, active, wallet=wallet) if active else None,
-        "recentRounds": [_snapshot(session, row, wallet=None) for row in rounds]}
+        "recentRounds": [_snapshot(session, row, include_wallet=False) for row in rounds]}
 
 
 def create_commitment(session: Session, *, user_id: int, difficulty: str) -> dict:
@@ -387,7 +385,6 @@ def advance(session: Session, *, user_id: int, round_id: str, expected_version: 
     row = _locked_owned(session, user_id, round_id)
     row = _timeout_locked(session, row)
     if row.status != "ACTIVE":
-        _event(session, row)
         return _snapshot(session, row)
     if row.version != expected_version:
         _error(409, "This round changed. Review the current offer before acting.", "ROAD_VERSION_CONFLICT")

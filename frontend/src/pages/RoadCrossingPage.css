@@ -14,3 +14,17 @@
 @media(min-width:850px){.road-main{grid-template-columns:minmax(0,1fr) 320px;grid-template-rows:minmax(460px,1fr);min-height:590px}.road-stage{min-height:590px}.road-controls{align-self:end;margin:14px 12px 18px 0;border-radius:14px}.road-active-summary{grid-template-columns:1fr 1fr}.road-countdown{justify-content:center}.road-action-row{grid-template-columns:1fr}.road-stake-line{min-height:48px}}
 @media(max-width:520px){.road-page{padding:0 0 22px;min-height:calc(100vh - 64px)}.road-frame{min-height:calc(100vh - 64px);border-right:0;border-left:0;border-radius:0}.road-topbar{grid-template-columns:1fr auto 1fr;padding:5px 8px}.road-top-actions{gap:5px}.road-top-actions a,.road-top-actions button{width:31px;height:31px}.road-balance{min-width:80px;padding:8px 7px;font-size:10px}.road-deposit{padding:8px 9px;font-size:10px}.road-header-tools{gap:5px}.road-subbar{gap:5px;padding-right:7px;padding-left:9px;font-size:9px}.road-social{gap:6px}.road-social span{max-width:115px}.road-icon-button{width:28px;height:29px;padding:0}.road-main{grid-template-rows:minmax(280px,1fr) auto;min-height:calc(100vh - 180px)}.road-stage{min-height:280px}.road-controls{gap:8px;padding:9px 10px 11px;border-radius:13px}.road-quick-stakes button{min-height:38px}.road-play,.road-cashout,.road-secondary-action{min-height:45px}.road-active-summary{grid-template-columns:repeat(3,minmax(0,1fr)) auto;gap:5px}.road-active-summary small{font-size:7px}.road-active-summary strong{font-size:10px}.road-countdown{padding:6px;font-size:10px}.road-action-row{grid-template-columns:minmax(80px,.8fr) minmax(120px,1.2fr)}.road-footer{font-size:8px}}
 @media(prefers-reduced-motion:reduce){.road-play,.road-cashout,.road-secondary-action{transition:none}}
+.road-scene-hint{pointer-events:auto;cursor:pointer}
+.road-page button:focus-visible,.road-page a:focus-visible,.road-page input:focus-visible,.road-page canvas:focus-visible,.road-page select:focus-visible{outline:2px solid #9cecb1;outline-offset:3px}
+.road-active-summary{grid-template-columns:repeat(2,minmax(0,1fr)) auto}
+.road-history-item{flex-wrap:wrap}
+.road-history-item button,.road-history-list>button{padding:8px 12px;border:1px solid #ffffff30;border-radius:8px;background:#505253;color:#fff;font-weight:750;font-size:11px;cursor:pointer}
+.road-result small{overflow-wrap:anywhere}
+.road-controls button:disabled{cursor:not-allowed}
+.road-page{padding-bottom:max(22px,env(safe-area-inset-bottom))}
+@media(max-width:520px){.road-main{grid-template-rows:minmax(260px,1fr) auto}.road-stage{min-height:260px}.road-active-summary{grid-template-columns:repeat(2,minmax(0,1fr)) auto}.road-header-tools{min-width:0}.road-brand{font-size:10px}.road-balance{min-width:0}.road-deposit{padding:8px 6px}.road-history-item>div{flex:1 1 170px}}
+@media(min-width:850px){.road-active-summary{grid-template-columns:1fr 1fr}.road-countdown{grid-column:1/-1}}
+.road-odds-list{display:grid;gap:6px;list-style:none;padding:6px 0;max-height:220px;overflow:auto}
+.road-odds-list li{display:grid;grid-template-columns:1fr auto 1fr;gap:12px;padding:5px 8px;background:#242627;border-radius:6px}
+.road-odds-list li span:last-child{text-align:right}
+.road-help-copy details{margin:12px 0}.road-help-copy a{color:#b1f7c4;text-decoration:underline}

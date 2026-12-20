@@ -1,0 +1,190 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+// Run through scripts/verify_road_crossing_browser.py, which supplies only local test credentials.
+const origin = process.env.ROAD_TEST_ORIGIN;
+const token = process.env.ROAD_TEST_ACCESS_TOKEN;
+assert.match(origin ?? '', /^http:\/\/127\.0\.0\.1:\d+$/);
+assert.ok(token);
+const profile = await mkdtemp(path.join(tmpdir(), 'sat-road-browser-'));
+const chrome = spawn(process.env.ROAD_TEST_CHROME || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', [
+  '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
+  '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank',
+], { windowsHide: true, stdio: 'ignore' });
+
+async function until(fn, description, timeout = 15000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    const result = await fn();
+    if (result) return result;
+    await sleep(100);
+  }
+  throw new Error(`Timed out: ${description}`);
+}
+
+let socket;
+try {
+  const port = await until(async () => {
+    try { return Number((await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]); }
+    catch { return null; }
+  }, 'Chrome debugger');
+  const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+  socket = new WebSocket(targets.find(target => target.type === 'page').webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+  let sequence = 0;
+  const requests = new Map();
+  const events = [];
+  let dropped = false;
+  let dropCount = 0;
+  socket.onmessage = event => {
+    const message = JSON.parse(event.data);
+    if (message.id) {
+      const task = requests.get(message.id);
+      if (!task) return;
+      requests.delete(message.id);
+      message.error ? task.reject(new Error(message.error.message)) : task.resolve(message.result);
+    } else if (message.method === 'Network.webSocketFrameReceived') {
+      try { events.push(JSON.parse(message.params.response.payloadData)); } catch { /* Ignore non-JSON heartbeats. */ }
+    } else if (message.method === 'Network.webSocketHandshakeResponseReceived') {
+      console.log('Browser WebSocket handshake:', message.params.response.status);
+    } else if (message.method === 'Network.webSocketFrameError') {
+      console.log('Browser WebSocket frame error');
+    } else if (message.method === 'Network.responseReceived' && message.params.response.url.endsWith('/api/ws-ticket')) {
+      console.log('Browser ticket response:', message.params.response.status);
+    } else if (message.method === 'Fetch.requestPaused') {
+      // Drop exactly one committed advance response to exercise real lost-response recovery.
+      dropped = true;
+      dropCount += 1;
+      void send('Fetch.failRequest', { requestId: message.params.requestId, errorReason: 'ConnectionReset' });
+    }
+  };
+  function send(method, params = {}) {
+    return new Promise((resolve, reject) => {
+      const id = ++sequence;
+      requests.set(id, { resolve, reject });
+      socket.send(JSON.stringify({ id, method, params }));
+    });
+  }
+  async function evaluate(expression) {
+    const result = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? 'Browser evaluation failed');
+    return result.result.value;
+  }
+  const $ = selector => `document.querySelector(${JSON.stringify(selector)})`;
+  const text = selector => evaluate(`${$(selector)}?.innerText ?? ''`);
+  const waitEnabled = selector => until(() => evaluate(`!!${$(selector)} && !${$(selector)}.disabled`), selector);
+  const click = async selector => { await waitEnabled(selector); await evaluate(`${$(selector)}.click()`); };
+  const state = () => evaluate(`fetch('/api/v1/road-crossing/state').then(r=>r.json()).then(r=>r.data)`);
+  const balanceText = minor => `₹${(minor / 100).toLocaleString('en-IN', {minimumFractionDigits:2,maximumFractionDigits:2})}`;
+  const expectBalance = async minor => {
+    await until(async () => (await text('.road-balance')).includes(balanceText(minor)), `wallet ${minor}`);
+    const account = await evaluate(`fetch('/api/account/info',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.json()).then(r=>r.data.info.cash)`);
+    assert.equal(Math.round(account * 100), minor);
+  };
+  const waitRound = async predicate => until(async () => {
+    const snapshot = await state();
+    const round = snapshot.activeRound ?? snapshot.recentRounds[0];
+    return round && predicate(round) ? round : null;
+  }, 'committed round');
+  await send('Page.enable'); await send('Network.enable'); await send('Runtime.enable');
+  await send('Network.setCookie', { name: process.env.ROAD_TEST_COOKIE_NAME || 'sat_access_token', value: token, url: origin, httpOnly: true });
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  await send('Page.navigate', { url: `${origin}/road-crossing` });
+  await waitEnabled('.road-start');
+  await until(async () => (await text('.road-footer')).includes('Live connection'), 'authenticated WebSocket');
+  assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), true, 'mobile layout overflows');
+  const starting = (await state()).cashBalanceMinor;
+  await expectBalance(starting);
+  await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/v1/road-crossing/rounds/*/play', requestStage: 'Response' }] });
+  await click('.road-start');
+  let active = await waitRound(round => round.status === 'ACTIVE');
+  await until(() => dropCount === 1, 'lost Play response');
+  await send('Fetch.disable');
+  await waitEnabled('.road-secondary-action');
+  assert.equal((await state()).activeRound.version, 1);
+  const firstId = active.roundId;
+  await expectBalance(starting - active.stakeMinor);
+  await until(() => events.some(event => event.type === 'ROAD_WALLET_CHANGED' && event.data.roundId === firstId), 'private wallet outbox event');
+  await send('Page.reload');
+  await waitEnabled('.road-secondary-action');
+  assert.equal((await state()).activeRound.roundId, firstId);
+  await click('.road-secondary-action');
+  await waitRound(round => round.roundId === firstId && round.status === 'REFUNDED');
+  await expectBalance(starting);
+  await until(async () => (await text('.road-result')).includes('Stake returned'), 'refund remains on screen');
+  console.log('PASS stake hold, reload recovery, refund, wallet, private WebSocket event and mobile layout');
+
+  await click('.road-start');
+  const remote = await waitRound(round => round.status === 'ACTIVE' && round.roundId !== firstId);
+  await expectBalance(starting - remote.stakeMinor);
+  const returnedElsewhere = await fetch(`${origin}/api/v1/road-crossing/rounds/${remote.roundId}/return`, {
+    method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
+    body: JSON.stringify({ expected_version: remote.version }),
+  }).then(response => response.json());
+  assert.equal(returnedElsewhere.data.status, 'REFUNDED');
+  await until(() => events.some(event => event.type === 'ROAD_ROUND_CHANGED' && event.data.roundId === remote.roundId && event.data.status === 'REFUNDED'), 'remote round WebSocket event');
+  await until(async () => (await text('.road-result')).includes('Stake returned'), 'remote settlement displayed');
+  await expectBalance(starting);
+  console.log('PASS second client settlement synchronized through real WebSocket');
+
+  let won = false;
+  let lost = false;
+  let responseRecovery = false;
+  // Outcomes are produced by the real server RNG. No override or fixture draw is used.
+  for (let attempt = 0; attempt < 12 && (!won || !lost); attempt++) {
+    const before = (await state()).cashBalanceMinor;
+    const old = (await state()).recentRounds[0]?.roundId;
+    await click('.road-start');
+    active = await waitRound(round => round.status === 'ACTIVE' && round.roundId !== old);
+    const stake = active.stakeMinor;
+    await expectBalance(before - stake);
+    while (active.status === 'ACTIVE') {
+      const version = active.version;
+      if (!responseRecovery) {
+        dropped = false;
+        await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/v1/road-crossing/rounds/*/advance', requestStage: 'Response' }] });
+      }
+      await click('.road-action-row .road-play');
+      active = await waitRound(round => round.roundId === active.roundId && round.version > version);
+      if (!responseRecovery) {
+        await until(() => dropped, 'lost response');
+        await send('Fetch.disable');
+        await until(async () => !(await text('.road-controls')).includes('Previous action awaiting confirmation'), 'recover committed advance');
+        assert.equal((await state()).recentRounds[0].version, version + 1);
+        responseRecovery = true;
+        console.log('PASS committed advance response loss recovery without duplicate crossing');
+      }
+      if (active.status === 'ACTIVE' && !won) {
+        const version = active.version;
+        await click('.road-cashout');
+        active = await waitRound(round => round.roundId === active.roundId && round.version > version);
+      }
+      if (active.status !== 'ACTIVE') {
+        const expected = before + active.netMinor;
+        await expectBalance(expected);
+        await until(async () => (await text('.road-result')).includes('Net'), 'terminal result');
+        await click('.road-result button');
+        await until(async () => (await text('.road-proof-copy pre')).includes(active.roundId), 'actual signed receipt');
+        await click('.road-dialog-head button');
+        if (active.status === 'LOST') { lost = true; assert.equal(active.netMinor, -stake); console.log('PASS collision loss, wallet and receipt'); }
+        if (active.status === 'CASHED_OUT' || active.status === 'FINISHED') { won = true; assert.ok(active.netMinor > 0); console.log('PASS win, wallet and receipt'); }
+      }
+    }
+  }
+  assert.ok(won && lost && responseRecovery, 'Both real outcomes and recovery must be observed');
+  await click('[aria-label="Open round history"]');
+  await until(async () => (await text('.road-history-list')).includes('Collision') && (await text('.road-history-list')).includes('Collected'), 'history');
+  await click('.road-dialog-head button');
+  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), true, 'desktop layout overflows');
+  console.log('PASS paginated API history and desktop layout');
+} finally {
+  socket?.close();
+  chrome.kill();
+  await sleep(1000);
+  await rm(profile, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 }).catch(() => undefined);
+}

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useState } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
 import { Navbar } from './components/layout/Navbar';
@@ -12,7 +12,6 @@ import { CricketPage } from './pages/CricketPage';
 import { LotteryPage } from './pages/LotteryPage';
 import { AviatorPage } from './pages/AviatorPage';
 import { MiniRoulettePage } from './pages/MiniRoulettePage';
-import { RoadCrossingPage } from './pages/RoadCrossingPage';
 import { LoginPage } from './pages/LoginPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { DashboardPage } from './pages/DashboardPage';
@@ -25,6 +24,8 @@ import { ResponsibleGamblingPage } from './pages/ResponsibleGamblingPage';
 import { AccountIssuePage } from './pages/AccountIssuePage';
 import { AdminPage } from './pages/AdminPage';
 import { ShieldAlert, CheckCircle2 } from 'lucide-react';
+
+const RoadCrossingPage = lazy(() => import('./pages/RoadCrossingPage').then(module => ({ default: module.RoadCrossingPage })));
 
 // Scroll to top helper on route change
 function ScrollToTop() {
@@ -162,7 +163,7 @@ function App() {
               <Route path="/lottery" element={<LotteryPage />} />
               <Route path="/aviator" element={<ProtectedRoute><AviatorPage /></ProtectedRoute>} />
               <Route path="/mini-roulette" element={<ProtectedRoute><MiniRoulettePage /></ProtectedRoute>} />
-              <Route path="/road-crossing" element={<ProtectedRoute><RoadCrossingPage /></ProtectedRoute>} />
+              <Route path="/road-crossing" element={<ProtectedRoute><Suspense fallback={<div role="status" className="min-h-screen grid place-items-center">Loading Road Crossing…</div>}><RoadCrossingPage /></Suspense></ProtectedRoute>} />
               <Route path="/mobileAllGame" element={<GamesPage />} />
               <Route path="/vip" element={<VipClubPage />} />
               <Route path="/vipClub" element={<VipClubPage />} />

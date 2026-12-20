@@ -104,6 +104,8 @@ def test_full_cashout_flow_atomic_wallet_receipt_and_replay(client, db_session, 
     active = started.json()["data"]
     assert active["availableCashMinor"] == 90000
     assert active["status"] == "ACTIVE" and active["lastSafeLane"] == 0
+    assert active["multipliersBps"] == list(MULTIPLIERS_BPS)
+    assert started.headers["cache-control"] == "no-store"
 
     step_key = uuid4().hex
     stepped = client.post(f"{ROOT}/rounds/{commitment['roundId']}/advance",
@@ -156,6 +158,12 @@ def test_collision_settles_once_and_cannot_replay_as_cashout(client, db_session,
     assert bet.status == "SETTLED" and bet.actual_profit_loss == Decimal("-100.00")
     proof = client.get(f"{ROOT}/rounds/{commitment['roundId']}/proof", headers=headers).json()["data"]
     assert verify_receipt(proof)["outcome"] == "LOST"
+    # A different browser can submit an obsolete Advance after a terminal event.
+    late = client.post(f"{ROOT}/rounds/{commitment['roundId']}/advance",
+        headers={**headers, "Idempotency-Key": uuid4().hex}, json={"expected_version": started["version"]})
+    assert late.json()["status"] == 200
+    assert late.json()["data"]["version"] == lost["version"]
+    assert late.json()["data"]["status"] == "LOST"
 
 
 def test_unplayed_return_and_insufficient_funds(client, db_session, road_ready, road_player):

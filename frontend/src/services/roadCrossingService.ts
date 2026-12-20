@@ -28,6 +28,7 @@ export interface RoadSnapshot {
   rulesHash: string;
   difficulty: string;
   currency: string;
+  multipliersBps: number[];
   stakeMinor: number | null;
   lastSafeLane: number;
   attemptedLane: number | null;
@@ -51,6 +52,7 @@ export interface RoadConfig {
   available: boolean;
   wageringEnabled: boolean;
   availabilityReason: string | null;
+  serverTime: string;
   ruleset: RoadRuleset | null;
 }
 
@@ -77,20 +79,40 @@ export interface RoadCommitment {
   expiresAt: string;
 }
 
+export interface RoadPlayBody {
+  expected_version: number;
+  rules_hash: string;
+  stake_minor: number;
+  client_seed: string;
+}
+
+export interface RoadHistory {
+  items: RoadSnapshot[];
+  nextCursor: string | null;
+  hasMore: boolean;
+}
+
+const get = <T>(path: string) => api.request<T>(`${ROOT}${path}`, {
+  method: 'GET', cache: 'no-store', signal: AbortSignal.timeout(12000),
+});
+const post = <T>(path: string, body: unknown, key: string) => api.request<T>(`${ROOT}${path}`, {
+  method: 'POST', body: JSON.stringify(body), headers: { 'Idempotency-Key': key }, signal: AbortSignal.timeout(12000),
+});
+
 export const roadCrossingService = {
-  config: () => api.get<RoadConfig>(`${ROOT}/config`),
-  state: () => api.get<RoadState>(`${ROOT}/state`),
-  commitment: (difficulty: string, key: string) => api.post<RoadCommitment>(`${ROOT}/commitments`, { difficulty }, { 'Idempotency-Key': key }),
-  play: (id: string, body: { expected_version: number; rules_hash: string; stake_minor: number; client_seed: string }, key: string) =>
-    api.post<RoadSnapshot>(`${ROOT}/rounds/${encodeURIComponent(id)}/play`, body, { 'Idempotency-Key': key }),
+  config: () => get<RoadConfig>('/config'),
+  state: () => get<RoadState>('/state'),
+  commitment: (difficulty: string, key: string) => post<RoadCommitment>('/commitments', { difficulty }, key),
+  play: (id: string, body: RoadPlayBody, key: string) =>
+    post<RoadSnapshot>(`/rounds/${encodeURIComponent(id)}/play`, body, key),
   advance: (id: string, version: number, key: string) =>
-    api.post<RoadSnapshot>(`${ROOT}/rounds/${encodeURIComponent(id)}/advance`, { expected_version: version }, { 'Idempotency-Key': key }),
+    post<RoadSnapshot>(`/rounds/${encodeURIComponent(id)}/advance`, { expected_version: version }, key),
   cashout: (id: string, version: number, key: string) =>
-    api.post<RoadSnapshot>(`${ROOT}/rounds/${encodeURIComponent(id)}/cashout`, { expected_version: version }, { 'Idempotency-Key': key }),
+    post<RoadSnapshot>(`/rounds/${encodeURIComponent(id)}/cashout`, { expected_version: version }, key),
   returnStake: (id: string, version: number, key: string) =>
-    api.post<RoadSnapshot>(`${ROOT}/rounds/${encodeURIComponent(id)}/return`, { expected_version: version }, { 'Idempotency-Key': key }),
-  round: (id: string) => api.get<RoadSnapshot>(`${ROOT}/rounds/${encodeURIComponent(id)}`),
-  proof: (id: string) => api.get<Record<string, unknown>>(`${ROOT}/rounds/${encodeURIComponent(id)}/proof`),
-  history: () => api.get<{ items: RoadSnapshot[]; nextCursor: string | null; hasMore: boolean }>(`${ROOT}/history?limit=20`),
-  liveWins: () => api.get<{ wins: Array<{ id: string; username: string; amount: number; settledAt: string }> }>(`${ROOT}/live-wins`),
+    post<RoadSnapshot>(`/rounds/${encodeURIComponent(id)}/return`, { expected_version: version }, key),
+  round: (id: string) => get<RoadSnapshot>(`/rounds/${encodeURIComponent(id)}`),
+  proof: (id: string) => get<Record<string, unknown>>(`/rounds/${encodeURIComponent(id)}/proof`),
+  history: (cursor?: string) => get<RoadHistory>(`/history?${new URLSearchParams({ limit: '20', ...(cursor ? { cursor } : {}) })}`),
+  liveWins: () => get<{ wins: Array<{ id: string; username: string; amount: number; settledAt: string }> }>('/live-wins'),
 };

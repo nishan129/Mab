@@ -1,29 +1,26 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, AudioLines, CheckCircle2, CircleHelp, Clock3, History, Volume2, VolumeX, Wallet } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { wsService } from '../services/websocketService';
-import { commandKey, completeCommand } from '../services/commandIdempotency';
-import { RoadConfig, RoadSnapshot, RoadState, roadCrossingService } from '../services/roadCrossingService';
+import { roadCrossingService } from '../services/roadCrossingService';
+import type { RoadHistory, RoadSnapshot } from '../services/roadCrossingService';
+import { useRoadCrossing } from './useRoadCrossing';
 import './RoadCrossingPage.css';
 
-const observedEasy = [10100,10300,10600,11000,11500,11900,12400,13000,13500,14200,14800,15600,16500,17500,18500,19800,21200,22800,24700,27000,29600,32800,37000,41100,46400,53900,65000,83600,120800,232400];
+const emptyBoard: number[] = [];
 const money = (minor: number | null | undefined) => `₹${((minor ?? 0) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const multiplier = (bps: number | null | undefined) => bps == null ? '—' : `${(bps / 10000).toFixed(2)}×`;
-const terminal = (status?: RoadSnapshot['status']) => Boolean(status && ['LOST', 'FINISHED', 'CASHED_OUT', 'REFUNDED', 'EXPIRED'].includes(status));
+const terminal = (status?: RoadSnapshot['status']) => Boolean(status && ['LOST', 'FINISHED', 'CASHED_OUT', 'REFUNDED'].includes(status));
 
-const RoadScene: React.FC<{ multipliers: number[]; round: RoadSnapshot | null; hopNonce: number }> = ({ multipliers, round, hopNonce }) => {
+const RoadScene: React.FC<{ multipliers: number[]; round: RoadSnapshot | null; animate: boolean }> = ({ multipliers, round, animate }) => {
   const canvas = useRef<HTMLCanvasElement>(null);
   const camera = useRef(0);
   const dragging = useRef(false);
   const lastX = useRef(0);
   const maxCamera = useRef(0);
-  const previousLane = useRef(round?.lastSafeLane ?? 0);
-  const hopTime = useRef(0);
-
-  useEffect(() => {
-    if (hopNonce > 0) hopTime.current = performance.now();
-  }, [hopNonce]);
+  const position = useRef<number | null>(null);
+  const follow = useRef(true);
+  const reduced = useRef(false);
 
   useEffect(() => {
     const element = canvas.current;
@@ -33,8 +30,18 @@ const RoadScene: React.FC<{ multipliers: number[]; round: RoadSnapshot | null; h
     let width = 900;
     let height = 420;
     let last = 0;
+    let started = 0;
+    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    reduced.current = motion.matches;
+    const updateMotion = () => { reduced.current = motion.matches; };
+    motion.addEventListener("change", updateMotion);
     const laneWidth = 158;
     const start = 98;
+    const lane = round?.status === 'LOST' ? round.attemptedLane ?? round.lastSafeLane : round?.lastSafeLane ?? 0;
+    const targetX = lane > 0 ? start + (lane - .5) * laneWidth : start / 2;
+    const fromX = animate && position.current != null ? position.current : targetX;
+    position.current = fromX;
+    follow.current = true;
     const pixelRatio = Math.min(window.devicePixelRatio || 1, 1.6);
     const resize = () => {
       const rect = element.getBoundingClientRect();
@@ -60,7 +67,7 @@ const RoadScene: React.FC<{ multipliers: number[]; round: RoadSnapshot | null; h
     const drawCar = (x: number, y: number, color: string, phase: number) => {
       ctx.save();
       ctx.translate(x, y);
-      ctx.rotate(Math.PI / 2 + Math.sin(phase) * 0.025);
+      ctx.rotate(Math.sin(phase) * 0.025);
       roundRect(-24, -39, 48, 78, 12, '#22272b', '#101214');
       roundRect(-19, -33, 38, 22, 7, color, '#ffdf70');
       roundRect(-15, -6, 30, 23, 5, '#84c9d4', '#193137');
@@ -71,10 +78,9 @@ const RoadScene: React.FC<{ multipliers: number[]; round: RoadSnapshot | null; h
       ctx.fillRect(-28, -24, 6, 15); ctx.fillRect(22, -24, 6, 15);
       ctx.restore();
     };
-    const drawChicken = (x: number, y: number, now: number) => {
-      const elapsed = now - hopTime.current;
-      const hop = elapsed < 360 ? Math.sin((elapsed / 360) * Math.PI) * 27 : 0;
-      const bob = Math.sin(now / 420) * 2;
+    const drawChicken = (x: number, y: number, now: number, progress: number) => {
+      const hop = reduced.current ? 0 : Math.sin(progress * Math.PI) * 27;
+      const bob = reduced.current ? 0 : Math.sin(now / 420) * 2;
       ctx.save(); ctx.translate(x, y - hop + bob);
       ctx.fillStyle = '#ffd94e'; ctx.fillRect(-8, 19, 5, 13); ctx.fillRect(7, 19, 5, 13);
       ctx.beginPath(); ctx.ellipse(0, 4, 25, 23, 0, 0, Math.PI * 2); ctx.fillStyle = '#f8fbf4'; ctx.fill();
@@ -88,14 +94,18 @@ const RoadScene: React.FC<{ multipliers: number[]; round: RoadSnapshot | null; h
 
     const draw = (now: number) => {
       frame = requestAnimationFrame(draw);
-      if (now - last < 32) return;
+      if (document.visibilityState !== 'visible' || now - last < 16) return;
+      const delta = last ? Math.min(64, now - last) : 16;
       last = now;
-      const lane = round?.status === 'ACTIVE' ? round.lastSafeLane : 0;
-      if (!dragging.current && round?.status === 'ACTIVE' && lane !== previousLane.current) {
-        const target = Math.max(0, Math.min(maxCamera.current, start + lane * laneWidth - width * 0.38));
-        camera.current += (target - camera.current) * 0.18;
+      if (!started) started = now;
+      const progress = reduced.current || fromX === targetX ? 1 : Math.min(1, (now - started) / 320);
+      const eased = 1 - (1 - progress) ** 2;
+      position.current = fromX + (targetX - fromX) * eased;
+      if (!dragging.current && follow.current) {
+        const target = Math.max(0, Math.min(maxCamera.current, targetX - width * .38));
+        camera.current = reduced.current || !animate ? target : camera.current + (target - camera.current) * Math.min(1, delta / 100);
       }
-      previousLane.current = lane;
+      const clock = reduced.current ? 0 : now;
 
       ctx.clearRect(0, 0, width, height);
       ctx.fillStyle = '#6a9c36'; ctx.fillRect(0, 0, width, height);
@@ -106,6 +116,8 @@ const RoadScene: React.FC<{ multipliers: number[]; round: RoadSnapshot | null; h
       }
       ctx.fillStyle = '#c5c2b5'; ctx.fillRect(0, 0, width, 18); ctx.fillRect(0, height - 18, width, 18);
       ctx.fillStyle = '#777573'; ctx.fillRect(0, 18, width, height - 36);
+      ctx.fillStyle = '#9fc060'; ctx.fillRect(-camera.current, 18, start, height - 36);
+      ctx.fillRect(start + multipliers.length * laneWidth - camera.current, 18, 100, height - 36);
       ctx.fillStyle = '#eee9d8';
       for (let i = 0; i <= multipliers.length; i++) {
         const x = start + i * laneWidth - camera.current;
@@ -120,16 +132,20 @@ const RoadScene: React.FC<{ multipliers: number[]; round: RoadSnapshot | null; h
         const x = start + index * laneWidth + laneWidth / 2 - camera.current;
         if (x < -50 || x > width + 50) continue;
         ctx.beginPath(); ctx.arc(x, height * 0.54, 39, 0, Math.PI * 2);
-        ctx.fillStyle = '#696862'; ctx.fill(); ctx.strokeStyle = '#4b4a48'; ctx.lineWidth = 4; ctx.stroke();
+        ctx.fillStyle = round?.status === 'LOST' && round.attemptedLane === index + 1 ? '#983d3d' : index < (round?.lastSafeLane ?? 0) ? '#527749' : '#696862'; ctx.fill(); ctx.strokeStyle = '#4b4a48'; ctx.lineWidth = 4; ctx.stroke();
         ctx.beginPath(); ctx.arc(x, height * 0.54, 31, 0, Math.PI * 2); ctx.strokeStyle = '#8e8b83'; ctx.lineWidth = 2; ctx.stroke();
         ctx.fillStyle = '#f5f0e4'; ctx.font = 'bold 17px system-ui'; ctx.textAlign = 'center';
         ctx.fillText(multiplier(multipliers[index]), x, height * 0.54 + 6);
-        const phase = now / 1100 + index * 1.6;
-        const carY = 38 + ((now / 15 + index * 127) % Math.max(80, height - 60));
-        if (index % 3 !== 1 || index === 1) drawCar(x + Math.sin(phase) * 7, carY, ['#f6a723','#3984b5','#d9454e','#45a35d'][index % 4], phase);
+        const phase = clock / 1100 + index * 1.6;
+        const carY = 38 + ((clock / 15 + index * 127) % Math.max(80, height - 60));
+        if (round?.status === 'LOST' && round.attemptedLane === index + 1 && progress >= .8) drawCar(x, height * .77, '#ce454a', 0);
+        else if (index % 3 !== 1 || index === 1) drawCar(x, carY, ['#f6a723','#3984b5','#d9454e','#45a35d'][index % 4], phase);
       }
-      const chickenLane = Math.max(0, lane);
-      drawChicken(start + chickenLane * laneWidth - camera.current, height * 0.77, now);
+      if (round?.status !== 'LOST' || progress < .8) drawChicken(position.current - camera.current, height * .77, clock, progress);
+      else {
+        ctx.fillStyle = '#ffdfd8'; ctx.font = 'bold 32px system-ui'; ctx.textAlign = 'center';
+        ctx.fillText('×', targetX - camera.current, height * .77 - 40);
+      }
       if (camera.current > 0) {
         const target = start + multipliers.length * laneWidth - camera.current;
         if (target > -40 && target < width + 40) {
@@ -139,11 +155,11 @@ const RoadScene: React.FC<{ multipliers: number[]; round: RoadSnapshot | null; h
       }
     };
     frame = requestAnimationFrame(draw);
-    return () => { cancelAnimationFrame(frame); observer.disconnect(); };
-  }, [multipliers, round?.status, round?.lastSafeLane, hopNonce]);
+    return () => { cancelAnimationFrame(frame); observer.disconnect(); motion.removeEventListener("change", updateMotion); };
+  }, [multipliers, round?.roundId, round?.status, round?.lastSafeLane, round?.attemptedLane, animate]);
 
   const onPointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    dragging.current = true; lastX.current = event.clientX; event.currentTarget.setPointerCapture(event.pointerId);
+    dragging.current = true; follow.current = false; lastX.current = event.clientX; event.currentTarget.setPointerCapture(event.pointerId);
   };
   const onPointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
     if (!dragging.current) return;
@@ -153,196 +169,143 @@ const RoadScene: React.FC<{ multipliers: number[]; round: RoadSnapshot | null; h
   const onPointerUp = () => { dragging.current = false; };
 
   return <div className="road-scene-wrap">
-    <canvas ref={canvas} className="road-scene" aria-hidden="true" onPointerDown={onPointerDown}
+    <canvas ref={canvas} className="road-scene" tabIndex={0} aria-label="Road preview. Use left and right arrows to browse." onKeyDown={event => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault(); follow.current = false;
+      camera.current = event.key === 'Home' ? 0 : event.key === 'End' ? maxCamera.current : Math.max(0, Math.min(maxCamera.current, camera.current + (event.key === 'ArrowRight' ? 158 : -158)));
+    }} onPointerDown={onPointerDown}
       onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp} />
     <span className="sr-only">A chicken is at lane {round?.lastSafeLane ?? 0}. The road shows {multipliers.length} multiplier lanes. Traffic is decorative. The server determines every result.</span>
-    <span className="road-scene-hint">Drag to look along the road</span>
+    <button className="road-scene-hint" type="button" onClick={() => { follow.current = true; }}>Return to player</button>
   </div>;
 };
 
 export const RoadCrossingPage: React.FC = () => {
-  const { refreshAccount } = useAuth();
-  const [config, setConfig] = useState<RoadConfig | null>(null);
-  const [state, setState] = useState<RoadState | null>(null);
-  const [round, setRound] = useState<RoadSnapshot | null>(null);
-  const [stake, setStake] = useState(1000);
-  const [difficulty, setDifficulty] = useState('easy');
-  const [busy, setBusy] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [message, setMessage] = useState('');
+  const { user, refreshAccount } = useAuth();
+  return user ? <RoadCrossingGame key={user.userId} userId={user.userId} refreshAccount={refreshAccount} /> : null;
+};
+
+const RoadCrossingGame: React.FC<{ userId: number; refreshAccount: () => Promise<void> }> = ({ userId, refreshAccount }) => {
+  const { config, state, round, pending, busy, loading, synced, connected, error, setError,
+    serverOffset, balance, effect, sync, start, act, retry } = useRoadCrossing(userId, refreshAccount);
+  const [stakeInput, setStakeInput] = useState('');
   const [drawer, setDrawer] = useState<'help' | 'history' | 'proof' | null>(null);
-  const [proof, setProof] = useState<Record<string, unknown> | null>(null);
+  const [proof, setProof] = useState<{ roundId: string; receipt: Record<string, unknown> } | null>(null);
+  const [history, setHistory] = useState<RoadHistory | null>(null);
+  const [drawerLoading, setDrawerLoading] = useState(false);
+  const [drawerError, setDrawerError] = useState('');
+  const dialogRef = useRef<HTMLElement>(null);
+  const drawerFocus = useRef<HTMLElement | null>(null);
   const [wins, setWins] = useState<Array<{ id: string; username: string; amount: number; settledAt: string }>>([]);
-  const [muted, setMuted] = useState(true);
+  const [muted, setMuted] = useState(() => localStorage.getItem('sat.road.sound') !== 'on');
+  const audio = useRef<AudioContext | null>(null);
   const [now, setNow] = useState(Date.now());
-  const [hopNonce, setHopNonce] = useState(0);
-  const serverOffset = useRef(0);
-  const roundRef = useRef<RoadSnapshot | null>(null);
-  const busyRef = useRef(false);
-  roundRef.current = round;
+  const terms = config?.ruleset;
+  const difficulty = terms?.difficulty ?? '';
+  const active = round?.status === 'ACTIVE';
+  const final = terminal(round?.status);
+  const schedule = round?.multipliersBps?.length && (active || final || round.status === 'REVIEW_REQUIRED')
+    ? round.multipliersBps : terms?.multipliers_bps ?? emptyBoard;
+  const scheduleKey = schedule.join(',');
+  const multipliers = useMemo(() => scheduleKey ? scheduleKey.split(',').map(Number) : emptyBoard, [scheduleKey]);
+  const quickStakes = terms?.quick_stakes_minor ?? [];
+  const stake = /^\d+(?:\.\d{0,2})?$/.test(stakeInput) ? Math.round(Number(stakeInput) * 100) : NaN;
+  const setStake = (minor: number) => setStakeInput(String(minor / 100));
+  const minimum = terms?.minimum_stake_minor ?? 0;
+  const increment = terms?.stake_increment_minor ?? 1;
+  const maximum = Math.max(0, Math.floor(Math.min(terms?.maximum_stake_minor ?? 0, balance ?? 0) / increment) * increment);
+  const currentOffer = round?.cashoutMinor ?? 0;
+  const secondsLeft = round?.expiresAt ? Math.max(0, Math.ceil((Date.parse(round.expiresAt) - (now + serverOffset)) / 1000)) : null;
+  const available = config?.wageringEnabled === true && state?.wageringEnabled === true;
+  const validStake = Number.isSafeInteger(stake) && stake >= minimum && stake <= maximum && stake % increment === 0;
+  const canStart = available && synced && !busy && !pending && !active && round?.status !== 'REVIEW_REQUIRED' && !!terms && validStake;
+  const canAct = synced && !busy && !pending && active && (secondsLeft ?? 0) > 0;
 
-  const safeSync = useCallback(async () => {
-    const next = await roadCrossingService.state();
-    serverOffset.current = Date.parse(next.serverTime) - Date.now();
-    setState(next);
-    setRound(next.activeRound);
-  }, []);
+  useEffect(() => {
+    if (terms) setStakeInput(previous => previous || String(terms.minimum_stake_minor / 100));
+  }, [terms]);
 
   useEffect(() => {
     let alive = true;
-    void Promise.all([roadCrossingService.config(), roadCrossingService.state()]).then(([game, current]) => {
-      if (!alive) return;
-      setConfig(game); setState(current); setRound(current.activeRound);
-      serverOffset.current = Date.parse(current.serverTime) - Date.now();
-      const draft = game.ruleset;
-      if (draft?.quick_stakes_minor?.length) setStake(draft.quick_stakes_minor[0]);
-    }).catch((reason: unknown) => {
-      if (alive) setError(reason instanceof Error ? reason.message : 'Road Crossing could not load.');
-    }).finally(() => { if (alive) setLoading(false); });
-    return () => { alive = false; };
-  }, []);
-
-  useEffect(() => {
-    let alive = true;
-    const load = () => void roadCrossingService.liveWins().then((data) => {
-      if (alive) setWins(data.wins || []);
-    }).catch(() => undefined);
+    const load = () => {
+      if (document.visibilityState !== 'visible') return;
+      void roadCrossingService.liveWins().then(data => { if (alive) setWins(data.wins); }).catch(() => undefined);
+    };
     load();
     const timer = window.setInterval(load, 15000);
     return () => { alive = false; window.clearInterval(timer); };
-  }, []);
+  }, [round?.settledAt]);
 
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 250);
+    const timer = window.setInterval(() => setNow(Date.now()), 500);
     return () => window.clearInterval(timer);
   }, []);
 
   useEffect(() => {
-    if (!round || !['ACTIVE', 'COMMITTED'].includes(round.status)) return;
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== 'visible') return;
-      void roadCrossingService.round(round.roundId).then((latest) => {
-        if (latest.version >= (roundRef.current?.version ?? -1)) setRound(latest);
-      }).catch(() => undefined);
-    }, 5000);
-    return () => window.clearInterval(timer);
-  }, [round?.roundId, round?.status]);
+    if (!drawer) return;
+    drawerFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dialogRef.current?.querySelector('button')?.focus();
+    const keydown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setDrawer(null);
+      if (event.key !== 'Tab') return;
+      const buttons = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled),a[href]') ?? []);
+      const first = buttons[0], last = buttons.at(-1);
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+    };
+    document.addEventListener('keydown', keydown);
+    return () => { document.removeEventListener('keydown', keydown); drawerFocus.current?.focus(); };
+  }, [drawer]);
 
+  const unlockAudio = () => {
+    if (!muted && window.AudioContext) {
+      audio.current ??= new AudioContext();
+      void audio.current.resume().catch(() => undefined);
+    }
+  };
+
+  const toggleSound = () => {
+    const next = !muted;
+    setMuted(next);
+    localStorage.setItem('sat.road.sound', next ? 'off' : 'on');
+    if (next) void audio.current?.suspend();
+    if (!next && window.AudioContext) {
+      audio.current ??= new AudioContext();
+      void audio.current.resume();
+    }
+  };
+  useEffect(() => () => { void audio.current?.close(); audio.current = null; }, []);
   useEffect(() => {
-    const unsubscribe = wsService.subscribe((event: any) => {
-      const type = event?.type;
-      const data = event?.data;
-      const current = roundRef.current;
-      if (type === 'ROAD_ROUND_CHANGED' && current && data?.roundId === current.roundId && data.version >= current.version) {
-        setRound(data as RoadSnapshot);
-      }
-      if (type === 'ROAD_WALLET_CHANGED') {
-        void refreshAccount();
-        void safeSync().catch(() => undefined);
-      }
+    if (muted || !effect || !audio.current || document.visibilityState !== 'visible') return;
+    const context = audio.current;
+    const tones = effect.outcome === 'safe' ? [480, 660] : effect.outcome === 'loss' ? [190] : [580, 740, 880];
+    tones.forEach((frequency, index) => {
+      const oscillator = context.createOscillator();
+      const gain = context.createGain();
+      const time = context.currentTime + index * .09;
+      oscillator.frequency.value = frequency;
+      gain.gain.setValueAtTime(.0001, time);
+      gain.gain.exponentialRampToValueAtTime(.055, time + .025);
+      gain.gain.exponentialRampToValueAtTime(.0001, time + .12);
+      oscillator.connect(gain); gain.connect(context.destination);
+      oscillator.start(time); oscillator.stop(time + .13);
+      oscillator.onended = () => { oscillator.disconnect(); gain.disconnect(); };
     });
-    const resync = () => { void safeSync().catch(() => undefined); };
-    window.addEventListener('realtime-resync', resync);
-    return () => { unsubscribe(); window.removeEventListener('realtime-resync', resync); };
-  }, [refreshAccount, safeSync]);
+  }, [effect, muted]);
 
-  const terms = config?.ruleset;
-  const multipliers = terms?.multipliers_bps?.length === 30 ? terms.multipliers_bps : observedEasy;
-  const quickStakes = terms?.quick_stakes_minor || [1000, 5000, 10000, 50000];
-  const balance = round?.availableCashMinor ?? state?.cashBalanceMinor ?? 0;
-  const minimum = terms?.minimum_stake_minor ?? 1000;
-  const maximum = Math.max(0, Math.floor(Math.min(terms?.maximum_stake_minor ?? 100000, balance) / (terms?.stake_increment_minor ?? 1000)) * (terms?.stake_increment_minor ?? 1000));
-  const active = round?.status === 'ACTIVE';
-  const final = terminal(round?.status);
-  const currentOffer = round?.cashoutMinor ?? 0;
-  const secondsLeft = round?.expiresAt ? Math.max(0, Math.ceil((Date.parse(round.expiresAt) - (now + serverOffset.current)) / 1000)) : null;
-  const available = config?.wageringEnabled === true && state?.wageringEnabled === true;
-  const canStart = available && !busy && !active && !['COMMITTED', 'REVIEW_REQUIRED'].includes(round?.status || '') && stake >= minimum && stake <= maximum;
-
-  const playCue = (outcome: 'safe' | 'loss' | 'win') => {
-    if (muted) return;
+  const loadHistory = async (cursor?: string) => {
+    setDrawerLoading(true); setDrawerError('');
     try {
-      const Audio = window.AudioContext;
-      if (!Audio) return;
-      const context = new Audio();
-      const tones = outcome === 'safe' ? [480, 660] : outcome === 'loss' ? [190] : [580, 740, 880];
-      tones.forEach((frequency, index) => {
-        const oscillator = context.createOscillator();
-        const gain = context.createGain();
-        oscillator.type = 'sine'; oscillator.frequency.value = frequency;
-        gain.gain.setValueAtTime(0.0001, context.currentTime + index * 0.09);
-        gain.gain.exponentialRampToValueAtTime(0.055, context.currentTime + index * 0.09 + 0.025);
-        gain.gain.exponentialRampToValueAtTime(0.0001, context.currentTime + index * 0.09 + 0.12);
-        oscillator.connect(gain); gain.connect(context.destination);
-        oscillator.start(context.currentTime + index * 0.09); oscillator.stop(context.currentTime + index * 0.09 + 0.13);
-      });
-      window.setTimeout(() => { void context.close(); }, 650);
-    } catch { /* Audio is an optional presentation cue. */ }
+      const result = await roadCrossingService.history(cursor);
+      setHistory(previous => cursor && previous ? { ...result, items: [...previous.items, ...result.items.filter(item => !previous.items.some(old => old.roundId === item.roundId))] } : result);
+    } catch (reason) { setDrawerError(reason instanceof Error ? reason.message : 'History could not load.'); }
+    finally { setDrawerLoading(false); }
   };
+  const openHistory = () => { setDrawer('history'); setHistory(null); void loadHistory(); };
+  useEffect(() => {
+    if (drawer === 'history' && round?.settledAt) void loadHistory();
+  }, [round?.settledAt]);
 
-  const run = async (name: string, payload: unknown, operation: (key: string) => Promise<RoadSnapshot>) => {
-    if (busyRef.current) return;
-    busyRef.current = true; setBusy(true); setError(''); setMessage('');
-    const key = commandKey(`road:${name}`, payload);
-    try {
-      const result = await operation(key);
-      completeCommand(`road:${name}`, payload);
-      setRound(result);
-      if (result.availableCashMinor != null) {
-        setState((previous) => previous ? { ...previous, cashBalanceMinor: result.availableCashMinor ?? previous.cashBalanceMinor, activeRound: result } : previous);
-      }
-      if (result.lastSafeLane > (roundRef.current?.lastSafeLane ?? 0)) setHopNonce((value) => value + 1);
-      if (result.status === 'LOST') playCue('loss');
-      else if (terminal(result.status) && result.status !== 'REFUNDED' && result.status !== 'EXPIRED') playCue('win');
-      else if (result.lastSafeLane > (roundRef.current?.lastSafeLane ?? 0)) playCue('safe');
-      if (terminal(result.status)) {
-        void refreshAccount();
-        void safeSync().catch(() => undefined);
-        setMessage(result.status === 'LOST' ? 'The crossing ended. Your settled result is shown below.' : 'Your round is settled.');
-      } else if (result.status === 'ACTIVE' && result.lastSafeLane > 0) {
-        setMessage(`Safe crossing ${result.lastSafeLane} of ${multipliers.length}.`);
-      }
-      return result;
-    } catch (reason) {
-      const text = reason instanceof Error ? reason.message : 'The command could not be confirmed.';
-      setError(text);
-      try {
-        const latest = await roadCrossingService.state();
-        setState(latest); setRound(latest.activeRound);
-      } catch { setMessage('Connection interrupted. Check the round before trying again.'); }
-      return null;
-    } finally { busyRef.current = false; setBusy(false); }
-  };
-
-  const start = () => {
-    if (!terms || !canStart) return;
-    void (async () => {
-      setBusy(true); busyRef.current = true; setError(''); setMessage('');
-      const commitmentPayload = { difficulty };
-      const key = commandKey('road:commitment', commitmentPayload);
-      try {
-        const commitment = await roadCrossingService.commitment(difficulty, key);
-        completeCommand('road:commitment', commitmentPayload);
-        const body = { expected_version: commitment.version, rules_hash: commitment.rulesHash,
-          stake_minor: stake, client_seed: crypto.randomUUID().replaceAll('-', '') };
-        const playPayload = { round_id: commitment.roundId, ...body };
-        const playKey = commandKey('road:play', playPayload);
-        const started = await roadCrossingService.play(commitment.roundId, body, playKey);
-        completeCommand('road:play', playPayload);
-        setRound(started);
-        setState((previous) => previous ? { ...previous, cashBalanceMinor: started.availableCashMinor ?? previous.cashBalanceMinor, activeRound: started } : previous);
-        void refreshAccount();
-      } catch (reason) {
-        setError(reason instanceof Error ? reason.message : 'Play could not be confirmed.');
-        try { await safeSync(); } catch { setMessage('Connection interrupted. Check the round before trying again.'); }
-      } finally { busyRef.current = false; setBusy(false); }
-    })();
-  };
-
-  const doAdvance = () => round && void run('advance', { round_id: round.roundId, expected_version: round.version }, (key) => roadCrossingService.advance(round.roundId, round.version, key));
-  const doCashout = () => round && void run('cashout', { round_id: round.roundId, expected_version: round.version }, (key) => roadCrossingService.cashout(round.roundId, round.version, key));
-  const doReturn = () => round && void run('return', { round_id: round.roundId, expected_version: round.version }, (key) => roadCrossingService.returnStake(round.roundId, round.version, key));
   const statusText = useMemo(() => {
     if (!round) return available ? 'Ready to cross' : 'Wagering paused';
     if (round.status === 'ACTIVE') return `Lane ${round.lastSafeLane} · Round active`;
@@ -355,95 +318,94 @@ export const RoadCrossingPage: React.FC = () => {
     return 'Round complete';
   }, [available, round]);
 
-  const openProof = async () => {
-    if (!round) return;
-    try { setProof(await roadCrossingService.proof(round.roundId)); setDrawer('proof'); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : 'Receipt could not load.'); }
+  const openProof = async (roundId: string) => {
+    setDrawer('proof'); setProof(null); setDrawerError(''); setDrawerLoading(true);
+    try { setProof({ roundId, receipt: await roadCrossingService.proof(roundId) }); }
+    catch (reason) { setDrawerError(reason instanceof Error ? reason.message : 'Receipt could not load.'); }
+    finally { setDrawerLoading(false); }
   };
+  const doRefresh = () => { setError(''); void sync(true).catch(() => undefined); };
 
-  const doRefresh = async () => {
-    setError(''); setMessage('');
-    try { await safeSync(); setMessage('Round state refreshed from the server.'); }
-    catch { setError('Could not refresh the round.'); }
-  };
-
-  return <div className="road-page">
+  return <div className="road-page" onPointerDown={unlockAudio}>
     <div className="road-frame">
       <header className="road-topbar">
         <div className="road-top-actions"><Link to="/games" aria-label="Back to games"><ArrowLeft size={18} /></Link>
           <button type="button" onClick={() => void doRefresh()} aria-label="Refresh round state"><span className="road-refresh">↻</span></button></div>
         <Link className="road-brand" to="/games"><span>R</span> ROAD CROSSING</Link>
-        <div className="road-header-tools"><span className="road-balance"><Wallet size={15} /> {money(balance)}</span>
+        <div className="road-header-tools"><span className="road-balance"><Wallet size={15} /> {balance == null ? '—' : money(balance)}</span>
           <Link to="/deposit" className="road-deposit">Deposit</Link></div>
       </header>
 
-      <div className="road-subbar"><div><span className={`road-live-dot ${available ? 'is-ready' : ''}`} />{available ? 'ROUND READY' : 'WAGERING PAUSED'}</div>
+      <div className="road-subbar"><div><span className={`road-live-dot ${available ? 'is-ready' : ''}`} />{!synced ? 'SYNCING' : active ? 'ROUND ACTIVE' : available ? 'ROUND READY' : 'WAGERING PAUSED'}</div>
         <div className="road-social"><strong>Live wins</strong>{wins.length ? <span>{wins[0].username} <b>+{money(Math.round(wins[0].amount * 100))}</b></span> : <span>Recent settled results</span>}</div>
-        <button type="button" className="road-icon-button" onClick={() => setDrawer('history')} aria-label="Open round history"><History size={18} /></button>
-        <button type="button" className="road-icon-button" onClick={() => setMuted((value) => !value)} aria-label={muted ? 'Enable game sounds' : 'Mute game sounds'}>{muted ? <VolumeX size={18} /> : <Volume2 size={18} />}</button>
+        <button type="button" className="road-icon-button" onClick={openHistory} aria-label="Open round history"><History size={18} /></button>
+        <button type="button" className="road-icon-button" onClick={toggleSound} aria-label={muted ? 'Enable game sounds' : 'Mute game sounds'}>{muted ? <VolumeX size={18} /> : <Volume2 size={18} />}</button>
         <button type="button" className="road-icon-button" onClick={() => setDrawer('help')} aria-label="Game help"><CircleHelp size={18} /></button>
       </div>
 
       <main className="road-main">
         <section className="road-stage" aria-label="Road Crossing game board">
-          <RoadScene multipliers={multipliers} round={round} hopNonce={hopNonce} />
-          <div className="road-stage-caption"><span>SERVER RESOLVED</span><b>{statusText}</b></div>
+          <RoadScene multipliers={multipliers} round={round} animate={!!effect && effect.roundId === round?.roundId && effect.version === round?.version} />
+          <div className="road-stage-caption" role="status" aria-live="polite"><span>SERVER RESOLVED</span><b>{statusText}</b></div>
           {loading && <div className="road-stage-loading">Loading game state…</div>}
         </section>
 
         <section className="road-controls" aria-label="Game controls">
           {error && <div className="road-alert" role="alert">{error}<button type="button" onClick={() => setError('')}>Dismiss</button></div>}
-          {message && <div className="road-message" role="status">{message}</div>}
-          {!available && <div className="road-paused"><span className="road-pause-mark">!</span><div><b>Paid play is currently paused</b><small>{config?.availabilityReason || state?.availabilityReason || 'An approved ruleset and launch flag are required.'}</small></div></div>}
+          {!synced && !loading && <div className="road-alert" role="status">Waiting for server confirmation.<button type="button" onClick={doRefresh}>Retry sync</button></div>}
+          {pending && <div className="road-alert" role="status">Previous action awaiting confirmation.<button type="button" disabled={busy} onClick={retry}>Check / retry</button></div>}
+          {!available && !loading && <div className="road-paused"><span className="road-pause-mark">!</span><div><b>Paid play is currently paused</b><small>{config?.availabilityReason || state?.availabilityReason || 'An approved ruleset and launch flag are required.'}</small></div></div>}
 
           {active ? <div className="road-active-summary">
             <div><small>HELD STAKE</small><strong>{money(round?.stakeMinor)}</strong></div>
             <div><small>LAST SAFE LANE</small><strong>{round?.lastSafeLane} / {multipliers.length}</strong></div>
+            <div><small>NEXT MULTIPLIER</small><strong>{multiplier(round?.nextMultiplierBps)}</strong></div>
             <div><small>GROSS CASH OUT</small><strong>{money(currentOffer)}</strong></div>
             <div className="road-countdown"><Clock3 size={14} /> {secondsLeft ?? 0}s</div>
           </div> : <div className="road-stake-line">
-            <button type="button" onClick={() => setStake(minimum)} disabled={busy || !terms}>MIN</button>
+            <button type="button" onClick={() => setStake(minimum)} disabled={busy || !!pending || !terms}>MIN</button>
             <label className="sr-only" htmlFor="road-stake">Stake in rupees</label>
             <div><span>₹</span><input id="road-stake" inputMode="numeric" type="number" min={minimum / 100} max={maximum / 100}
-              step={(terms?.stake_increment_minor ?? 1000) / 100} value={stake / 100} disabled={busy || active}
-              onChange={(event) => setStake(Math.max(0, Math.floor(Number(event.target.value || 0) * 100)))} /></div>
-            <button type="button" onClick={() => setStake(maximum)} disabled={busy || !terms}>MAX</button>
+              step={increment / 100} value={stakeInput} disabled={busy || !!pending || !terms}
+              onChange={(event) => setStakeInput(event.target.value)} /></div>
+            <button type="button" onClick={() => setStake(maximum)} disabled={busy || !!pending || !terms}>MAX</button>
           </div>}
 
           {!active && <div className="road-quick-stakes">
             {quickStakes.map((value) => <button type="button" key={value} className={stake === value ? 'is-selected' : ''}
-              disabled={busy || !terms} onClick={() => setStake(value)}>{money(value)}</button>)}
+              disabled={busy || !!pending || !terms} onClick={() => setStake(value)}>{money(value)}</button>)}
           </div>}
 
           {!active && <label className="road-difficulty">Difficulty
-            <select value={difficulty} disabled={busy || active} onChange={(event) => setDifficulty(event.target.value)}>
-              <option value="easy">Easy · 30 lanes</option>
+            <select value={difficulty} disabled>
+              <option value={difficulty}>{terms ? `${difficulty[0].toUpperCase()}${difficulty.slice(1)} · ${terms.lane_count} lanes` : "Loading rules"}</option>
             </select>
           </label>}
 
           {active ? <div className="road-action-row">
-            {round?.lastSafeLane === 0 ? <button type="button" className="road-secondary-action" disabled={busy} onClick={doReturn}>Return {money(round.stakeMinor)}</button> :
-              <button type="button" className="road-cashout" disabled={busy} onClick={doCashout}>Cash out {money(currentOffer)}</button>}
-            <button type="button" className="road-play" disabled={busy || secondsLeft === 0} onClick={doAdvance}>{busy ? 'Checking…' : `Cross lane ${round.lastSafeLane + 1}`}</button>
-          </div> : <button type="button" className="road-play road-start" disabled={!canStart} onClick={start}>
-            {loading ? 'Loading…' : busy ? 'Starting…' : available ? 'Play' : 'Unavailable'}
+            {round?.lastSafeLane === 0 ? <button type="button" className="road-secondary-action" disabled={!canAct || !round.availableActions.includes('RETURN')} onClick={() => act('return')}>Return {money(round.stakeMinor)}</button> :
+              <button type="button" className="road-cashout" disabled={!canAct || !round.availableActions.includes('CASH_OUT')} onClick={() => act('cashout')}>Cash out {money(currentOffer)}</button>}
+            <button type="button" className="road-play" disabled={!canAct || !round.availableActions.includes('ADVANCE')} onClick={() => act('advance')}>{busy ? 'Checking…' : `Cross lane ${round.lastSafeLane + 1}`}</button>
+          </div> : <button type="button" className="road-play road-start" disabled={!canStart} onClick={() => start(stake, difficulty)}>
+            {loading ? 'Loading…' : busy ? 'Starting…' : !synced ? 'Syncing…' : available ? 'Play' : 'Unavailable'}
           </button>}
 
+          {available && !active && terms && !validStake && <p className="road-fairness-note">{maximum < minimum ? 'Insufficient available cash for the minimum stake.' : `Enter ${money(minimum)}–${money(maximum)} in ${money(increment)} increments.`}</p>}
           {round?.status === 'REVIEW_REQUIRED' && <div className="road-review-note">This round is preserved for review. No further wagers are accepted on it.</div>}
           {final && <div className={`road-result ${round?.status === 'LOST' ? 'is-loss' : 'is-win'}`}>
-            <CheckCircle2 size={18} /><div><b>{statusText}</b><small>Stake {money(round?.stakeMinor)} · Returned {money((round?.grossPaidMinor ?? 0) + (round?.refundMinor ?? 0))} · Net {money(round?.netMinor)}</small></div>
-            <button type="button" onClick={() => void openProof()}>Fairness receipt</button>
+            <CheckCircle2 size={18} /><div><b>{statusText}</b><small>Stake {money(round?.stakeMinor)} · Gross {money(round?.grossPaidMinor)} · Refund {money(round?.refundMinor)} · Net {money(round?.netMinor)}</small></div>
+            <button type="button" onClick={() => round && void openProof(round.roundId)}>Fairness receipt</button>
           </div>}
 
           <p className="road-fairness-note"><AudioLines size={14} /> Traffic is decorative. Each lane is decided by the server.</p>
         </section>
       </main>
-      <footer className="road-footer"><span><span className="road-footer-dot" /> {available ? 'Ready' : 'Board preview'}</span>
-        <span>{terms?.target_rtp_bps ? `Draft target RTP ${(terms.target_rtp_bps / 100).toFixed(2)}%` : 'Check the rules before playing'}</span></footer>
+      <footer className="road-footer"><span><span className="road-footer-dot" /> {connected ? 'Live connection' : 'HTTP sync'}</span>
+        <span>{terms?.target_rtp_bps ? `Target RTP ${(terms.target_rtp_bps / 100).toFixed(2)}%` : 'Check the rules before playing'}</span></footer>
     </div>
 
     {drawer && <div className="road-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setDrawer(null); }}>
-      <section className="road-dialog" role="dialog" aria-modal="true" aria-labelledby="road-dialog-title">
+      <section ref={dialogRef} className="road-dialog" role="dialog" aria-modal="true" aria-labelledby="road-dialog-title">
         <div className="road-dialog-head"><h2 id="road-dialog-title">{drawer === 'help' ? 'How Road Crossing works' : drawer === 'history' ? 'Round history' : 'Fairness receipt'}</h2>
           <button type="button" onClick={() => setDrawer(null)} aria-label="Close">×</button></div>
         {drawer === 'help' && <div className="road-help-copy">
@@ -454,14 +416,27 @@ export const RoadCrossingPage: React.FC = () => {
           <p>Only a separately approved ruleset and server launch flag can enable paid play. Read the current limits and return target before wagering.</p>
           {terms && <dl><div><dt>Stake range</dt><dd>{money(terms.minimum_stake_minor)} – {money(terms.maximum_stake_minor)}</dd></div>
             <div><dt>Ruleset</dt><dd>{terms.id} · {terms.approvalStatus}</dd></div><div><dt>Target RTP</dt><dd>{((terms.target_rtp_bps || 0) / 100).toFixed(2)}%</dd></div></dl>}
+          {terms && <details><summary>Lane multipliers and conditional chances</summary><ul className="road-odds-list">
+            {terms.multipliers_bps.map((value, index) => <li key={index}><span>Lane {index + 1}</span><b>{multiplier(value)}</b><span>{(terms.conditional_survival[index].probability_bps / 100).toFixed(2)}% safe</span></li>)}
+          </ul></details>}
+          <Link to="/responsible-gambling">Responsible play and account limits</Link>
         </div>}
-        {drawer === 'history' && <div className="road-history-list">{(state?.recentRounds || []).length ? state?.recentRounds.map((item) => <div key={item.roundId} className="road-history-item">
-          <div><b>{item.status === 'CASHED_OUT' ? 'Collected' : item.status === 'FINISHED' ? 'Finish' : item.status === 'LOST' ? 'Collision' : item.status === 'REFUNDED' ? 'Returned' : item.status}</b>
-            <small>{item.difficulty} · lane {item.lastSafeLane} · {item.settledAt ? new Date(item.settledAt).toLocaleString() : 'Pending'}</small></div>
-          <strong>{item.netMinor == null ? '—' : `${item.netMinor > 0 ? '+' : ''}${money(item.netMinor)}`}</strong>
-        </div>) : <p className="road-empty-history">Settled rounds will appear here.</p>}</div>}
-        {drawer === 'proof' && <div className="road-proof-copy"><p>Signed server receipt for round {round?.roundId}</p>
-          <pre>{JSON.stringify(proof, null, 2)}</pre></div>}
+        {drawerLoading && <p role="status" className="road-empty-history">Loading…</p>}
+        {drawerError && <p role="alert" className="road-alert">{drawerError}</p>}
+        {drawer === 'history' && <div className="road-history-list">
+          {history?.items.map(item => <div key={item.roundId} className="road-history-item">
+            <div><b>{item.status === 'CASHED_OUT' ? 'Collected' : item.status === 'FINISHED' ? 'Finish' : item.status === 'LOST' ? 'Collision' : item.status === 'REFUNDED' ? 'Returned' : item.status}</b>
+              <small>{item.difficulty} · lane {item.lastSafeLane} · {item.settledAt ? new Date(item.settledAt).toLocaleString() : 'Pending'}</small>
+              <small>Stake {money(item.stakeMinor)} · Gross {money(item.grossPaidMinor)} · Refund {money(item.refundMinor)}</small></div>
+            <strong>{item.netMinor == null ? '—' : `${item.netMinor > 0 ? '+' : ''}${money(item.netMinor)}`}</strong>
+            {terminal(item.status) && <button type="button" onClick={() => void openProof(item.roundId)}>Receipt</button>}
+          </div>)}
+          {history && !history.items.length && <p className="road-empty-history">No rounds yet.</p>}
+          {history?.hasMore && history.nextCursor && <button type="button" disabled={drawerLoading} onClick={() => void loadHistory(history.nextCursor!)}>Load more</button>}
+          {drawerError && <button type="button" onClick={() => void loadHistory()}>Retry history</button>}
+        </div>}
+        {drawer === 'proof' && proof && <div className="road-proof-copy"><p>Signed server receipt for round {proof.roundId}</p>
+          <pre>{JSON.stringify(proof.receipt, null, 2)}</pre></div>}
       </section>
     </div>}
   </div>;
