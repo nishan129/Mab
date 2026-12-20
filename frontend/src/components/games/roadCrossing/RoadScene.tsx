@@ -68,12 +68,15 @@ export function RoadScene({ labels, round, animate }: SceneProps) {
       landscape(base, width, view.top);
       camera.current = clamp(camera.current, view.limit);
       previousCamera = NaN;
-      request();
+      // Resizing clears both canvas buffers. Repaint the complete board in
+      // this layout pass even when the idle animation loop is suspended.
+      cancelAnimationFrame(frame);
+      draw(performance.now(), true);
     };
 
-    const draw = (now: number) => {
+    const draw = (now: number, resized = false) => {
       frame = 0;
-      if (!view || !visible || document.hidden) return;
+      if (!view || (!resized && (!visible || document.hidden))) return;
       const still = reduced.matches;
       if (!still) request();
       const dt = Math.min(now - last, 70);

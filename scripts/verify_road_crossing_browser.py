@@ -38,7 +38,8 @@ def main() -> None:
     settings.ENVIRONMENT = 'testing'
     settings.AUTH_COOKIE_SECURE = False
     free_play = '--free' in sys.argv
-    settings.ROAD_CROSSING_FREE_PLAY_ENABLED = free_play
+    # Enter through Free Play in both tests, then exercise the mode switch.
+    settings.ROAD_CROSSING_FREE_PLAY_ENABLED = True
     settings.ROAD_CROSSING_WAGERING_ENABLED = not free_play
     settings.OUTBOX_ROAD_CROSSING_ENABLED = True
     settings.SENTRY_DSN = None

@@ -22,7 +22,7 @@ ROOT = '/api/v1/road-crossing'
 @pytest.fixture
 def arcade_player(db_session, monkeypatch):
     monkeypatch.setattr(settings, 'ROAD_CROSSING_FREE_PLAY_ENABLED', True)
-    monkeypatch.setattr(settings, 'ROAD_CROSSING_WAGERING_ENABLED', True)  # Free mode must take precedence.
+    monkeypatch.setattr(settings, 'ROAD_CROSSING_WAGERING_ENABLED', True)  # No paid ruleset has been approved.
     monkeypatch.setattr(settings, 'OUTBOX_ROAD_CROSSING_ENABLED', True)
     player = User(mobile=f'arcade{uuid4().hex[:10]}', nickname='Arcade test', role='PLAYER',
         status='ACTIVE', age_verified=True, state='Maharashtra')

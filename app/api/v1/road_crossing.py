@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Literal
 from fastapi import APIRouter, Depends, Header, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
@@ -66,7 +67,14 @@ def _arcade_user(user: User) -> None:
         raise AppException(status=403, message="An active account is required for free play.", message_code="ROAD_ACCOUNT_INELIGIBLE")
 
 
-def _arcade_mode() -> bool:
+RoadMode = Literal["FREE_PLAY", "PAY"]
+
+
+def _arcade_mode(mode: RoadMode | None) -> bool:
+    # Only selects a read model. Every command still checks the server policy
+    # and the persisted ruleset; no client-supplied mode authorizes a bet.
+    if mode is not None:
+        return mode == "FREE_PLAY"
     return settings.ROAD_CROSSING_FREE_PLAY_ENABLED or settings.ENVIRONMENT.lower() == "production"
 
 
@@ -87,17 +95,17 @@ def _key(value: str) -> str:
 
 
 @router.get("/config")
-def get_config(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    if _arcade_mode():
+def get_config(mode: RoadMode | None = None, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if _arcade_mode(mode):
         _arcade_user(user)
         return success_response(arcade.config_view(db))
     _user(user, db)
-    return success_response(config_view(db))
+    return success_response(config_view(db, user))
 
 
 @router.get("/state")
-def get_state(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    if _arcade_mode():
+def get_state(mode: RoadMode | None = None, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if _arcade_mode(mode):
         _arcade_user(user)
         return success_response(arcade.state_view(db, user.id))
     _user(user, db)
@@ -220,9 +228,9 @@ def round_proof(round_id: str, user: User = Depends(get_current_user), db: Sessi
 
 
 @router.get("/history")
-def rounds_history(cursor: str | None = None, limit: int = Query(default=20, ge=1, le=50),
+def rounds_history(cursor: str | None = None, limit: int = Query(default=20, ge=1, le=50), mode: RoadMode | None = None,
                    user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    if _arcade_mode():
+    if _arcade_mode(mode):
         _arcade_user(user)
         return success_response(arcade.history(db, user.id, cursor, limit))
     _user(user, db)
@@ -230,8 +238,8 @@ def rounds_history(cursor: str | None = None, limit: int = Query(default=20, ge=
 
 
 @router.get("/live-wins")
-def recent_road_wins(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    if _arcade_mode():
+def recent_road_wins(mode: RoadMode | None = None, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if _arcade_mode(mode):
         _arcade_user(user)
         return success_response({"wins": []})
     _user(user, db)

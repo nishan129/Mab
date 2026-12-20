@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from uuid import uuid4
 
@@ -206,4 +207,93 @@ def test_owner_and_version_checks(client, db_session, road_ready, road_player):
         headers={**headers, "Idempotency-Key": uuid4().hex}, json={"expected_version": 1,
         "rules_hash": commitment["rulesHash"], "stake_minor": 10000, "client_seed": "road-crossing-test-seed-1234"})
     assert stale.json()["status"] == 409
+
+
+def test_modes_share_one_round_and_one_wallet(client, db_session, monkeypatch, road_ready, road_player):
+    monkeypatch.setattr(settings, "ROAD_CROSSING_FREE_PLAY_ENABLED", True)
+    _activate(client, db_session)
+    headers = _headers(road_player)
+
+    def read(endpoint, mode):
+        return client.get(f"{ROOT}/{endpoint}?mode={mode}", headers=headers).json()["data"]
+
+    assert read("config", "FREE_PLAY")["wageringEnabled"] is False
+    pay = read("config", "PAY")
+    assert pay["wageringEnabled"] and pay["freePlayEnabled"]
+    assert pay["rulesets"][0]["quick_stakes_minor"] == [1000, 5000, 10000, 50000]
+    _, commitment = _create_round(client, road_player)
+    key = uuid4().hex
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        requests = [executor.submit(_play, client, headers, commitment, key=key) for _ in range(2)]
+        first, retry = [request.result().json() for request in requests]
+    assert first["status"] == 200 and first == retry
+    assert _play(client, headers, commitment, key=key, stake=1000).status_code == 409
+    assert _play(client, headers, commitment).json()["status"] == 409
+    assert len(db_session.scalars(select(WalletHold).where(WalletHold.user_id == road_player)).all()) == 1
+    assert len(db_session.scalars(select(Bet).where(Bet.user_id == road_player)).all()) == 1
+    assert read("state", "PAY")["cashBalanceMinor"] == 90000
+    free = read("state", "FREE_PLAY")
+    assert free["activeMode"] == "PAY" and not free["freePlayEnabled"]
+    assert free["cashBalanceMinor"] is None and free["activeRound"] is None
+    assert read("history", "FREE_PLAY")["items"] == []
+    assert client.post(ROOT + "/free/commitments", headers={**headers, "Idempotency-Key": uuid4().hex},
+                       json={"difficulty": "free"}).json()["status"] == 409
+
+    # Pausing new stakes must leave the existing refund available.
+    monkeypatch.setattr(settings, "ROAD_CROSSING_WAGERING_ENABLED", False)
+    path = f"{ROOT}/rounds/{commitment['roundId']}"
+    body = {"expected_version": first["data"]["version"]}
+    assert client.post(path + "/advance", headers={**headers, "Idempotency-Key": uuid4().hex},
+                       json=body).json()["status"] == 503
+    returned = client.post(path + "/return", headers={**headers, "Idempotency-Key": uuid4().hex}, json=body)
+    assert returned.json()["data"]["availableCashMinor"] == 100000
+    assert read("history", "PAY")["items"][0]["status"] == "REFUNDED"
+    assert read("state", "FREE_PLAY")["freePlayEnabled"]
+    monkeypatch.setattr(settings, "ROAD_CROSSING_WAGERING_ENABLED", True)
+    free_round = client.post(ROOT + "/free/commitments", headers={**headers, "Idempotency-Key": uuid4().hex},
+                             json={"difficulty": "free"}).json()["data"]
+    blocked = read("state", "PAY")
+    assert blocked["activeMode"] == "FREE_PLAY" and not blocked["wageringEnabled"]
+    assert blocked["activeRound"] is None and blocked["cashBalanceMinor"] == 100000
+    assert client.post(ROOT + "/commitments", headers={**headers, "Idempotency-Key": uuid4().hex},
+                       json={"difficulty": "easy"}).json()["status"] == 409
+    assert read("state", "FREE_PLAY")["activeRound"]["roundId"] == free_round["roundId"]
+
+
+@pytest.mark.parametrize("environment", ["production", "staging", "development"])
+def test_pay_view_cannot_authorize_live_funds(client, db_session, monkeypatch, road_ready, road_player, environment):
+    monkeypatch.setattr(settings, "ROAD_CROSSING_FREE_PLAY_ENABLED", True)
+    _activate(client, db_session)
+    headers, commitment = _create_round(client, road_player)
+    monkeypatch.setattr(settings, "ENVIRONMENT", environment)
+    for endpoint in ("config", "state"):
+        result = client.get(f"{ROOT}/{endpoint}?mode=PAY", headers=headers).json()["data"]
+        assert result["mode"] == "PAY" and not result["wageringEnabled"]
+    assert client.post(ROOT + "/commitments?mode=PAY", headers={**headers, "Idempotency-Key": uuid4().hex},
+                       json={"difficulty": "easy"}).json()["status"] == 503
+    assert _play(client, headers, commitment).json()["status"] == 503
+    assert db_session.scalar(select(Wallet).where(Wallet.user_id == road_player)).cash_balance == Decimal("1000")
+    for model in (WalletHold, WalletLedger, Bet):
+        assert db_session.scalar(select(model).where(model.user_id == road_player)) is None
+
+
+def test_paid_rules_and_location_are_rechecked_before_hold(client, db_session, road_ready, road_player):
+    _activate(client, db_session)
+    headers, commitment = _create_round(client, road_player)
+    user = db_session.get(User, road_player)
+    user.state = None
+    db_session.commit()
+    for endpoint in ("config", "state"):
+        view = client.get(f"{ROOT}/{endpoint}?mode=PAY", headers=headers).json()["data"]
+        assert not view["wageringEnabled"]
+    assert _play(client, headers, commitment).json()["messageCode"] == "ROAD_LOCATION_REQUIRED"
+    user.state = "Maharashtra"
+    rule = db_session.get(RoadRuleset, commitment["rulesetId"])
+    rule.terms = {**rule.terms, "maximum_stake_minor": 200000}
+    db_session.commit()
+    assert _play(client, headers, commitment).json()["messageCode"] == "ROAD_RULESET_CHANGED"
+    rule.approved_by = rule.submitted_by
+    db_session.commit()
+    assert _play(client, headers, commitment).json()["messageCode"] == "ROAD_WAGERING_PAUSED"
+    assert db_session.scalar(select(WalletHold).where(WalletHold.user_id == road_player)) is None
 

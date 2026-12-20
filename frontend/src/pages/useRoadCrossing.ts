@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { wsService } from '../services/websocketService';
 import { roadCrossingService } from '../services/roadCrossingService';
-import type { FreeRoadPlayBody, RoadConfig, RoadPlayBody, RoadSnapshot, RoadState } from '../services/roadCrossingService';
+import type { FreeRoadPlayBody, RoadConfig, RoadMode, RoadPlayBody, RoadSnapshot, RoadState } from '../services/roadCrossingService';
 
 type Action = 'advance' | 'cashout' | 'return' | 'stop';
 type Intent = { key: string; roundId: string; version: number } & (
@@ -40,7 +40,12 @@ function dispatch(intent: Intent) {
   return roadCrossingService.returnStake(intent.roundId, intent.version, intent.key);
 }
 
-export function useRoadCrossing(userId: number, refreshAccount: () => Promise<void>) {
+export function initialRoadMode(userId: number): RoadMode {
+  const pending = readIntent(userId);
+  return pending && !pending.freePlay ? 'PAY' : 'FREE_PLAY';
+}
+
+export function useRoadCrossing(userId: number, refreshAccount: () => Promise<void>, mode: RoadMode) {
   const [config, setConfig] = useState<RoadConfig | null>(null);
   const [state, setState] = useState<RoadState | null>(null);
   const [round, setRound] = useState<RoadSnapshot | null>(null);
@@ -48,7 +53,6 @@ export function useRoadCrossing(userId: number, refreshAccount: () => Promise<vo
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [synced, setSynced] = useState(false);
-  const [connected, setConnected] = useState(wsService.isConnected());
   const [error, setError] = useState('');
   const [serverOffset, setServerOffset] = useState(0);
   const [wallet, setWallet] = useState<{ minor: number; version: number } | null>(null);
@@ -105,9 +109,10 @@ export function useRoadCrossing(userId: number, refreshAccount: () => Promise<vo
       do {
         syncAgain.current = false;
         const generation = mutationGeneration.current;
-        const next = await roadCrossingService.state();
+        const next = await roadCrossingService.state(mode);
         if (!alive.current) return;
         if (generation !== mutationGeneration.current) { syncAgain.current = true; continue; }
+        if (next.mode !== mode) throw new Error('This game mode is unavailable. Please refresh.');
         const stamp = Date.parse(next.serverTime);
         if (stamp < latestTime.current) continue;
         let game = configRef.current;
@@ -115,9 +120,10 @@ export function useRoadCrossing(userId: number, refreshAccount: () => Promise<vo
           || (next.mode === 'FREE_PLAY') !== (game.mode === 'FREE_PLAY')
           || (next.activeRound && game.ruleset?.hash !== next.activeRound.rulesHash && next.activeRound.status === 'COMMITTED')) {
           refreshConfig.current = false;
-          game = await roadCrossingService.config();
+          game = await roadCrossingService.config(mode);
           if (!alive.current) return;
           if (generation !== mutationGeneration.current) { syncAgain.current = true; continue; }
+          if (game.mode !== mode) throw new Error('The game mode changed. Please refresh.');
           configRef.current = game;
           setConfig(game);
         }
@@ -127,10 +133,9 @@ export function useRoadCrossing(userId: number, refreshAccount: () => Promise<vo
         acceptWallet(next.cashBalanceMinor, next.walletVersion);
         const current = roundRef.current;
         let candidate = next.activeRound ?? next.recentRounds[0] ?? null;
-        let intent = pendingRef.current;
+        const intent = pendingRef.current;
         if (intent && !!intent.freePlay !== (game.mode === 'FREE_PLAY')) {
-          storeIntent(null);
-          intent = null;
+          throw new Error('Resume the pending action in its original mode.');
         }
         if (intent) {
           const observed = [next.activeRound, ...next.recentRounds].find(item => item?.roundId === intent.roundId)
@@ -143,6 +148,7 @@ export function useRoadCrossing(userId: number, refreshAccount: () => Promise<vo
           if (!observed || observed.version > intent.version || !unresolved(observed)) {
             storeIntent(null);
             setError('');
+            if (!intent.freePlay) void refreshAccount();
           }
           if (!next.activeRound && observed && observed.roundId === current?.roundId) candidate = observed;
         }
@@ -162,11 +168,17 @@ export function useRoadCrossing(userId: number, refreshAccount: () => Promise<vo
     });
     syncFlight.current = task;
     return task;
-  }, [acceptRound, acceptWallet, storeIntent]);
+  }, [acceptRound, acceptWallet, mode, refreshAccount, storeIntent]);
 
   const recover = useCallback(() => {
     if (!busyRef.current) void sync().catch(() => undefined);
   }, [sync]);
+  const subscribeConnection = useCallback((notify: () => void) => wsService.subscribeConnection(value => {
+    notify();
+    if (value) recover();
+  }), [recover]);
+  const connected = useSyncExternalStore(subscribeConnection, () => wsService.isConnected());
+
   useEffect(() => {
     alive.current = true;
     try {
@@ -176,11 +188,6 @@ export function useRoadCrossing(userId: number, refreshAccount: () => Promise<vo
       }
     } catch { /* Storage may be unavailable. */ }
     recover();
-    const connection = wsService.subscribeConnection(value => {
-      setConnected(value);
-      if (value) recover();
-    });
-    setConnected(wsService.isConnected());
     const event = wsService.subscribe(message => {
       const type = message?.type ?? message?.code;
       if (['ROAD_ROUND_CHANGED', 'ROAD_WALLET_CHANGED', 'UPD_BALANCE'].includes(type)) recover();
@@ -195,7 +202,7 @@ export function useRoadCrossing(userId: number, refreshAccount: () => Promise<vo
     document.addEventListener('visibilitychange', foreground);
     return () => {
       alive.current = false;
-      event(); connection();
+      event();
       window.removeEventListener('realtime-resync', recover);
       window.removeEventListener('online', foreground);
       window.removeEventListener('offline', offline);
@@ -223,7 +230,7 @@ export function useRoadCrossing(userId: number, refreshAccount: () => Promise<vo
     const delay = Math.max(0, Date.parse(round.expiresAt) - Date.now() - serverOffset);
     const deadline = window.setTimeout(recover, delay + 100);
     return () => window.clearTimeout(deadline);
-  }, [recover, round?.expiresAt, round?.status, serverOffset]);
+  }, [recover, round, serverOffset]);
 
   const submit = async (intent: Intent) => {
     storeIntent(intent);
@@ -235,8 +242,8 @@ export function useRoadCrossing(userId: number, refreshAccount: () => Promise<vo
       acceptRound(result, true);
       if (!intent.freePlay && (intent.action !== 'advance' || result.status !== 'ACTIVE')) void refreshAccount();
     } catch (reason) {
-      const status = (reason as { status?: number })?.status;
-      if (status && status >= 400 && status < 500 && status !== 408 && status !== 429) storeIntent(null);
+      const { status, messageCode } = (reason ?? {}) as { status?: number; messageCode?: string };
+      if (messageCode === 'ROAD_WAGERING_PAUSED' || (status && status >= 400 && status < 500 && status !== 408 && status !== 429)) storeIntent(null);
       if (alive.current) setError(errorMessage(reason));
     }
     if (alive.current) {
@@ -255,13 +262,14 @@ export function useRoadCrossing(userId: number, refreshAccount: () => Promise<vo
   };
 
   const start = (stake: number, difficulty: string) => void run(async () => {
-    if (!synced || pendingRef.current || !config?.ruleset) return;
+    if (!synced || pendingRef.current || !config?.ruleset || config.mode !== mode || state?.mode !== mode) return;
     const free = config.mode === 'FREE_PLAY';
-    if (free ? !state?.freePlayEnabled : !state?.wageringEnabled) return;
+    const rule = free ? config.ruleset : config.rulesets?.find(item => item.difficulty === difficulty);
+    if (!rule || (free ? !state.freePlayEnabled : !config.wageringEnabled || !state.wageringEnabled || rule.approvalStatus !== 'ACTIVE')) return;
     const commitment = free ? await roadCrossingService.freeCommitment(crypto.randomUUID())
       : await roadCrossingService.commitment(difficulty, crypto.randomUUID());
     if (!alive.current) return;
-    if (commitment.rulesHash !== config.ruleset.hash) throw new Error('The rules changed. Review the updated terms before playing.');
+    if (commitment.rulesetId !== rule.id || commitment.rulesHash !== rule.hash) throw new Error('The rules changed. Review the updated terms before playing.');
     const body = { expected_version: commitment.version, rules_hash: commitment.rulesHash, client_seed: crypto.randomUUID().replaceAll('-', '') };
     const intent = { key: crypto.randomUUID(), action: 'play' as const, roundId: commitment.roundId, version: commitment.version };
     await submit(free ? { ...intent, freePlay: true, body } : { ...intent, body: { ...body, stake_minor: stake } });
@@ -269,7 +277,7 @@ export function useRoadCrossing(userId: number, refreshAccount: () => Promise<vo
 
   const act = (action: Action) => void run(async () => {
     const current = roundRef.current;
-    if (!synced || pendingRef.current || !current || current.status !== 'ACTIVE') return;
+    if (!synced || pendingRef.current || !current || current.status !== 'ACTIVE' || current.mode !== mode) return;
     const free = current.mode === 'FREE_PLAY';
     if (free ? !['advance', 'stop'].includes(action) : action === 'stop') return;
     await submit({ key: crypto.randomUUID(), action, roundId: current.roundId, version: current.version, freePlay: free });

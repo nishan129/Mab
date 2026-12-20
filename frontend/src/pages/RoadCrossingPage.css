@@ -53,19 +53,33 @@
 }
 .road-brand span { transform: skew(-9deg); }
 .road-brand b { color: var(--rc-gold); font-weight: inherit; }
-.road-mode {
-  display: inline-flex;
-  align-items: center;
-  padding: 5px 10px;
-  border-radius: 8px;
-  background: #23eab41c;
-  border: 1px solid #50f3c642;
-  color: var(--rc-mint);
-  letter-spacing: .08em;
-  font-size: 11px;
-  font-weight: 850;
-  white-space: nowrap;
+.road-modes {
+  display: flex;
+  flex: none;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 12px;
+  background: #0f1a31;
+  border: 1px solid var(--rc-line);
 }
+.road-modes button {
+  min-height: 34px;
+  padding-inline: 13px;
+  color: var(--rc-muted);
+  border-radius: 9px;
+  text-transform: uppercase;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .04em;
+}
+.road-modes button[aria-pressed="true"] {
+  color: #082a27 !important;
+  background: var(--rc-mint) !important;
+  box-shadow: 0 2px 5px #0003;
+  opacity: 1;
+}
+.road-modes button[data-mode="PAY"][aria-pressed="true"] { background: var(--rc-gold) !important; }
 .road-tools { margin-left: auto; }
 .road-icon-button, .road-dialog-head button {
   display: grid;
@@ -93,7 +107,7 @@
   overflow: hidden;
   background: #39435a;
 }
-.road-social + .road-main .road-stage { height: clamp(290px, 100svh - 425px, 560px); }
+
 .road-scene-wrap, .road-scene-wrap canvas, .road-stage-loading { position: absolute; inset: 0; width: 100%; height: 100%; }
 .road-scene { display: block; touch-action: pan-y; cursor: grab; }
 .road-scene:active { cursor: grabbing; }
@@ -153,7 +167,7 @@
   background: linear-gradient(145deg, #674b37, #3a3241);
   box-shadow: inset 0 1px 1px #ffca6377;
 }
-.road-console small, .road-difficulty {
+.road-console small {
   display: block;
   color: var(--rc-muted);
   letter-spacing: .1em;
@@ -197,14 +211,7 @@
   .road-page :is(.road-play, .road-secondary-action, .road-cashout):enabled:hover { transform: translateY(-2px); filter: brightness(1.08); }
 }
 
-.road-stakes { display: grid; gap: 10px; grid-template-columns: minmax(230px, 1.45fr) minmax(150px, 1fr); }
-.road-stakes > * { min-width: 0; }
-.road-stake-line { display: flex; align-items: center; gap: 7px; padding: 5px; border: 1px solid #ffffff29; border-radius: 13px; background: #101c31; }
-.road-stake-line:focus-within { border-color: #8ae6ff; }
-.road-stake-line > div { display: flex; align-items: center; justify-content: center; gap: 3px; flex: 1; font-size: 17px; font-weight: 750; }
-.road-stake-line input { width: min(90px, 80%); border: 0; text-align: center; appearance: textfield; }
-.road-stake-line input::-webkit-inner-spin-button, .road-stake-line input::-webkit-outer-spin-button { appearance: none; margin: 0; }
-.road-stake-line button, .road-quick-stakes button, .road-history-list button, .road-result button, .road-alert button {
+.road-history-list button, .road-result button, .road-alert button {
   padding: 7px 12px;
   min-height: 38px;
   border: 1px solid var(--rc-line);
@@ -214,12 +221,6 @@
   font-weight: 750;
   color: #fff;
 }
-.road-quick-stakes { grid-column: 1 / -1; grid-row: 2; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; }
-.road-quick-stakes button { padding-inline: 2px; font-size: clamp(11px, 1.3vw, 14px); }
-.road-quick-stakes button.is-selected { color: #ffe690; background: #574531; border-color: var(--rc-gold); }
-.road-difficulty { display: flex; flex-direction: column; justify-content: center; gap: 4px; }
-.road-difficulty select:disabled { padding: 0; }
-.road-difficulty select { width: 100%; font-size: 14px; color: white; opacity: 1; font-weight: 700; letter-spacing: normal; text-transform: none; }
 .road-active-summary strong { font-size: 16px; overflow-wrap: anywhere; }
 
 .road-footer {
@@ -297,7 +298,7 @@
 .road-proof-copy pre { padding: 12px; border-radius: 10px; background: #0c1220; color: #b6f1da; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
 
 @media (max-width: 960px) {
-  .road-social + .road-main .road-stage { height: clamp(245px, 100svh - 516px, 560px); }
+
   .road-console { grid-template-columns: minmax(0, 1fr) minmax(0, 1.14fr); gap: 18px; }
   .road-console.is-paid { grid-template-columns: minmax(0, 1fr); }
   .road-arcade-summary > div { gap: 10px; }
@@ -305,16 +306,17 @@
   .road-console small { font-size: 10px; }
   .road-arcade-summary svg { width: 44px; height: 44px; padding: 9px; border-radius: 13px; }
   .road-save-info { display: none; }
-  .road-topbar { gap: 10px; }
+  .road-topbar { gap: 10px; flex-wrap: wrap; }
+  .road-header-tools { order: 1; margin-left: auto; }
   .road-tools { gap: 4px; }
 }
 @media (max-width: 767px) {
   .road-page { padding: 10px 10px calc(90px + env(safe-area-inset-bottom)); }
   .road-frame { border-radius: 18px; }
   .road-topbar { flex-wrap: wrap; gap: 8px; padding: 9px 12px; }
-  .road-header-tools { order: 1; flex-basis: 100%; justify-content: space-between; }
-  .road-stage { height: clamp(264px, 100svh - 413px - env(safe-area-inset-bottom), 550px); }
-  .road-social + .road-main .road-stage { height: clamp(230px, 100svh - 543px - env(safe-area-inset-bottom), 535px); }
+
+  .road-stage { height: clamp(264px, 100svh - 460px - env(safe-area-inset-bottom), 550px); }
+
   .road-controls { padding-block: 12px 18px; gap: 12px; }
   .road-console { grid-template-columns: minmax(0, 1fr); gap: 14px; }
   .road-progress { gap: 10px; font-size: 12px; min-height: 21px; }
@@ -324,7 +326,7 @@
   .road-countdown { padding-left: 9px; }
   .road-arcade-summary > div, .road-arcade-summary > div + div { padding: 0; justify-content: center; }
   .road-arcade-summary strong { font-size: 24px; }
-  .road-console small, .road-difficulty { font-size: 10px; }
+  .road-console small { font-size: 10px; }
   .road-play, .road-secondary-action, .road-cashout { min-height: 52px; padding: 8px; border-radius: 13px; gap: 7px; }
   .road-start { font-size: 19px; }
   .road-footer { font-size: 11px; padding-block: 10px; }
@@ -334,17 +336,19 @@
   .road-page { padding-inline: 0; padding-top: 0; }
   .road-frame { border-width: 0 0 1px; border-radius: 0 0 18px 18px; }
   .road-topbar { display: grid; grid-template-columns: auto 1fr auto; gap: 3px 8px; padding: 9px 8px; }
-  .road-topbar > .road-icon-button { grid-row: 1 / 3; }
+  .road-topbar > .road-icon-button, .road-brand { grid-row: 1 / 3; }
+  .road-modes { grid-column: 1 / -1; grid-row: 3; justify-self: start; }
+  .road-modes button { padding-inline: 10px; font-size: 10px; }
+  .road-header-tools { grid-column: 2 / -1; grid-row: 3; justify-self: end; gap: 5px; }
+  .road-balance { font-size: 12px; gap: 4px; }
+  .road-deposit { padding: 7px; font-size: 11px; }
   .road-brand { font-size: clamp(15px, 4.2vw, 20px); }
   .road-brand svg { display: none; }
-  .road-mode { grid-column: 2; padding: 1px 5px; font-size: 9px; justify-self: start; border-radius: 5px; }
-  .road-topbar:not(:has(.road-mode)) .road-brand { grid-row: 1 / 3; }
+
   .road-tools { grid-column: 3; grid-row: 1 / 3; gap: 0; }
-  .road-header-tools { grid-column: 1 / -1; padding: 6px 4px 0; }
+
   .road-tools button { width: clamp(36px, 10.3vw, 43px); background: transparent; border: 0; }
-  .road-stakes { grid-template-columns: minmax(0, 1fr); }
-  .road-difficulty { flex-direction: row; justify-content: space-between; align-items: center; }
-  .road-difficulty select { width: auto; }
+
   .road-action-row { gap: 8px; }
   .road-result { padding: 9px; gap: 6px; }
   .road-result button { font-size: 11px; padding-inline: 8px; }
@@ -356,6 +360,8 @@
   .road-topbar { gap: 3px 5px; padding-inline: 4px; }
   .road-topbar > .road-icon-button { width: 34px; }
   .road-brand { font-size: 14px; }
+  .road-modes button { padding-inline: 7px; }
+  .road-balance svg { display: none; }
   .road-progress { gap: 7px; font-size: 11px; }
   .road-controls { padding-inline: 10px; }
   .road-play, .road-secondary-action, .road-cashout { font-size: 15px; }
@@ -363,7 +369,7 @@
   .road-console small { font-size: 9px; }
 }
 @media (max-width: 560px) and (max-height: 680px) {
-  .road-stage { height: max(232px, 100svh - 356px - env(safe-area-inset-bottom)); }
+  .road-stage { height: max(209px, 100svh - 400px - env(safe-area-inset-bottom)); }
   .road-controls { padding-block: 7px 12px; gap: 7px; }
   .road-console { gap: 8px; }
   .road-arcade-summary svg { width: 35px; height: 35px; padding: 6px; }
@@ -376,7 +382,7 @@
   .road-topbar { padding-block: 4px; }
   .road-main { display: grid; grid-template-columns: minmax(0, 1fr) clamp(232px, 31vw, 284px); }
   .road-stage { height: max(216px, 100svh - 118px - var(--rc-nav)); }
-  .road-social + .road-main .road-stage { height: max(236px, 100svh - 148px - var(--rc-nav)); }
+
   .road-console, .road-console.is-paid, .road-action-row { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .road-progress { flex-wrap: wrap; gap: 6px; min-height: 18px; font-size: 11px; }
   .road-track { order: 1; flex-basis: 100%; gap: 1px; }
@@ -389,17 +395,117 @@
   .road-arcade-summary strong { font-size: 19px; }
   .road-result { flex-wrap: wrap; }
   .road-play, .road-secondary-action, .road-cashout { min-height: 44px; font-size: 15px; }
-  .road-stakes { grid-template-columns: minmax(0, 1fr); gap: 6px; }
-  .road-stake-line button { padding-inline: 9px; }
-  .road-stake-line > div { min-width: 0; }
-  .road-quick-stakes { gap: 4px; }
-  .road-quick-stakes button { font-size: 10px; }
-  .road-difficulty { flex-direction: row; justify-content: space-between; align-items: center; }
-  .road-difficulty select { width: auto; font-size: 12px; }
+
   .road-stage { align-self: center; }
   @media (max-width: 767px) {
     .road-page { --rc-nav: calc(82px + env(safe-area-inset-bottom)); }
     .road-topbar { gap: 6px; padding-inline: 6px; }
     .road-brand svg { display: none; }
   }
+}
+
+/* Pay Mode mirrors the four rows of the wager panel, sized to its own column. */
+.road-console.is-entry {
+  container-type: inline-size;
+  grid-template-columns: minmax(0, 1fr);
+  width: min(100%, 528px);
+  justify-self: center;
+  background: #393939;
+  border: 2px solid #545454;
+  border-radius: 17px;
+  padding: clamp(11px, 1.3vw, 19px);
+  gap: 12px;
+  box-shadow: 0 5px 14px #0a10213d;
+}
+.road-stakes { display: grid; grid-template-columns: minmax(0, 1fr); gap: clamp(8px, 3.3cqi, 17px); }
+.road-stake-line, .road-quick-stakes button, .road-difficulty select {
+  width: 100%;
+  height: clamp(41px, 13.6cqi, 68px);
+  border-radius: clamp(8px, 2cqi, 12px);
+  color: #fff;
+  background: #545454;
+  font-size: clamp(15px, 4.2cqi, 21px);
+  font-weight: 650;
+  box-shadow: inset 0 1px #ffffff0a, 0 4px 5px #0004;
+}
+.road-stake-line {
+  display: grid;
+  grid-template-columns: 1fr 2.5fr 1fr;
+  align-items: center;
+  padding-inline: 2.8%;
+}
+.road-stake-line:has(input:focus-visible), .road-difficulty:focus-within { outline: 2px solid #8ae6ff; border-radius: 9px; }
+.road-page .road-stake-line input:focus-visible, .road-page .road-difficulty select:focus-visible { outline: none; }
+.road-stake-line input { min-width: 0; text-align: center; appearance: textfield; }
+.road-stake-line input::-webkit-inner-spin-button, .road-stake-line input::-webkit-outer-spin-button { appearance: none; margin: 0; }
+.road-stake-line button { background: #636363; justify-self: start; padding: 5px 9px; border-radius: 5px; font-size: .9em; }
+.road-stake-line button:last-child { justify-self: end; }
+.road-quick-stakes { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: clamp(5px, 3.3cqi, 17px); }
+.road-quick-stakes button { display: flex; align-items: center; justify-content: center; gap: 1.2cqi; font-weight: 500; }
+.road-quick-stakes button.is-selected { box-shadow: inset 0 0 0 2px #63df89, 0 3px 5px #0004; }
+.road-quick-stakes button span {
+  display: grid;
+  place-items: center;
+  width: 1.28em;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #fafafa;
+  color: #404040;
+  font-size: .98em;
+  line-height: 1;
+  font-weight: 850;
+}
+.road-difficulty { display: block; position: relative; }
+.road-difficulty select { display: block; padding: 0 40px 0 5.5%; appearance: none; cursor: pointer; }
+.road-difficulty svg { position: absolute; inset: 50% 3% auto auto; transform: translateY(-50%); pointer-events: none; }
+.road-console.is-entry .road-start {
+  min-height: clamp(51px, 17cqi, 86px);
+  font-size: clamp(24px, 8.4cqi, 42px);
+  font-weight: 750;
+  background: #37c35d;
+  color: #fff;
+  border: 0;
+  border-radius: clamp(10px, 3cqi, 16px);
+  box-shadow: 0 4px 7px #0004, inset 0 1px #ffffff4a;
+}
+.road-console.is-entry :disabled { cursor: not-allowed; opacity: .72; }
+.road-console.is-entry .road-start:disabled { background: #437858; }
+.road-stakes button:enabled:hover { background-color: #686868; }
+.road-stake-error { color: #ffbf93; font-size: 13px; text-align: center; }
+.road-main:has(.is-paid) .road-controls { align-content: center; min-width: 0; }
+@media (min-width: 961px), (min-width: 768px) and (min-height: 521px) and (max-height: 900px) {
+  .road-main:has(.is-paid) { display: grid; grid-template-columns: minmax(0, 1fr) 39%; }
+  .road-main:has(.is-paid) .road-stage { height: 100%; min-height: clamp(458px, 100svh - 285px, 600px); }
+  .road-console.is-paid { grid-template-columns: minmax(0, 1fr); gap: 15px; }
+  .road-active-summary { gap: 20px; }
+}
+@media (min-width: 561px) and (max-width: 767px) {
+  .road-topbar { gap: 6px; padding-inline: 8px; }
+  .road-brand svg { display: none; }
+  .road-modes button { padding-inline: 8px; }
+}
+@media (min-width: 768px) and (max-width: 960px) and (min-height: 901px) {
+  .road-main:has(.is-paid) .road-stage { height: clamp(217px, 100svh - 710px, 505px); }
+}
+@media (max-width: 767px) and (min-height: 521px), (max-width: 560px) {
+  .road-main:has(.is-paid) .road-stage { height: clamp(217px, 100svh - 587px - env(safe-area-inset-bottom), 505px); }
+  .road-main:has(.is-paid) .road-controls { gap: 9px; padding-block: 9px 12px; }
+}
+@media (min-width: 481px) and (max-width: 767px) and (min-height: 521px) {
+  .road-console.is-entry { max-width: 390px; }
+  .road-main:has(.is-paid) .road-stage { height: clamp(217px, 100svh - 630px - env(safe-area-inset-bottom), 480px); }
+}
+@media (max-width: 560px) {
+  .road-header-tools { order: 0; }
+  .road-header-tools .road-deposit { display: none; }
+  .road-header-tools { max-width: 42%; overflow-wrap: anywhere; }
+  .road-topbar:not(:has(.road-header-tools)) .road-modes { justify-self: stretch; }
+  .road-topbar:not(:has(.road-header-tools)) .road-modes button { flex: 1; }
+}
+@media (max-height: 520px) and (min-width: 561px) {
+  .road-main:has(.is-paid) .road-stage { min-height: 236px; }
+  .road-console.is-entry { padding: 8px; gap: 8px; }
+  .road-stake-line, .road-quick-stakes button, .road-difficulty select { height: 36px; font-size: 13px; }
+  .road-console.is-entry .road-start { min-height: 42px; font-size: 20px; }
+  .road-quick-stakes { gap: 4px; }
 }

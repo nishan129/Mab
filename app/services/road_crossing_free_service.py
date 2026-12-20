@@ -15,7 +15,7 @@ from app.models.user import User
 from app.services.road_crossing_rng import create_commitment, create_free_result_receipt, decrypt_seed, lane_result, verify_receipt
 from app.services.road_crossing_rules import FREE_RULESET_ID, FREE_RULESET_HASH, FREE_TERMS, public_terms
 from app.services.road_crossing_service import (COMMITMENT_TTL, HARD_ROUND_TTL, ROUND_TTL, _action, _active,
-    _error, _event, _replay_actions, _round_query, _utcnow, ensure_free_ruleset, process_timeout)
+    _error, _event, _replay_actions, _round_query, _utcnow, current_round, ensure_free_ruleset)
 
 logger = logging.getLogger(__name__)
 
@@ -51,12 +51,8 @@ def config_view(session: Session) -> dict:
 
 
 def state_view(session: Session, user_id: int) -> dict:
-    active = _active(session, user_id)
+    active = current_round(session, user_id)
     blocked = active is not None and active.ruleset_id != FREE_RULESET_ID
-    if not blocked and active is not None and active.expires_at and active.expires_at <= _utcnow():
-        active = process_timeout(session, active.id)
-        if active and active.status == 'EXPIRED':
-            active = None
     recent = session.scalars(select(RoadRound).options(selectinload(RoadRound.ruleset)).where(
         RoadRound.user_id == user_id, RoadRound.ruleset_id == FREE_RULESET_ID,
         RoadRound.accepted_at.is_not(None)).order_by(RoadRound.created_at.desc(), RoadRound.id.desc()).limit(10)).all()
@@ -66,6 +62,7 @@ def state_view(session: Session, user_id: int) -> dict:
     return {'gameId': 'road_crossing', 'mode': 'FREE_PLAY', 'freePlayEnabled': enabled, 'wageringEnabled': False,
         'availabilityReason': 'Resolve the previous round before starting free play.' if blocked else None,
         'currency': None, 'cashBalanceMinor': None, 'walletVersion': None, 'bestScore': best,
+        'activeMode': ('PAY' if blocked else 'FREE_PLAY') if active else None,
         'serverTime': _utcnow().isoformat() + 'Z', 'activeRound': free_snapshot(active) if active and not blocked else None,
         'recentRounds': [free_snapshot(row) for row in recent]}
 

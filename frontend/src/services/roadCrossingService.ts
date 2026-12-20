@@ -1,6 +1,7 @@
 import { api } from './api';
 
 const ROOT = '/api/v1/road-crossing';
+export type RoadMode = 'FREE_PLAY' | 'PAY';
 
 export interface RoadRuleset {
   id: string;
@@ -21,7 +22,7 @@ export interface RoadRuleset {
 }
 
 export interface RoadSnapshot {
-  mode?: 'FREE_PLAY';
+  mode?: RoadMode;
   score?: number;
   laneScores?: number[];
   roundId: string;
@@ -52,7 +53,8 @@ export interface RoadSnapshot {
 
 export interface RoadConfig {
   gameId: string;
-  mode?: 'FREE_PLAY';
+  mode: RoadMode;
+  rulesets?: RoadRuleset[];
   currency: string | null;
   freePlayEnabled?: boolean;
   available: boolean;
@@ -64,7 +66,8 @@ export interface RoadConfig {
 
 export interface RoadState {
   gameId: string;
-  mode?: 'FREE_PLAY';
+  mode: RoadMode;
+  activeMode?: RoadMode | null;
   bestScore?: number;
   freePlayEnabled?: boolean;
   wageringEnabled: boolean;
@@ -111,8 +114,8 @@ const post = <T>(path: string, body: unknown, key: string) => api.request<T>(`${
 });
 
 export const roadCrossingService = {
-  config: () => get<RoadConfig>('/config'),
-  state: () => get<RoadState>('/state'),
+  config: (mode: RoadMode) => get<RoadConfig>(`/config?mode=${mode}`),
+  state: (mode: RoadMode) => get<RoadState>(`/state?mode=${mode}`),
   commitment: (difficulty: string, key: string) => post<RoadCommitment>('/commitments', { difficulty }, key),
   freeCommitment: (key: string) => post<RoadCommitment>('/free/commitments', { difficulty: 'free' }, key),
   play: (id: string, body: RoadPlayBody, key: string) =>
@@ -131,6 +134,6 @@ export const roadCrossingService = {
     post<RoadSnapshot>(`/rounds/${encodeURIComponent(id)}/return`, { expected_version: version }, key),
   round: (id: string) => get<RoadSnapshot>(`/rounds/${encodeURIComponent(id)}`),
   proof: (id: string) => get<Record<string, unknown>>(`/rounds/${encodeURIComponent(id)}/proof`),
-  history: (cursor?: string) => get<RoadHistory>(`/history?${new URLSearchParams({ limit: '20', ...(cursor ? { cursor } : {}) })}`),
-  liveWins: () => get<{ wins: Array<{ id: string; username: string; amount: number; settledAt: string }> }>('/live-wins'),
+  history: (mode: RoadMode, cursor?: string) => get<RoadHistory>(`/history?${new URLSearchParams({ mode, limit: '20', ...(cursor ? { cursor } : {}) })}`),
+  liveWins: () => get<{ wins: Array<{ id: string; username: string; amount: number; settledAt: string }> }>('/live-wins?mode=PAY'),
 };

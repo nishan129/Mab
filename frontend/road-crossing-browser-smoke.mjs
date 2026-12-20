@@ -81,7 +81,7 @@ try {
   const text = selector => evaluate(`${$(selector)}?.innerText ?? ''`);
   const waitEnabled = selector => until(() => evaluate(`!!${$(selector)} && !${$(selector)}.disabled`), selector);
   const click = async selector => { await waitEnabled(selector); await evaluate(`${$(selector)}.click()`); };
-  const state = () => evaluate(`fetch('/api/v1/road-crossing/state').then(r=>r.json()).then(r=>r.data)`);
+  const state = () => evaluate(`fetch('/api/v1/road-crossing/state?mode=${free ? 'FREE_PLAY' : 'PAY'}').then(r=>r.json()).then(r=>r.data)`);
   const balanceText = minor => `₹${(minor / 100).toLocaleString('en-IN', {minimumFractionDigits:2,maximumFractionDigits:2})}`;
   const expectBalance = async minor => {
     await until(async () => (await text('.road-balance')).includes(balanceText(minor)), `wallet ${minor}`);
@@ -113,24 +113,61 @@ try {
   }
   await until(async () => (await text('.road-footer')).includes('Live connection'), 'authenticated WebSocket');
   assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), true, 'mobile layout overflows');
+  const payMode = '[data-mode="PAY"]';
+  const freeMode = '[data-mode="FREE_PLAY"]';
+  assert.equal(await evaluate(`${$(freeMode)}.getAttribute('aria-pressed')`), 'true');
+  await click(payMode);
+  await until(() => evaluate('document.querySelectorAll(".road-quick-stakes button").length === 4'), 'Pay Mode panel');
+  if (free) {
+    assert.match(await text('.road-paused'), /Pay Mode locked/);
+    assert.ok(await evaluate('document.querySelector(".road-start").disabled && document.querySelector("#road-stake").disabled'));
+    await click(freeMode);
+    await waitEnabled('.road-start');
+    console.log('PASS disabled wagering preview and return to Free Play');
+  } else {
+    await waitEnabled('.road-start');
+    const stake = () => evaluate(`${$('#road-stake')}.valueAsNumber`);
+    assert.equal(await evaluate('document.querySelector(".road-difficulty select").value'), 'easy');
+    for (const [i, value] of [10, 50, 100, 500].entries()) {
+      await click(`.road-quick-stakes button:nth-child(${i + 1})`);
+      assert.equal(await stake(), value);
+    }
+    await click('.road-stake-line button:last-child');
+    assert.equal(await stake(), 1000);
+    await evaluate(`${$('#road-stake')}.focus(); ${$('#road-stake')}.select()`);
+    await send('Input.insertText', { text: '1010' });
+    await until(async () => (await text('#road-stake-hint')).includes('Insufficient'), 'insufficient balance warning');
+    assert.equal(await evaluate(`${$('.road-start')}.disabled`), true);
+    await click('.road-stake-line button:first-child');
+    assert.equal(await stake(), 10);
+    await evaluate(`${$('#road-stake')}.blur()`);
+    console.log('PASS Pay Mode selection, quick stakes, limits and insufficient balance');
+  }
   const viewport = async (width, height, deviceScaleFactor = 1) => {
     await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor, mobile: width < 768 });
+    await until(() => evaluate(`innerWidth === ${width} && innerHeight === ${height} && devicePixelRatio === ${deviceScaleFactor}`), 'viewport resize');
     await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
     const layout = await evaluate(`(() => {
       const frame = document.querySelector('.road-frame');
       const controls = document.querySelector('.road-controls');
       const scene = document.querySelector('.road-scene');
+      const labels = scene.getContext('2d').getImageData(0, Math.floor(scene.height * .825), scene.width, 1);
       return {
+        painted: labels.data.some((value, i) => i % 4 === 3 && value > 0),
         overflow: [frame, controls, ...frame.querySelectorAll('button, .road-topbar, .road-stakes, .road-progress')].some(e => e.scrollWidth > e.clientWidth + 1),
         canvas: scene.width === Math.round(scene.getBoundingClientRect().width * Math.min(devicePixelRatio, 2)),
         actionBottom: frame.querySelector('.road-play').getBoundingClientRect().bottom,
         navTop: document.querySelector('nav.fixed')?.getBoundingClientRect().top || innerHeight,
+        header: frame.querySelector('.road-topbar').getBoundingClientRect().height,
+        board: scene.getBoundingClientRect().height,
+        controls: controls.getBoundingClientRect().height,
       };
     })()`);
+    assert.ok(layout.painted, `Lane signs disappeared after resize to ${width}×${height}`);
     assert.equal(layout.overflow, false, `Road Crossing overflows at ${width}×${height}`);
     assert.equal(layout.canvas, true, `Canvas resolution did not follow resize at ${width}×${height}`);
     if (free || height >= 800) {
-      assert.ok(layout.actionBottom <= layout.navTop, `Primary action obscured at ${width}×${height} (${layout.actionBottom} > ${layout.navTop})`);
+      assert.ok(layout.actionBottom <= layout.navTop, `Primary action obscured at ${width}×${height} ${JSON.stringify(layout)}`);
     }
   };
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
@@ -170,6 +207,7 @@ try {
     await send('Fetch.disable');
     await waitEnabled('.road-secondary-action');
     assert.equal(active.score, 0);
+    assert.equal(await evaluate(`${$(payMode)}.disabled`), true);
     await viewport(320, 568);
     await viewport(844, 390);
     await viewport(390, 844);
@@ -226,6 +264,7 @@ try {
   await send('Fetch.disable');
   await waitEnabled('.road-secondary-action');
   assert.equal((await state()).activeRound.version, 1);
+  assert.equal(await evaluate(`${$(freeMode)}.disabled`), true);
   await viewport(320, 568);
   await viewport(390, 844);
   const firstId = active.roundId;
@@ -238,6 +277,12 @@ try {
   await waitRound(round => round.roundId === firstId && round.status === 'REFUNDED');
   await expectBalance(starting);
   await until(async () => (await text('.road-result')).includes('Stake returned'), 'refund remains on screen');
+  await click(freeMode);
+  await waitEnabled('.road-start');
+  assert.equal(await evaluate('!!document.querySelector(".road-arcade-summary") && !document.querySelector("#road-stake")'), true);
+  await click(payMode);
+  await waitEnabled('.road-start');
+  await expectBalance(starting);
   console.log('PASS stake hold, reload recovery, refund, wallet, private WebSocket event and mobile layout');
 
   await click('.road-start');

@@ -1,14 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft, ArrowRight, CheckCircle2, CircleHelp, Clock3, Flag, History, LoaderCircle,
+  ArrowLeft, ArrowRight, CheckCircle2, ChevronDown, CircleHelp, Clock3, Flag, History, LoaderCircle, LockKeyhole,
   Play, RefreshCw, ShieldCheck, Star, Trophy, Volume2, VolumeX, Wallet, X, Zap,
 } from 'lucide-react';
 import { RoadScene } from '../components/games/roadCrossing/RoadScene';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { roadCrossingService } from '../services/roadCrossingService';
-import type { RoadHistory, RoadSnapshot } from '../services/roadCrossingService';
-import { useRoadCrossing } from './useRoadCrossing';
+import type { RoadHistory, RoadMode, RoadSnapshot } from '../services/roadCrossingService';
+import { initialRoadMode, useRoadCrossing } from './useRoadCrossing';
 import './RoadCrossingPage.css';
 
 const emptyBoard: number[] = [];
@@ -18,13 +18,23 @@ const terminal = (status?: RoadSnapshot['status']) => Boolean(status && ['LOST',
 
 export const RoadCrossingPage: React.FC = () => {
   const { user, refreshAccount } = useAuth();
-  return user ? <RoadCrossingGame key={user.userId} userId={user.userId} refreshAccount={refreshAccount} /> : null;
+  return user ? <RoadSession key={user.userId} userId={user.userId} refreshAccount={refreshAccount} /> : null;
 };
 
-const RoadCrossingGame: React.FC<{ userId: number; refreshAccount: () => Promise<void> }> = ({ userId, refreshAccount }) => {
+type SessionProps = { userId: number; refreshAccount: () => Promise<void> };
+
+function RoadSession(props: SessionProps) {
+  const [mode, setMode] = useState(() => initialRoadMode(props.userId));
+  // Remount the controller so an old request cannot overwrite another mode's
+  // wallet, draft stake, receipt, or score.
+  return <RoadCrossingGame {...props} key={mode} mode={mode} setMode={setMode} />;
+}
+
+const RoadCrossingGame: React.FC<SessionProps & { mode: RoadMode; setMode: (mode: RoadMode) => void }> = ({ userId, refreshAccount, mode, setMode }) => {
   const { config, state, round, pending, busy, loading, synced, connected, error, setError,
-    serverOffset, balance, effect, sync, start, act, retry } = useRoadCrossing(userId, refreshAccount);
-  const [stakeInput, setStakeInput] = useState('');
+    serverOffset, balance, effect, sync, start, act, retry } = useRoadCrossing(userId, refreshAccount, mode);
+  const [stakeDraft, setStakeInput] = useState<string | null>(null);
+  const [selectedDifficulty, setDifficulty] = useState('');
   const [drawer, setDrawer] = useState<'help' | 'history' | 'proof' | null>(null);
   const [proof, setProof] = useState<{ roundId: string; receipt: Record<string, unknown> } | null>(null);
   const [history, setHistory] = useState<RoadHistory | null>(null);
@@ -36,12 +46,16 @@ const RoadCrossingGame: React.FC<{ userId: number; refreshAccount: () => Promise
   const [muted, setMuted] = useState(() => localStorage.getItem('sat.road.sound') !== 'on');
   const audio = useRef<AudioContext | null>(null);
   const [now, setNow] = useState(Date.now);
-  const terms = config?.ruleset;
-  const freePlay = config?.mode === 'FREE_PLAY';
-  const showPaid = config !== null && !freePlay;
-  const difficulty = terms?.difficulty ?? '';
+  const freePlay = mode === 'FREE_PLAY';
+  const showPaid = mode === 'PAY';
   const active = round?.status === 'ACTIVE';
   const final = terminal(round?.status);
+  const modeLocked = busy || !!pending || loading || active || round?.status === 'REVIEW_REQUIRED' || round?.status === 'COMMITTED';
+  const options = config?.rulesets?.length ? config.rulesets : config?.ruleset ? [config.ruleset] : [];
+  const terms = options.find(item => active ? item.id === round.rulesetId : item.difficulty === selectedDifficulty) ?? config?.ruleset;
+  const difficulty = terms?.difficulty ?? '';
+  const minimum = terms?.minimum_stake_minor ?? 0;
+  const stakeInput = stakeDraft ?? (terms && showPaid ? String(minimum / 100) : '');
   const schedule = freePlay ? (round?.laneScores ?? terms?.lane_scores ?? emptyBoard)
     : round?.multipliersBps?.length && (active || final || round.status === 'REVIEW_REQUIRED')
       ? round.multipliersBps : terms?.multipliers_bps ?? emptyBoard;
@@ -52,22 +66,24 @@ const RoadCrossingGame: React.FC<{ userId: number; refreshAccount: () => Promise
   const quickStakes = terms?.quick_stakes_minor ?? [];
   const stake = /^\d+(?:\.\d{0,2})?$/.test(stakeInput) ? Math.round(Number(stakeInput) * 100) : NaN;
   const setStake = (minor: number) => setStakeInput(String(minor / 100));
-  const minimum = terms?.minimum_stake_minor ?? 0;
   const increment = terms?.stake_increment_minor ?? 1;
   const maximum = Math.max(0, Math.floor(Math.min(terms?.maximum_stake_minor ?? 0, balance ?? 0) / increment) * increment);
   const currentOffer = round?.cashoutMinor ?? 0;
   const secondsLeft = round?.expiresAt ? Math.max(0, Math.ceil((Date.parse(round.expiresAt) - (now + serverOffset)) / 1000)) : null;
-  const available = freePlay ? config?.freePlayEnabled === true && state?.freePlayEnabled === true : config?.wageringEnabled === true && state?.wageringEnabled === true;
+  const available = freePlay ? config?.freePlayEnabled === true && state?.freePlayEnabled === true
+    : config?.wageringEnabled === true && state?.wageringEnabled === true && terms?.approvalStatus === 'ACTIVE';
+  const disableStakes = !available || !synced || busy || !!pending || !terms || balance == null || round?.status === 'REVIEW_REQUIRED';
+  const insufficient = balance != null && (balance < minimum || stake > balance);
   const validStake = Number.isSafeInteger(stake) && stake >= minimum && stake <= maximum && stake % increment === 0;
   const canStart = available && synced && !busy && !pending && !active && round?.status !== 'REVIEW_REQUIRED' && !!terms && (freePlay || validStake);
   const canAct = synced && !busy && !pending && active && (secondsLeft ?? 0) > 0;
 
   useEffect(() => {
-    if (terms && !freePlay) setStakeInput(previous => previous || String(terms.minimum_stake_minor / 100));
-  }, [terms, freePlay]);
+    if (!busy && !pending && state?.activeMode && state.activeMode !== mode) setMode(state.activeMode);
+  }, [busy, pending, state?.activeMode, mode, setMode]);
 
   useEffect(() => {
-    if (!showPaid) return;
+    if (!showPaid || !available) return;
     let alive = true;
     const load = () => {
       if (document.visibilityState !== 'visible') return;
@@ -76,7 +92,7 @@ const RoadCrossingGame: React.FC<{ userId: number; refreshAccount: () => Promise
     load();
     const timer = window.setInterval(load, 15000);
     return () => { alive = false; window.clearInterval(timer); };
-  }, [round?.settledAt, showPaid]);
+  }, [round?.settledAt, showPaid, available]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 500);
@@ -138,15 +154,21 @@ const RoadCrossingGame: React.FC<{ userId: number; refreshAccount: () => Promise
   const loadHistory = async (cursor?: string) => {
     setDrawerLoading(true); setDrawerError('');
     try {
-      const result = await roadCrossingService.history(cursor);
+      const result = await roadCrossingService.history(mode, cursor);
       setHistory(previous => cursor && previous ? { ...result, items: [...previous.items, ...result.items.filter(item => !previous.items.some(old => old.roundId === item.roundId))] } : result);
     } catch (reason) { setDrawerError(reason instanceof Error ? reason.message : 'History could not load.'); }
     finally { setDrawerLoading(false); }
   };
-  const openHistory = () => { setDrawer('history'); setHistory(null); void loadHistory(); };
+  const openHistory = () => { setDrawer('history'); setHistory(null); setDrawerLoading(true); setDrawerError(''); };
   useEffect(() => {
-    if (drawer === 'history' && round?.settledAt) void loadHistory();
-  }, [round?.settledAt]);
+    if (drawer !== 'history') return;
+    let cancelled = false;
+    void roadCrossingService.history(mode)
+      .then(result => { if (!cancelled) { setHistory(result); setDrawerError(''); } })
+      .catch(reason => { if (!cancelled) setDrawerError(reason instanceof Error ? reason.message : 'History could not load.'); })
+      .finally(() => { if (!cancelled) setDrawerLoading(false); });
+    return () => { cancelled = true; };
+  }, [drawer, mode, round?.settledAt]);
 
   const statusText = useMemo(() => {
     if (!round) return available ? 'Ready to cross' : freePlay ? 'Free play unavailable' : 'Game unavailable';
@@ -180,10 +202,15 @@ const RoadCrossingGame: React.FC<{ userId: number; refreshAccount: () => Promise
           </svg>
           <span>Road <b>Crossing</b></span>
         </Link>
-        {freePlay && <span className="road-mode">FREE PLAY</span>}
+        <div className="road-modes" role="group" aria-label="Play mode">
+          <button type="button" data-mode="FREE_PLAY" aria-pressed={freePlay} disabled={modeLocked}
+            onClick={() => setMode('FREE_PLAY')}>FREE PLAY</button>
+          <button type="button" data-mode="PAY" aria-pressed={showPaid} disabled={modeLocked}
+            onClick={() => setMode('PAY')}>Pay Mode</button>
+        </div>
         {showPaid && <div className="road-header-tools">
           <span className="road-balance"><Wallet size={16} />{balance == null ? '—' : money(balance)}</span>
-          <Link to="/deposit" className="road-deposit">Deposit</Link>
+          {available && <Link to="/deposit" className="road-deposit">Deposit</Link>}
         </div>}
         <div className="road-tools">
           <button type="button" className="road-icon-button" onClick={doRefresh} aria-label="Refresh round state" title="Refresh"><RefreshCw size={17} /></button>
@@ -193,7 +220,7 @@ const RoadCrossingGame: React.FC<{ userId: number; refreshAccount: () => Promise
         </div>
       </header>
 
-      {showPaid && <div className="road-social"><strong>Live wins</strong>{wins.length ? <span>{wins[0].username} <b>+{money(Math.round(wins[0].amount * 100))}</b></span> : <span>Recent settled results</span>}</div>}
+      {showPaid && available && <div className="road-social"><strong>Live wins</strong>{wins.length ? <span>{wins[0].username} <b>+{money(Math.round(wins[0].amount * 100))}</b></span> : <span>Recent settled results</span>}</div>}
       <div className="road-main">
         <section className="road-stage" aria-label="Road Crossing game board">
           <RoadScene labels={laneLabels} round={round} animate={!!effect && effect.roundId === round?.roundId && effect.version === round?.version} />
@@ -215,9 +242,10 @@ const RoadCrossingGame: React.FC<{ userId: number; refreshAccount: () => Promise
           {error && <div className="road-alert" role="alert">{error}<button type="button" onClick={() => setError('')}>Dismiss</button></div>}
           {!synced && !loading && !busy && <div className="road-alert" role="status">Waiting for server confirmation.<button type="button" onClick={doRefresh}>Retry sync</button></div>}
           {pending && !busy && <div className="road-alert" role="status">Previous action awaiting confirmation.<button type="button" onClick={retry}>Check / retry</button></div>}
-          {!available && !loading && <div className="road-paused"><span className="road-pause-mark">!</span><div><b>{freePlay ? "Free play unavailable" : showPaid ? "Paid play is currently paused" : "Game unavailable"}</b><small>{state?.availabilityReason || config?.availabilityReason || "Refresh the game to check availability."}</small></div></div>}
+          {!available && !loading && synced && <div className="road-paused" role="status"><LockKeyhole size={18} /><div><b>{freePlay ? "Free play unavailable" : "Pay Mode locked"}</b><small>{state?.availabilityReason || config?.availabilityReason || "Refresh the game to check availability."}</small></div></div>}
+          {round?.status === 'COMMITTED' && !busy && !pending && <p className="road-fairness-note">Round reserved for {secondsLeft ?? 0}s. Switch modes after it expires or finishes.</p>}
 
-          <div className={`road-console ${freePlay ? 'is-arcade' : 'is-paid'}`}>
+          <div className={`road-console ${freePlay ? 'is-arcade' : active ? 'is-paid' : 'is-paid is-entry'}`}>
             {freePlay ? <div className="road-arcade-summary">
               <div>
                 <Star size={30} strokeWidth={2.5} aria-hidden="true" />
@@ -234,38 +262,46 @@ const RoadCrossingGame: React.FC<{ userId: number; refreshAccount: () => Promise
               <div><small>Gross cash out</small><strong>{money(currentOffer)}</strong></div>
             </div> : <div className="road-stakes">
               <div className="road-stake-line">
-                <button type="button" onClick={() => setStake(minimum)} disabled={busy || !!pending || !terms}>MIN</button>
+                <button type="button" onClick={() => setStake(minimum)} disabled={disableStakes}>MIN</button>
                 <label className="sr-only" htmlFor="road-stake">Stake in rupees</label>
-                <div><span>₹</span><input id="road-stake" inputMode="numeric" type="number" min={minimum / 100} max={maximum / 100}
-                  step={increment / 100} value={stakeInput} disabled={busy || !!pending || !terms}
-                  onChange={(event) => setStakeInput(event.target.value)} /></div>
-                <button type="button" onClick={() => setStake(maximum)} disabled={busy || !!pending || !terms}>MAX</button>
+                <input id="road-stake" inputMode="decimal" type="number" min={minimum / 100} max={maximum / 100}
+                  step={increment / 100} value={stakeInput} disabled={disableStakes} aria-invalid={available && !validStake}
+                  aria-describedby={available && !validStake ? 'road-stake-hint' : undefined}
+                  onChange={(event) => setStakeInput(event.target.value)} />
+                <button type="button" onClick={() => setStake(maximum)} disabled={disableStakes || maximum < minimum}>MAX</button>
               </div>
               <div className="road-quick-stakes">
                 {quickStakes.map((value) => <button type="button" key={value} className={stake === value ? 'is-selected' : ''}
-                  disabled={busy || !!pending || !terms} onClick={() => setStake(value)}>{money(value)}</button>)}
+                  disabled={disableStakes} aria-label={`Stake ${money(value)}`} onClick={() => setStake(value)}>
+                  {value / 100}<span aria-hidden="true">₹</span></button>)}
               </div>
-              <label className="road-difficulty">Difficulty
-                <select value={difficulty} disabled>
-                  <option value={difficulty}>{terms ? `${difficulty[0].toUpperCase()}${difficulty.slice(1)} · ${terms.lane_count} lanes` : "Loading rules"}</option>
+              <label className="road-difficulty"><span className="sr-only">Difficulty</span>
+                <select value={difficulty} disabled={disableStakes} onChange={event => {
+                  setDifficulty(event.target.value);
+                  setStakeInput(null);
+                }}>
+                  {options.map(rule => <option key={rule.id} value={rule.difficulty}>
+                    {rule.difficulty.charAt(0).toUpperCase() + rule.difficulty.slice(1)}
+                  </option>)}
                 </select>
+                <ChevronDown size={21} strokeWidth={3} aria-hidden="true" />
               </label>
             </div>)}
 
             {active ? <div className="road-action-row">
               {freePlay ? <button type="button" className="road-secondary-action" disabled={!canAct || !round.availableActions.includes('STOP')} onClick={() => act('stop')}>Finish run</button> : round?.lastSafeLane === 0 ? <button type="button" className="road-secondary-action" disabled={!canAct || !round.availableActions.includes('RETURN')} onClick={() => act('return')}>Return {money(round.stakeMinor)}</button> :
                 <button type="button" className="road-cashout" disabled={!canAct || !round.availableActions.includes('CASH_OUT')} onClick={() => act('cashout')}>Cash out {money(currentOffer)}</button>}
-              <button type="button" className="road-play" disabled={!canAct || !round.availableActions.includes('ADVANCE')} onClick={() => act('advance')}>
+              <button type="button" className="road-play" disabled={!canAct || !available || !round.availableActions.includes('ADVANCE')} onClick={() => act('advance')}>
                 {busy ? 'Checking…' : `Cross lane ${round.lastSafeLane + 1}`}
                 {busy ? <LoaderCircle className="road-spinner" size={20} /> : <ArrowRight strokeWidth={3} size={22} />}
               </button>
             </div> : <button type="button" className="road-play road-start" disabled={!canStart} onClick={() => start(freePlay ? 0 : stake, difficulty)}>
-              {busy || loading ? <LoaderCircle className="road-spinner" size={22} /> : <Play fill="currentColor" size={21} />}
-              {loading ? 'Loading…' : busy ? 'Starting…' : !synced ? 'Syncing…' : available ? freePlay ? 'Start free run' : 'Play' : 'Unavailable'}
+              {busy || loading ? <LoaderCircle className="road-spinner" size={22} /> : freePlay && <Play fill="currentColor" size={21} />}
+              {loading ? 'Loading…' : busy ? 'Starting…' : !synced ? 'Syncing…' : showPaid ? 'Play' : available ? 'Start free run' : 'Unavailable'}
             </button>}
           </div>
 
-          {showPaid && available && !active && terms && !validStake && <p className="road-fairness-note">{maximum < minimum ? 'Insufficient available cash for the minimum stake.' : `Enter ${money(minimum)}–${money(maximum)} in ${money(increment)} increments.`}</p>}
+          {showPaid && available && !active && terms && !validStake && <p className="road-stake-error" id="road-stake-hint" role="status">{insufficient ? 'Insufficient main wallet balance for this stake.' : `Enter ${money(minimum)}–${money(maximum)} in ${money(increment)} increments.`}</p>}
           {round?.status === 'REVIEW_REQUIRED' && <div className="road-review-note">This round is preserved for review.</div>}
           {final && <div className={`road-result ${round?.status === 'LOST' ? 'is-loss' : 'is-win'}`}>
             {round?.status === 'LOST' ? <Zap size={19} /> : <CheckCircle2 size={19} />}<div><b>{statusText}</b><small>{freePlay ? `Final score: ${round?.score ?? 0} · ${multipliers.length} lanes` : <>Stake {money(round?.stakeMinor)} · Gross {money(round?.grossPaidMinor)} · Refund {money(round?.refundMinor)} · Net {money(round?.netMinor)}</>}</small></div>
