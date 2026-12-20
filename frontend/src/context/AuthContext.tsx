@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback, useRef } from 'react';
 import { User, WalletSnapshot } from '../types';
 import { authService } from '../services/authService';
 import { wsService } from '../services/websocketService';
@@ -29,10 +29,20 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     return saved ? JSON.parse(saved).info : null;
   });
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const miniRouletteWalletGate = useRef(false);
+  const deferredAccountRefresh = useRef(false);
 
   const refreshAccount = useCallback(async () => {
+    if (miniRouletteWalletGate.current) {
+      deferredAccountRefresh.current = true;
+      return;
+    }
     try {
       const acc = await authService.getAccountInfo();
+      if (miniRouletteWalletGate.current) {
+        deferredAccountRefresh.current = true;
+        return;
+      }
       setUser(acc);
       setWallet(acc.info);
       localStorage.setItem('7e_user', JSON.stringify(acc));
@@ -67,6 +77,10 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   };
 
   const updateBalanceLocally = (cash: number, bonus: number) => {
+    if (miniRouletteWalletGate.current) {
+      deferredAccountRefresh.current = true;
+      return;
+    }
     setWallet(prev => {
       if (!prev) return null;
       return {
@@ -91,6 +105,10 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       const data = msg.data || msg;
 
       if (code === 'UPD_BALANCE') {
+        if (miniRouletteWalletGate.current) {
+          deferredAccountRefresh.current = true;
+          return;
+        }
         setWallet(prev => {
           if (!prev) return null;
           return {
@@ -119,14 +137,24 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       wsService.close();
       localStorage.removeItem('7e_user');
     };
+    const handleMiniRouletteWalletGate = (event: Event) => {
+      const detail = (event as CustomEvent<{ active?: boolean; refresh?: boolean }>).detail;
+      miniRouletteWalletGate.current = detail?.active === true;
+      if (!miniRouletteWalletGate.current && (deferredAccountRefresh.current || detail?.refresh)) {
+        deferredAccountRefresh.current = false;
+        void refreshAccount();
+      }
+    };
     const handleRealtimeResync = () => { if (token) void refreshAccount(); };
     window.addEventListener('auth-expired', handleAuthExpired);
     window.addEventListener('realtime-resync', handleRealtimeResync);
+    window.addEventListener('mini-roulette-wallet-gate', handleMiniRouletteWalletGate);
 
     return () => {
       unsubWs();
       window.removeEventListener('auth-expired', handleAuthExpired);
       window.removeEventListener('realtime-resync', handleRealtimeResync);
+      window.removeEventListener('mini-roulette-wallet-gate', handleMiniRouletteWalletGate);
     };
   }, [token, refreshAccount]);
 

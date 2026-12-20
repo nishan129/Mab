@@ -76,7 +76,8 @@ const RouletteTable: React.FC = () => {
   const validLayout = total >= min && total <= max && Object.entries(selection).every(([id, stake]) =>
     config?.positions[id] && Number.isInteger(stake) && stake * 100 >= min);
   const canSpin = !!commitment && !!wageringEnabled && !locked && validLayout && cashMinor != null && !overBalance;
-  const spinToken = phase.kind === 'pending' || landing ? phase.round.roundId : null;
+  const spinToken = phase.kind === 'submitting' || phase.kind === 'checking'
+    ? phase.roundId : phase.kind === 'pending' || landing ? phase.round.roundId : null;
   const result = landing ? phase.round.winningNumber : busy || review ? null : lastRound?.winningNumber;
   const status = review ? 'Round under review' : landing ? 'Spinning…' : pending ? 'Verifying spin…'
     : phase.kind === 'submitting' ? 'Submitting spin…' : null;

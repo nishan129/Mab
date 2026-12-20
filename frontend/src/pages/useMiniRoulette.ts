@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useAuth } from '../context/AuthContext';
 import { miniRouletteService as roulette } from '../services/miniRouletteService';
-import { walletService } from '../services/walletService';
 import { wsService } from '../services/websocketService';
 import type { MiniRouletteConfig, MiniRouletteRound } from '../types/miniRoulette';
 
@@ -45,7 +43,6 @@ function hasResult(round: Round) {
 }
 
 export function useMiniRoulette() {
-  const { refreshAccount } = useAuth();
   const [config, setConfig] = useState<MiniRouletteConfig | null>(null);
   const [cash, setCash] = useState<{ minor: number; version: number } | null>(null);
   const [history, setHistory] = useState<Round[]>([]);
@@ -56,47 +53,46 @@ export function useMiniRoulette() {
   const [clock, setClock] = useState(() => performance.now());
   // The click lock and network handlers must see a transition before React renders it.
   const current = useRef(phase);
+  const walletGateActive = useRef(false);
   const mounted = useRef(false);
   const reading = useRef(false);
   const queued = useRef(false);
 
   const transition = useCallback((next: Phase) => {
+    const holdWalletDisplay = next.kind === 'submitting' || next.kind === 'pending'
+      || next.kind === 'checking' || next.kind === 'landing';
+    if (walletGateActive.current !== holdWalletDisplay) {
+      walletGateActive.current = holdWalletDisplay;
+      window.dispatchEvent(new CustomEvent('mini-roulette-wallet-gate', {
+        detail: { active: holdWalletDisplay, refresh: !holdWalletDisplay },
+      }));
+    }
     current.current = next;
     setPhase(next);
   }, []);
 
   const updateCash = useCallback((value: string | number, version: number) => {
+    if (walletGateActive.current) return;
     const minor = Math.round(Number(value) * 100);
     if (!Number.isSafeInteger(minor) || !Number.isSafeInteger(version)) return;
     setCash((previous) => previous && previous.version >= version ? previous : { minor, version });
   }, []);
 
   const receive = useCallback((round: Round) => {
-    const prior = current.current;
     if (!hasLayout(round)) throw new Error('The roulette layout is incomplete. Checking the round again.');
     if (round.status === 'ACCEPTED' || round.status === 'REVIEW_REQUIRED') {
       const kind = round.status === 'ACCEPTED' ? 'pending' : 'review';
       transition({ kind, round });
-      if (prior.kind !== kind) void refreshAccount();
     } else if (hasResult(round)) {
       transition({ kind: 'landing', round });
-      void refreshAccount();
-      // The spin response itself contains no wallet balance. A versioned read
-      // also covers installations where wallet events aren't published.
-      if (prior.kind === 'submitting') {
-        void walletService.getBalanceSnapshot().then(({ cash, version }) => {
-          if (mounted.current) updateCash(cash, version);
-        }).catch(() => { /* The post-landing state read also includes cash. */ });
-      }
     } else if (round.status === 'REFUNDED') {
       setHistory((past) => [round, ...past.filter((item) => item.roundId !== round.roundId)].slice(0, 20));
       setNotice('This spin was refunded to your Main Wallet.');
       transition({ kind: 'preparing' });
-      void refreshAccount();
     } else {
       throw new Error('The roulette result is incomplete. Checking the round again.');
     }
-  }, [refreshAccount, transition, updateCash]);
+  }, [transition]);
 
   const refresh = useCallback(async function synchronize() {
     let before = current.current;
@@ -148,7 +144,7 @@ export function useMiniRoulette() {
           || !Number.isFinite(Number(state.cash_balance)) || !Number.isSafeInteger(state.wallet_version)) {
         throw new Error('Incomplete roulette state. Please refresh.');
       }
-      updateCash(state.cash_balance, state.wallet_version);
+      if (!walletGateActive.current) updateCash(state.cash_balance, state.wallet_version);
       if (!state.wagering_enabled) {
         setConfig({ ...rules, wagering_enabled: false, availability: 'PAUSED',
           unavailable_reason: state.unavailable_reason ?? rules.unavailable_reason });
@@ -240,6 +236,12 @@ export function useMiniRoulette() {
     window.addEventListener('online', resume);
     return () => {
       mounted.current = false;
+      if (walletGateActive.current) {
+        walletGateActive.current = false;
+        window.dispatchEvent(new CustomEvent('mini-roulette-wallet-gate', {
+          detail: { active: false, refresh: true },
+        }));
+      }
       window.clearTimeout(initial);
       unsubscribe();
       reconnect();

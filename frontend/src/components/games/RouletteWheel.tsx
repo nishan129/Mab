@@ -20,6 +20,15 @@ const wedgePath = (index: number) => {
 
 const rotate = (angle: number) => `rotate(${angle}deg)`;
 
+const readAngle = (node: HTMLElement) => {
+  const transform = getComputedStyle(node).transform;
+  if (transform === 'none') return 0;
+  const Matrix = window.DOMMatrixReadOnly;
+  if (!Matrix) return 0;
+  const matrix = new Matrix(transform);
+  return (Math.atan2(matrix.b, matrix.a) * 180 / Math.PI + 360) % 360;
+};
+
 type Props = {
   points?: number[];
   redNumbers?: number[];
@@ -42,52 +51,89 @@ export const RouletteWheel: React.FC<Props> = ({ points = POINTS, redNumbers, sp
 
     const target = index < 0 ? 0 : (360 - index * 30) % 360;
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (!spinToken || reduced || !rotor.animate || !window.DOMMatrixReadOnly) {
-      // Keep the previous resting angle while the next submission is in flight.
-      if (index >= 0) rotor.style.transform = rotate(target);
-      track.style.transform = rotate(0);
-      if (spinToken && index >= 0) onFinished(spinToken);
+    if (reduced || !rotor.animate || !window.DOMMatrixReadOnly) {
+      if (spinToken && index >= 0) {
+        rotor.style.transform = rotate(target);
+        track.style.transform = rotate(0);
+        onFinished(spinToken);
+      }
       return;
     }
 
-    const angle = (node: HTMLElement) => {
-      const transform = getComputedStyle(node).transform;
-      if (transform === 'none') return 0;
-      const matrix = new DOMMatrixReadOnly(transform);
-      return (Math.atan2(matrix.b, matrix.a) * 180 / Math.PI + 360) % 360;
-    };
-    const start = angle(rotor);
-    const ball = angle(track);
+    const start = readAngle(rotor);
+    const ball = readAngle(track);
+    if (!spinToken) {
+      // Keep the wheel alive between rounds. Freezing the current transform on
+      // cleanup lets a later spin continue from the exact visible angle.
+      const idle = rotor.animate(
+        [{ transform: rotate(start) }, { transform: rotate(start + 360) }],
+        { duration: 24000, iterations: Infinity, easing: 'linear' },
+      );
+      return () => {
+        rotor.style.transform = rotate(readAngle(rotor));
+        idle.cancel();
+      };
+    }
+
     if (index < 0) {
-      // Only an accepted round can orbit while the server is finalizing it.
-      const wheelLoop = rotor.animate({ transform: [rotate(start), rotate(start + 360)] },
-        { duration: 1050, iterations: Infinity });
-      const ballLoop = track.animate({ transform: [rotate(ball), rotate(ball - 360)] },
-        { duration: 650, iterations: Infinity });
+      // Build momentum from the idle pace while the server confirms the round.
+      const wheelLoop = rotor.animate([
+        { transform: rotate(start), offset: 0, easing: 'cubic-bezier(.55,0,.85,.35)' },
+        { transform: rotate(start + 360), offset: .24, easing: 'linear' },
+        { transform: rotate(start + 3 * 360), offset: 1 },
+      ], { duration: 5200, iterations: Infinity });
+      const ballLoop = track.animate([
+        { transform: rotate(ball), offset: 0, easing: 'cubic-bezier(.55,0,.85,.35)' },
+        { transform: rotate(ball - 360), offset: .24, easing: 'linear' },
+        { transform: rotate(ball - 5 * 360), offset: 1 },
+      ], { duration: 5200, iterations: Infinity });
       return () => {
         // Keep both current positions when the final result arrives.
-        rotor.style.transform = rotate(angle(rotor));
-        track.style.transform = rotate(angle(track));
+        rotor.style.transform = rotate(readAngle(rotor));
+        track.style.transform = rotate(readAngle(track));
         wheelLoop.cancel();
         ballLoop.cancel();
       };
     }
 
     const end = start + 3 * 360 + (target - start + 360) % 360;
-    const duration = 4400;
+    const orbitEnd = -Math.ceil((ball + 5 * 360) / 360) * 360;
+    const duration = 5200;
     rotor.style.transform = rotate(target);
     track.style.transform = rotate(0);
-    const wheel = rotor.animate({ transform: [rotate(start), rotate(end)] },
-      { duration, easing: 'cubic-bezier(.24,.37,.24,1)' });
-    const orbit = track.animate({ transform: [rotate(ball), rotate(-5 * 360)] },
-      { duration, easing: 'cubic-bezier(.2,.35,.28,1)' });
+    const wheel = rotor.animate([
+      { transform: rotate(start), offset: 0, easing: 'cubic-bezier(.55,0,.85,.35)' },
+      { transform: rotate(start + 32), offset: .14, easing: 'linear' },
+      { transform: rotate(end - 24), offset: .82, easing: 'cubic-bezier(.18,.68,.18,1)' },
+      { transform: rotate(end), offset: 1 },
+    ], { duration });
+    const orbit = track.animate([
+      { transform: rotate(ball), offset: 0, easing: 'cubic-bezier(.55,0,.85,.35)' },
+      { transform: rotate(ball - 360), offset: .14, easing: 'linear' },
+      { transform: rotate(orbitEnd + 24), offset: .82, easing: 'cubic-bezier(.18,.68,.18,1)' },
+      { transform: rotate(orbitEnd), offset: 1 },
+    ], { duration });
 
-    // A background tab or an interrupted animation may miss the finish event.
-    const timeout = window.setTimeout(() => onFinished(spinToken), duration + 200);
-    wheel.onfinish = () => onFinished(spinToken);
+    let disposed = false;
+    let completed = false;
+    let finishTimeout: number | null = null;
+    void Promise.all([wheel.finished, orbit.finished]).then(() => {
+      if (disposed || completed) return;
+      completed = true;
+      rotor.style.transform = rotate(target);
+      track.style.transform = rotate(0);
+      wheel.cancel();
+      orbit.cancel();
+      // Leave a short, still landing beat before publishing the result.
+      finishTimeout = window.setTimeout(() => {
+        if (!disposed) onFinished(spinToken);
+      }, 350);
+    }).catch(() => {
+      // Cancellation is expected when another round state replaces this one.
+    });
     return () => {
-      window.clearTimeout(timeout);
-      wheel.onfinish = null;
+      disposed = true;
+      if (finishTimeout !== null) window.clearTimeout(finishTimeout);
       wheel.cancel();
       orbit.cancel();
     };
