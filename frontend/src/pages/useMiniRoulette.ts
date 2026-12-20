@@ -144,7 +144,6 @@ export function useMiniRoulette() {
           || !Number.isFinite(Number(state.cash_balance)) || !Number.isSafeInteger(state.wallet_version)) {
         throw new Error('Incomplete roulette state. Please refresh.');
       }
-      if (!walletGateActive.current) updateCash(state.cash_balance, state.wallet_version);
       if (!state.wagering_enabled) {
         setConfig({ ...rules, wagering_enabled: false, availability: 'PAUSED',
           unavailable_reason: state.unavailable_reason ?? rules.unavailable_reason });
@@ -170,10 +169,14 @@ export function useMiniRoulette() {
         }
       }
       setHistory(state.history);
+      // A refresh can be the first indication that a round has settled.
+      // Resolve the round before exposing the balance from that same snapshot.
       if (active && active.status !== 'COMMITTED') {
         receive(active);
+        if (active.status === 'REVIEW_REQUIRED') updateCash(state.cash_balance, state.wallet_version);
         return;
       }
+      updateCash(state.cash_balance, state.wallet_version);
       if (before.kind === 'checking') setNotice(before.reason || 'Spin was not accepted. Check your layout and retry.');
       if (!rules.wagering_enabled || !state.wagering_enabled || rules.availability !== 'OPEN') {
         transition({ kind: 'paused' });

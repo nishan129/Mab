@@ -1,9 +1,17 @@
-import React, { useLayoutEffect, useRef } from 'react';
+import React, { useEffectEvent, useLayoutEffect, useRef } from 'react';
 
 const POINTS = [5, 4, 10, 6, 12, 2, 8, 7, 3, 11, 1, 9];
 const CENTER = 200;
 const OUTER_RADIUS = 178;
 const INNER_RADIUS = 72;
+const POCKET_ANGLE = 360 / POINTS.length;
+const IDLE_SPEED = 15; // degrees per second
+const WHEEL_SPEED = 480;
+const BALL_SPEED = -780;
+const LAUNCH_SECONDS = 0.8;
+const MIN_SPIN_SECONDS = 1.2;
+const BRAKE_SECONDS = 3.8;
+const REST_SECONDS = 0.35;
 
 const polar = (radius: number, degrees: number) => {
   const angle = degrees * Math.PI / 180;
@@ -11,23 +19,26 @@ const polar = (radius: number, degrees: number) => {
 };
 
 const wedgePath = (index: number) => {
-  const start = -105 + index * 30;
-  const end = start + 30;
+  const start = -90 + (index - 0.5) * POCKET_ANGLE;
+  const end = start + POCKET_ANGLE;
   const a = polar(OUTER_RADIUS, start);
   const b = polar(OUTER_RADIUS, end);
   return `M ${CENTER} ${CENTER} L ${a.x} ${a.y} A ${OUTER_RADIUS} ${OUTER_RADIUS} 0 0 1 ${b.x} ${b.y} Z`;
 };
 
-const rotate = (angle: number) => `rotate(${angle}deg)`;
+// Accelerate once, then keep cruising for as long as the server needs.
+function travel(seconds: number, from: number, to: number) {
+  const ramp = Math.min(seconds, LAUNCH_SECONDS);
+  return from * ramp + (to - from) * ramp * ramp / (2 * LAUNCH_SECONDS) + to * (seconds - ramp);
+}
 
-const readAngle = (node: HTMLElement) => {
-  const transform = getComputedStyle(node).transform;
-  if (transform === 'none') return 0;
-  const Matrix = window.DOMMatrixReadOnly;
-  if (!Matrix) return 0;
-  const matrix = new Matrix(transform);
-  return (Math.atan2(matrix.b, matrix.a) * 180 / Math.PI + 360) % 360;
-};
+function brakeTo(start: number, speed: number, target: number) {
+  // Choose whole turns near the natural stopping distance. The cubic matches
+  // the incoming speed and reaches zero velocity exactly at the target.
+  const tangent = speed * BRAKE_SECONDS;
+  const end = target + 360 * Math.round((start + tangent / 2 - target) / 360);
+  return (t: number) => start + (end - start) * t * t * (3 - 2 * t) + tangent * t * (1 - t) ** 2;
+}
 
 type Props = {
   points?: number[];
@@ -40,104 +51,84 @@ type Props = {
 export const RouletteWheel: React.FC<Props> = ({ points = POINTS, redNumbers, spinToken, result, onFinished }) => {
   const rotorRef = useRef<HTMLDivElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
+  const pose = useRef({ wheel: 0, ball: 0, idleSpeed: 0 });
   const rolling = spinToken !== null;
   const landed = rolling ? null : result;
   const index = result == null ? -1 : points.indexOf(result);
+  const idlePocket = rolling ? -1 : index;
+  // A result can arrive on any frame. Reading it must not restart the launch.
+  const confirmedPocket = useEffectEvent(() => index);
+  const finishRound = useEffectEvent((roundId: string) => onFinished(roundId));
 
   useLayoutEffect(() => {
     const rotor = rotorRef.current;
     const track = trackRef.current;
     if (!rotor || !track) return;
 
-    const target = index < 0 ? 0 : (360 - index * 30) % 360;
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (reduced || !rotor.animate || !window.DOMMatrixReadOnly) {
-      if (spinToken && index >= 0) {
-        rotor.style.transform = rotate(target);
-        track.style.transform = rotate(0);
-        onFinished(spinToken);
-      }
+    const current = pose.current;
+    const { wheel, ball, idleSpeed } = current;
+    const paint = (wheelAngle: number, ballAngle: number) => {
+      current.wheel = wheelAngle % 360;
+      current.ball = ballAngle % 360;
+      rotor.style.transform = `rotate(${current.wheel}deg)`;
+      track.style.transform = `rotate(${current.ball}deg)`;
+    };
+
+    // Carry the ball in its winning pocket even as idle rotation resumes.
+    const restingBall = idlePocket < 0 ? ball : wheel + idlePocket * POCKET_ANGLE;
+    if (!spinToken && reduced) {
+      if (idlePocket >= 0) paint(-idlePocket * POCKET_ANGLE, 0);
       return;
     }
 
-    const start = readAngle(rotor);
-    const ball = readAngle(track);
-    if (!spinToken) {
-      // Keep the wheel alive between rounds. Freezing the current transform on
-      // cleanup lets a later spin continue from the exact visible angle.
-      const idle = rotor.animate(
-        [{ transform: rotate(start) }, { transform: rotate(start + 360) }],
-        { duration: 24000, iterations: Infinity, easing: 'linear' },
-      );
-      return () => {
-        rotor.style.transform = rotate(readAngle(rotor));
-        idle.cancel();
-      };
-    }
-
-    if (index < 0) {
-      // Build momentum from the idle pace while the server confirms the round.
-      const wheelLoop = rotor.animate([
-        { transform: rotate(start), offset: 0, easing: 'cubic-bezier(.55,0,.85,.35)' },
-        { transform: rotate(start + 360), offset: .24, easing: 'linear' },
-        { transform: rotate(start + 3 * 360), offset: 1 },
-      ], { duration: 5200, iterations: Infinity });
-      const ballLoop = track.animate([
-        { transform: rotate(ball), offset: 0, easing: 'cubic-bezier(.55,0,.85,.35)' },
-        { transform: rotate(ball - 360), offset: .24, easing: 'linear' },
-        { transform: rotate(ball - 5 * 360), offset: 1 },
-      ], { duration: 5200, iterations: Infinity });
-      return () => {
-        // Keep both current positions when the final result arrives.
-        rotor.style.transform = rotate(readAngle(rotor));
-        track.style.transform = rotate(readAngle(track));
-        wheelLoop.cancel();
-        ballLoop.cancel();
-      };
-    }
-
-    const end = start + 3 * 360 + (target - start + 360) % 360;
-    const orbitEnd = -Math.ceil((ball + 5 * 360) / 360) * 360;
-    const duration = 5200;
-    rotor.style.transform = rotate(target);
-    track.style.transform = rotate(0);
-    const wheel = rotor.animate([
-      { transform: rotate(start), offset: 0, easing: 'cubic-bezier(.55,0,.85,.35)' },
-      { transform: rotate(start + 32), offset: .14, easing: 'linear' },
-      { transform: rotate(end - 24), offset: .82, easing: 'cubic-bezier(.18,.68,.18,1)' },
-      { transform: rotate(end), offset: 1 },
-    ], { duration });
-    const orbit = track.animate([
-      { transform: rotate(ball), offset: 0, easing: 'cubic-bezier(.55,0,.85,.35)' },
-      { transform: rotate(ball - 360), offset: .14, easing: 'linear' },
-      { transform: rotate(orbitEnd + 24), offset: .82, easing: 'cubic-bezier(.18,.68,.18,1)' },
-      { transform: rotate(orbitEnd), offset: 1 },
-    ], { duration });
-
-    let disposed = false;
-    let completed = false;
-    let finishTimeout: number | null = null;
-    void Promise.all([wheel.finished, orbit.finished]).then(() => {
-      if (disposed || completed) return;
-      completed = true;
-      rotor.style.transform = rotate(target);
-      track.style.transform = rotate(0);
-      wheel.cancel();
-      orbit.cancel();
-      // Leave a short, still landing beat before publishing the result.
-      finishTimeout = window.setTimeout(() => {
-        if (!disposed) onFinished(spinToken);
-      }, 350);
-    }).catch(() => {
-      // Cancellation is expected when another round state replaces this one.
-    });
-    return () => {
-      disposed = true;
-      if (finishTimeout !== null) window.clearTimeout(finishTimeout);
-      wheel.cancel();
-      orbit.cancel();
+    let frame: number;
+    let elapsed = 0;
+    let previous = performance.now();
+    let stoppedAt: number | undefined;
+    let landing: { at: number; wheel: (t: number) => number; ball: (t: number) => number } | undefined;
+    const tick = (now: number) => {
+      // A suspended tab must not skip straight past the visible landing.
+      elapsed += Math.max(0, Math.min(now - previous, 64)) / 1000;
+      previous = now;
+      if (!spinToken) {
+        const offset = travel(elapsed, idleSpeed, IDLE_SPEED);
+        current.idleSpeed = idleSpeed + (IDLE_SPEED - idleSpeed) * Math.min(1, elapsed / LAUNCH_SECONDS);
+        paint(wheel + offset, restingBall + offset);
+      } else if (stoppedAt !== undefined) {
+        if (elapsed - stoppedAt >= REST_SECONDS) {
+          finishRound(spinToken);
+          return;
+        }
+      } else if (landing) {
+        const t = Math.min(1, (elapsed - landing.at) / BRAKE_SECONDS);
+        paint(landing.wheel(t), landing.ball(t));
+        if (t === 1) stoppedAt = elapsed;
+      } else {
+        current.idleSpeed = 0;
+        if (!reduced) {
+          paint(wheel + travel(elapsed, idleSpeed, WHEEL_SPEED), ball + travel(elapsed, idleSpeed, BALL_SPEED));
+        }
+        const pocket = confirmedPocket();
+        if (pocket >= 0 && (reduced || elapsed >= MIN_SPIN_SECONDS)) {
+          const target = -pocket * POCKET_ANGLE;
+          if (reduced) {
+            paint(target, 0);
+            stoppedAt = elapsed;
+          } else {
+            landing = {
+              at: elapsed,
+              wheel: brakeTo(current.wheel, WHEEL_SPEED, target),
+              ball: brakeTo(current.ball, BALL_SPEED, 0),
+            };
+          }
+        }
+      }
+      frame = requestAnimationFrame(tick);
     };
-  }, [spinToken, index, onFinished]);
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [spinToken, idlePocket]);
 
   return (
     <div className={`mr-wheel${rolling ? ' is-rolling' : ''}`} role="img"
@@ -161,16 +152,16 @@ export const RouletteWheel: React.FC<Props> = ({ points = POINTS, redNumbers, sp
           <circle cx={CENTER} cy={CENTER} r="187" fill="url(#mr-wheel-metal)" />
           <circle cx={CENTER} cy={CENTER} r="181" fill="#080b0a" />
           {points.map((number, index) => {
-            const angle = -90 + index * 30;
+            const angle = -90 + index * POCKET_ANGLE;
             const label = polar(131, angle);
             const red = redNumbers?.includes(number) ?? index % 2 === 0;
             return (
               <g key={number}>
                 <path d={wedgePath(index)} fill={red ? '#dd092d' : '#121314'} stroke="#080a09" strokeWidth="2" />
-                <path d={`M ${CENTER} ${CENTER} L ${polar(174, -105 + index * 30).x} ${polar(174, -105 + index * 30).y}`}
+                <path d={`M ${CENTER} ${CENTER} L ${polar(174, angle - POCKET_ANGLE / 2).x} ${polar(174, angle - POCKET_ANGLE / 2).y}`}
                   stroke="#ffffff" strokeOpacity=".09" strokeWidth="1" />
                 <text x={label.x} y={label.y} textAnchor="middle" dominantBaseline="central"
-                  transform={`rotate(${index * 30} ${label.x} ${label.y})`} className="mr-wheel__number">{number}</text>
+                  transform={`rotate(${index * POCKET_ANGLE} ${label.x} ${label.y})`} className="mr-wheel__number">{number}</text>
               </g>
             );
           })}

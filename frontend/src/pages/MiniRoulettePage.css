@@ -21,11 +21,12 @@
 .mr-wheel__rim{position:absolute;inset:0;border:1px solid #ffe49a55;border-radius:50%;background:radial-gradient(circle,#00341f 0 69%,#181a15 70% 73%,#efca6b 74% 75%,#20211a 76% 100%);box-shadow:inset 0 0 22px #000a,0 0 0 5px #002e1d88}
 .mr-wheel__rotor{position:absolute;inset:2.4%;border-radius:50%;will-change:transform;transform:rotate(0deg)}
 .mr-wheel__svg{display:block;width:100%;height:100%;overflow:visible}
-.mr-wheel__ball-track{position:absolute;z-index:2;inset:7%;border-radius:50%;pointer-events:none;transform:rotate(0deg)}.mr-wheel__ball-track i{position:absolute;top:2.5%;left:50%;width:clamp(9px,2vw,15px);height:clamp(9px,2vw,15px);transform:translateX(-50%);border:1px solid #fff2a8;border-radius:50%;background:radial-gradient(circle at 33% 28%,#fffbd0,#ffca3e 46%,#c87912 77%,#7f3e08);box-shadow:0 0 11px #ffd75bbd,0 2px 5px #000b}
+.mr-wheel__ball-track{position:absolute;z-index:2;inset:7%;border-radius:50%;pointer-events:none;will-change:transform;transform:rotate(0deg)}.mr-wheel__ball-track i{position:absolute;top:2.5%;left:50%;width:clamp(9px,2vw,15px);height:clamp(9px,2vw,15px);transform:translateX(-50%);border:1px solid #fff2a8;border-radius:50%;background:radial-gradient(circle at 33% 28%,#fffbd0,#ffca3e 46%,#c87912 77%,#7f3e08);box-shadow:0 0 11px #ffd75bbd,0 2px 5px #000b}
 .mr-wheel__number{fill:#fff;font-size:25px;font-weight:950;paint-order:stroke;stroke:#0009;stroke-width:2px;stroke-linejoin:round}
-.mr-wheel__pointer{position:absolute;z-index:3;left:50%;top:1.2%;width:26px;height:35px;transform:translateX(-50%);filter:drop-shadow(0 4px 5px #000a)}
-.mr-wheel__pointer:before{content:"";position:absolute;left:3px;top:0;width:20px;height:20px;border:2px solid #fff3bc;border-radius:50%;background:radial-gradient(circle at 32% 28%,#fff4a1,#f4a727 49%,#8d4610);box-shadow:0 0 13px #ffda67a8}
-.mr-wheel__pointer i{position:absolute;left:7px;top:17px;width:12px;height:19px;background:linear-gradient(90deg,#ffdf81,#a35b15);clip-path:polygon(0 0,100% 0,50% 100%)}
+/* Keep the tip just outside the ball's orbit at every wheel size. */
+.mr-wheel__pointer{position:absolute;z-index:3;left:50%;top:1.2%;width:5.5%;height:7.5%;transform:translateX(-50%);filter:drop-shadow(0 4px 5px #000a)}
+.mr-wheel__pointer:before{content:"";position:absolute;left:11.5%;top:0;width:77%;aspect-ratio:1;border:2px solid #fff3bc;border-radius:50%;background:radial-gradient(circle at 32% 28%,#fff4a1,#f4a727 49%,#8d4610);box-shadow:0 0 13px #ffda67a8}
+.mr-wheel__pointer i{position:absolute;left:27%;bottom:0;width:46%;height:52%;background:linear-gradient(90deg,#ffdf81,#a35b15);clip-path:polygon(0 0,100% 0,50% 100%)}
 .mr-wheel__caption{position:absolute;left:50%;bottom:34%;transform:translate(-50%,50%);padding:4px 9px;border:1px solid #ffffff23;border-radius:999px;background:#031c13cc;color:#e8f8ee;font-size:10px;font-weight:800;white-space:nowrap;box-shadow:0 4px 12px #0006}
 .mr-wheel-result{min-height:46px;display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:9px;text-align:center}
 .mr-wheel-result__logo{display:inline-flex;align-items:center;gap:6px;color:#e3f8ea;font-size:10px;font-weight:800}.mr-wheel-result__logo span{width:21px;height:21px;border-width:1px;font-size:8px}
@@ -104,7 +105,6 @@
 @media (max-width:767px) {
   .mr-round-toast { bottom:calc(76px + env(safe-area-inset-bottom)); }
   .mr-spin-button span { font-size:9px; }
-  .mr-wheel__pointer { transform:translateX(-50%) scale(.78); transform-origin:top; }
   .mr-wheel__caption { font-size:9px; padding:3px 7px; }
 }
 @media (max-width:540px) {
