@@ -291,7 +291,7 @@ const RouletteTable: React.FC = () => {
                   ['Corner', multiplier(config, corners[0] || '')], ['Red / black · odd / even · range', multiplier(config, 'red')],
                 ].map(([label, value]) => <div key={label}><span>{label}</span><b>{value}</b></div>)}
               </div>
-              <p className="mr-fair-note"><ShieldCheck size={14} /> Every result is drawn and verified by the private RNG service.</p>
+              <p className="mr-fair-note"><ShieldCheck size={14} /> Every result is drawn server-side and returned with a verifiable fairness proof.</p>
             </div>
 
             <div className="mr-history">

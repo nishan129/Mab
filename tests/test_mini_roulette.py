@@ -1,25 +1,16 @@
-"""Mini Roulette API, real RNG service, and Main Wallet integration."""
-import base64
+"""Mini Roulette API, local secure RNG, and Main Wallet integration."""
 import hashlib
 import json
 import os
-import secrets
 import asyncio
-import socket
-import threading
-import time
-from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
-import httpx
 import pytest
 from fastapi.testclient import TestClient
-from pydantic import SecretStr
 from sqlalchemy import select
-from sqlalchemy.engine import make_url
 
 from app.config import settings
 from app.core.security import create_access_token
@@ -29,71 +20,16 @@ from app.models.outbox import OutboxEvent
 from app.models.user import User
 from app.models.wallet import Wallet, WalletHold, WalletLedger
 from app.services import mini_roulette_service as service
-from app.workers.outbox_relay import publish_one
+from app.workers.outbox_relay import publish_one, recover_mini_roulette_rounds
 
 
 ROOT = "/api/v1/mini-roulette"
 
 
-@contextmanager
-def rng_transport(app):
-    if os.getenv("MINI_ROULETTE_NETWORK_TEST") != "1":
-        with TestClient(app) as client:
-            yield client, "http://testserver"
-        return
-    import uvicorn
-
-    # Bind an unused loopback port. The API calls the actual private service
-    # over HTTP and verifies the real signed receipts.
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        port = listener.getsockname()[1]
-        server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
-        thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
-        thread.start()
-        try:
-            deadline = time.monotonic() + 10
-            while not server.started and thread.is_alive() and time.monotonic() < deadline:
-                time.sleep(.05)
-            assert server.started, "Private RNG HTTP server did not start"
-            base = f"http://127.0.0.1:{port}"
-            with httpx.Client(base_url=base, timeout=5) as client:
-                yield client, base
-        finally:
-            server.should_exit = True
-            thread.join(timeout=10)
-
-
-@pytest.fixture
-def rng(monkeypatch):
-    database_url = os.environ.get("MINI_ROULETTE_RNG_DATABASE_URL")
-    if not database_url:
-        pytest.skip("Set MINI_ROULETTE_RNG_DATABASE_URL to a separate disposable local PostgreSQL test database.")
-    database = make_url(database_url)
-    main = make_url(os.environ["TEST_DATABASE_URL"])
-    assert database.host in {"localhost", "127.0.0.1", "::1"}
-    assert "test" in database.database and database.database != main.database
-    token = secrets.token_urlsafe(32)
-    monkeypatch.setenv("MINI_ROULETTE_RNG_SERVICE_TOKEN", token)
-    for name in ("SIGNING_KEY", "ENCRYPTION_KEY"):
-        monkeypatch.setenv("MINI_ROULETTE_RNG_" + name,
-                           base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())
-    # The service uses its own PostgreSQL store and real cryptographic endpoints.
-    import importlib
-    from services.mini_roulette_rng import app as rng_module
-    rng = importlib.reload(rng_module)
-    rng.Base.metadata.drop_all(rng.engine)
-    rng.Base.metadata.create_all(rng.engine)
-    with rng_transport(rng.app) as (rng_client, rng_url):
-        monkeypatch.setattr(service, "_RNG_CLIENT", rng_client)
-        monkeypatch.setattr(settings, "MINI_ROULETTE_WAGERING_ENABLED", True)
-        monkeypatch.setattr(settings, "MINI_ROULETTE_RNG_URL", rng_url)
-        monkeypatch.setattr(settings, "MINI_ROULETTE_RNG_SERVICE_TOKEN", SecretStr(token))
-        monkeypatch.setattr(settings, "MINI_ROULETTE_RNG_PUBLIC_KEY", rng.public_key)
-        monkeypatch.setattr(settings, "OUTBOX_MINI_ROULETTE_ENABLED", True)
-        assert rng_client.get("/health").status_code == 200
-        yield rng_client
-    rng.engine.dispose()
+@pytest.fixture(autouse=True)
+def roulette_ready(monkeypatch):
+    monkeypatch.setattr(settings, "MINI_ROULETTE_WAGERING_ENABLED", True)
+    monkeypatch.setattr(settings, "OUTBOX_MINI_ROULETTE_ENABLED", True)
 
 
 @pytest.fixture
@@ -129,23 +65,21 @@ def spin(client, headers, commitment, key, bets):
     })
 
 
-def test_missing_rng_disables_only_roulette(client, player, monkeypatch):
-    _, headers = player
-    monkeypatch.setattr(settings, "MINI_ROULETTE_WAGERING_ENABLED", True)
-    monkeypatch.setattr(settings, "MINI_ROULETTE_RNG_URL", None)
-    config = call(client, "GET", "/config")["data"]
-    assert config["wagering_enabled"] is False
-    assert config["availability"] == "PAUSED"
-    assert call(client, "GET", "/state", headers)["data"]["wagering_enabled"] is False
-    assert config["unavailable_reason"]
-    assert call(client, "POST", "/commitments",
-                {**headers, "Idempotency-Key": uuid4().hex})["status"] == 503
-
-
-def test_wagering_tracks_rng_credentials_and_server_deadline(client, db_session, player, rng, monkeypatch):
+def test_wagering_flag_pauses_and_resumes_rounds(client, db_session, player, monkeypatch):
     user_id, headers = player
-    assert call(client, "GET", "/config")["data"]["availability"] == "OPEN"
+    config = call(client, "GET", "/config")["data"]
+    assert config["wagering_enabled"] is True
+    assert config["availability"] == "OPEN"
+    assert config["fairness"]["outcome_algorithm"] == "HMAC-SHA256/REJECTION-SAMPLING-v1"
+    assert config["fairness"]["signature_algorithm"] == "Ed25519"
+    assert config["fairness"]["public_key"]
     commitment = commit(client, headers)
+    row = db_session.get(MiniRouletteRound, commitment["roundId"])
+    assert row.encrypted_server_seed
+    assert len(row.server_seed_iv) == 12
+    assert "server_seed" not in commitment["commitmentProof"]
+    assert commitment["commitmentProof"]["key_id"] == config["fairness"]["key_id"]
+    assert commitment["commitmentProof"]["proof_public_key"] == config["fairness"]["public_key"]
     start = datetime.fromisoformat(commitment["serverTime"])
     expiry = datetime.fromisoformat(commitment["expiresAt"])
     assert start.utcoffset() == expiry.utcoffset() == timedelta(0)
@@ -154,37 +88,26 @@ def test_wagering_tracks_rng_credentials_and_server_deadline(client, db_session,
     assert state["active_round"]["roundId"] == commitment["roundId"]
     assert state["availability"] == "OPEN"
 
-    for name, value in (
-        ("MINI_ROULETTE_WAGERING_ENABLED", False),
-        ("MINI_ROULETTE_RNG_SERVICE_TOKEN", SecretStr(secrets.token_urlsafe(32))),
-        ("MINI_ROULETTE_RNG_PUBLIC_KEY", base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()),
-    ):
-        with monkeypatch.context() as changed:
-            changed.setattr(settings, name, value)
-            config = call(client, "GET", "/config")["data"]
-            state = call(client, "GET", "/state", headers)["data"]
-            assert config["availability"] == state["availability"] == "PAUSED"
-            assert config["unavailable_reason"]
-            response = spin(client, headers, commitment, uuid4().hex, [{"position_id": "red", "stake_minor": 100}])
-            assert response["status"] == 503
-        assert call(client, "GET", "/config")["data"]["availability"] == "OPEN"
+    with monkeypatch.context() as changed:
+        changed.setattr(settings, "MINI_ROULETTE_WAGERING_ENABLED", False)
+        config = call(client, "GET", "/config")["data"]
+        state = call(client, "GET", "/state", headers)["data"]
+        assert config["availability"] == state["availability"] == "PAUSED"
+        assert config["unavailable_reason"] == "Mini Roulette wagering is paused."
+        response = spin(client, headers, commitment, uuid4().hex, [{"position_id": "red", "stake_minor": 100}])
+        assert response["status"] == 503
     db_session.expire_all()
     wallet = db_session.get(User, user_id).wallet
     assert wallet.cash_balance == Decimal("1000.00")
     assert wallet.frozen_game == 0
     assert db_session.get(MiniRouletteRound, commitment["roundId"]).status == "COMMITTED"
-
-    # A padded copy of the same pinned public key must still verify receipts.
-    monkeypatch.setattr(settings, "MINI_ROULETTE_RNG_PUBLIC_KEY", rng.get(
-        "/internal/v1/rng/keys", headers={"Authorization": f"Bearer {settings.MINI_ROULETTE_RNG_SERVICE_TOKEN.get_secret_value()}"}
-    ).json()["public_key"] + "=")
     result = spin(client, headers, commitment, uuid4().hex, [{"position_id": "red", "stake_minor": 100}])["data"]
     assert result["status"] == "SETTLED"
     assert result["roundId"] == commitment["roundId"]
     assert commit(client, headers)["roundId"] != result["roundId"]
 
 
-def test_two_spins_wallet_proof_idempotency_and_outbox(client, db_session, player, rng):
+def test_two_spins_wallet_proof_idempotency_and_outbox(client, db_session, player):
     user_id, headers = player
     assert call(client, "GET", "/config")["data"]["wagering_enabled"]
     expected_balance = Decimal("1000.00")
@@ -254,8 +177,8 @@ def test_two_spins_wallet_proof_idempotency_and_outbox(client, db_session, playe
 
 
 @pytest.mark.skipif(os.getenv("MINI_ROULETTE_NETWORK_TEST") != "1",
-                    reason="Requires isolated local Redis and a loopback RNG server.")
-def test_real_gateway_round_and_wallet_updates(client, player, rng):
+                    reason="Requires an isolated local Redis instance.")
+def test_real_gateway_round_and_wallet_updates(client, player):
     from app.main import app
     from conftest import TestSessionLocal
     from redis import Redis
@@ -286,7 +209,7 @@ def test_real_gateway_round_and_wallet_updates(client, player, rng):
             assert commit(live, headers)["roundId"] != commitment["roundId"]
 
 
-def test_concurrent_spin_retries_settle_once(client, db_session, player, rng):
+def test_concurrent_spin_retries_settle_once(client, db_session, player):
     user_id, headers = player
     commitment = commit(client, headers)
     key = uuid4().hex
@@ -307,7 +230,7 @@ def test_concurrent_spin_retries_settle_once(client, db_session, player, rng):
     assert len(ledger) == 4
 
 
-def test_recovery_after_rng_outage_and_expiry(client, db_session, player, rng, monkeypatch):
+def test_recovery_after_rng_error_and_expiry(client, db_session, player, monkeypatch):
     user_id, headers = player
     old = commit(client, headers)
     row = db_session.get(MiniRouletteRound, old["roundId"])
@@ -320,25 +243,29 @@ def test_recovery_after_rng_outage_and_expiry(client, db_session, player, rng, m
     layout = [{"position_id": "red", "stake_minor": 1000}]
     key = uuid4().hex
     def unavailable(*args, **kwargs):
-        raise httpx.ConnectError("simulated RNG network loss")
+        raise RuntimeError("simulated local RNG interruption")
     with monkeypatch.context() as interrupted:
-        interrupted.setattr(rng, "post", unavailable)
+        interrupted.setattr(service, "create_draw_receipt", unavailable)
         accepted = spin(client, headers, commitment, key, layout)["data"]
         assert accepted["status"] == "ACCEPTED"
     db_session.expire_all()
-    wallet = db_session.scalar(select(Wallet).where(Wallet.user_id == user_id))
-    assert wallet.cash_balance == Decimal("990.00")
-    assert wallet.frozen_game == Decimal("10.00")
+    from conftest import TestSessionLocal
+    assert recover_mini_roulette_rounds(TestSessionLocal) == 1
     result = call(client, "GET", f"/rounds/{commitment['roundId']}", headers)["data"]
     assert result["status"] == "SETTLED"
+    wallet = db_session.scalar(select(Wallet).where(Wallet.user_id == user_id))
+    assert wallet.cash_balance == Decimal("990.00") + Decimal(result["grossPayout"])
+    assert wallet.frozen_game == 0
+    db_session.expire_all()
+    assert db_session.get(MiniRouletteRound, commitment["roundId"]).encrypted_server_seed is None
     assert spin(client, headers, commitment, key, layout)["data"]["winningNumber"] == result["winningNumber"]
     state = call(client, "GET", "/state", headers)["data"]
-    assert Decimal(state["cash_balance"]) == Decimal("990.00") + Decimal(result["grossPayout"])
+    assert Decimal(state["cash_balance"]) == wallet.cash_balance
     db_session.expire_all()
     assert db_session.scalar(select(Wallet).where(Wallet.user_id == user_id)).frozen_game == 0
 
 
-def test_invalid_and_insufficient_stakes_do_not_reserve_wallet(client, db_session, player, rng):
+def test_invalid_and_insufficient_stakes_do_not_reserve_wallet(client, db_session, player):
     user_id, headers = player
     commitment = commit(client, headers)
     for stake in (99, 1000100, 200000):

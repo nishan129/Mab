@@ -47,9 +47,6 @@ class Settings(BaseSettings):
     AVIATOR_MIN_BET: Decimal = Field(default=Decimal("1.00"), ge=1, le=5000)
     AVIATOR_MAX_BET: Decimal = Field(default=Decimal("5000.00"), ge=1, le=5000)
     MINI_ROULETTE_WAGERING_ENABLED: bool = True
-    MINI_ROULETTE_RNG_URL: str | None = None
-    MINI_ROULETTE_RNG_SERVICE_TOKEN: SecretStr | None = None
-    MINI_ROULETTE_RNG_PUBLIC_KEY: str | None = None
     OUTBOX_MINI_ROULETTE_ENABLED: bool = False
     EPOCH_ENFORCEMENT_ENABLED: bool = False
     IDEMPOTENCY_ENABLED: bool = False

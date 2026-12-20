@@ -18,6 +18,7 @@ from app.models.user import User
 from app.models.wallet import Wallet
 from app.schemas.common import success_response
 from app.services.mini_roulette_rules import CHIPS, CONFIG, CONFIG_HASH, MAX_BET_MINOR, MIN_BET_MINOR
+from app.services.mini_roulette_rng import proof_key_info
 from app.services.mini_roulette_service import (commitment_view, create_commitment, round_view,
                                                 refund_reviewed_round, require_wagering,
                                                 settle_accepted_round, submit_spin, wagering_unavailable_reason)
@@ -56,18 +57,26 @@ class RefundRequest(BaseModel):
 @router.get("/config")
 def game_config():
     unavailable = wagering_unavailable_reason()
+    key_info = proof_key_info()
     return success_response({**CONFIG, "config_hash": CONFIG_HASH,
+        "fairness": {"outcome_algorithm": "HMAC-SHA256/REJECTION-SAMPLING-v1",
+            "commitment_algorithm": "SHA-256", "signature_algorithm": key_info["algorithm"],
+            "public_key": key_info["public_key"], "key_id": key_info["key_id"]},
         "wagering_enabled": unavailable is None, "unavailable_reason": unavailable,
         "availability": "OPEN" if unavailable is None else "PAUSED"})
 
 
 def _expire_commitment(db: Session, row: MiniRouletteRound) -> MiniRouletteRound:
-    if row.status != "COMMITTED" or (row.commitment_expires_at and row.commitment_expires_at > datetime.utcnow()):
+    if row.status != "COMMITTED" or (
+            row.encrypted_server_seed and row.server_seed_iv
+            and row.commitment_expires_at and row.commitment_expires_at > datetime.utcnow()):
         return row
     # Recheck under the round lock. A concurrent spin may have reserved the stake.
     row = db.scalar(select(MiniRouletteRound).where(MiniRouletteRound.id == row.id)
                     .with_for_update().execution_options(populate_existing=True))
-    if row.status == "COMMITTED" and (not row.commitment_expires_at or row.commitment_expires_at <= datetime.utcnow()):
+    if row.status == "COMMITTED" and (
+            not row.encrypted_server_seed or not row.server_seed_iv
+            or not row.commitment_expires_at or row.commitment_expires_at <= datetime.utcnow()):
         row.status = "EXPIRED"
     db.commit()
     return row

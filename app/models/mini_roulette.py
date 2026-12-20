@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, Integer, JSON, Numeric, String, UniqueConstraint, text
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, Integer, JSON, LargeBinary, Numeric, String, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -30,6 +30,8 @@ class MiniRouletteRound(Base):
     commitment_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     commitment_receipt: Mapped[dict] = mapped_column(JSON, nullable=False)
     nonce: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    encrypted_server_seed: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    server_seed_iv: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     client_seed: Mapped[str | None] = mapped_column(String(128))
     winning_number: Mapped[int | None] = mapped_column(Integer)
     rng_receipt: Mapped[dict | None] = mapped_column(JSON)
@@ -51,6 +53,7 @@ class MiniRouletteRound(Base):
         CheckConstraint("status IN ('COMMITTED','ACCEPTED','SETTLED','REFUNDED','EXPIRED','REVIEW_REQUIRED')", name="ck_mr_round_status"),
         Index("ix_mr_rounds_user_created", "user_id", "created_at"),
         Index("ix_mr_rounds_pending", "status", "created_at"),
+        Index("ix_mr_rounds_accepted", "status", "accepted_at", "id"),
         Index("uq_mr_one_unresolved_round_per_user", "user_id", unique=True,
               postgresql_where=text("status IN ('COMMITTED','ACCEPTED','REVIEW_REQUIRED')"),
               sqlite_where=text("status IN ('COMMITTED','ACCEPTED','REVIEW_REQUIRED')")),

@@ -30,6 +30,8 @@ BASE_BACKOFF_SECONDS = 1
 MAX_BACKOFF_SECONDS = 60
 POLL_SECONDS = 0.25
 METRICS_INTERVAL_SECONDS = 10
+MINI_ROULETTE_RECOVERY_INTERVAL_SECONDS = 1.0
+MINI_ROULETTE_RECOVERY_BATCH_SIZE = 32
 _origin = f"outbox-relay:{uuid.uuid4().hex}"
 
 
@@ -108,6 +110,30 @@ def read_metrics(session_factory: Callable[[], Session], *, now: datetime | None
     }
 
 
+def recover_mini_roulette_rounds(
+    session_factory: Callable[[], Session], *, limit: int = MINI_ROULETTE_RECOVERY_BATCH_SIZE
+) -> int:
+    """Retry accepted spins through the existing outbox worker and database pool."""
+    from app.models.mini_roulette import MiniRouletteRound
+    from app.services.mini_roulette_service import settle_accepted_round
+
+    with session_factory() as session:
+        identifiers = session.scalars(select(MiniRouletteRound.id).where(
+            MiniRouletteRound.status == "ACCEPTED").order_by(
+                MiniRouletteRound.accepted_at, MiniRouletteRound.id).limit(limit)).all()
+
+    settled_count = 0
+    for round_id in identifiers:
+        try:
+            with session_factory() as session:
+                result = settle_accepted_round(round_id, session)
+                settled_count += int(bool(result and result.status == "SETTLED"))
+        except Exception as exc:
+            logger.exception("mini_roulette.recovery_failed round_id=%s error_type=%s",
+                             round_id, type(exc).__name__)
+    return settled_count
+
+
 async def run() -> None:
     stopping = install_shutdown_handlers()
     health_task = asyncio.create_task(heartbeat("outbox", stopping))
@@ -122,12 +148,19 @@ async def run() -> None:
     await asyncio.to_thread(redis_client.ping)
     logger.info("outbox relay started channel=%s", REDIS_CHANNEL)
     last_metrics = 0.0
+    last_mini_roulette_recovery = 0.0
     failure_count = 0
     try:
         while not stopping.is_set():
             try:
                 outcome = await asyncio.to_thread(publish_one, SessionLocal, redis_client)
                 failure_count = 0
+                now = time.monotonic()
+                if now - last_mini_roulette_recovery >= MINI_ROULETTE_RECOVERY_INTERVAL_SECONDS:
+                    settled = await asyncio.to_thread(recover_mini_roulette_rounds, SessionLocal)
+                    if settled:
+                        logger.info("mini_roulette.recovered_rounds count=%d", settled)
+                    last_mini_roulette_recovery = now
                 if outcome == "idle":
                     await sleep_or_stop(stopping, POLL_SECONDS)
                 if time.monotonic() - last_metrics >= METRICS_INTERVAL_SECONDS:

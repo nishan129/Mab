@@ -15,6 +15,13 @@ export type MiniRouletteConfig = {
   red_numbers: number[];
   positions: Record<string, MiniRoulettePosition>;
   config_hash: string;
+  fairness: {
+    outcome_algorithm: 'HMAC-SHA256/REJECTION-SAMPLING-v1';
+    commitment_algorithm: 'SHA-256';
+    signature_algorithm: 'Ed25519';
+    public_key: string;
+    key_id: string;
+  };
   wagering_enabled: boolean;
   availability: 'OPEN' | 'PAUSED';
   unavailable_reason?: string | null;

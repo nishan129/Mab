@@ -133,7 +133,10 @@ export function useMiniRoulette() {
           || !Array.isArray(rules.wheel) || rules.wheel.length !== 12 || new Set(rules.wheel).size !== 12
           || !rules.wheel.every((number) => Number.isInteger(number) && number >= 1 && number <= 12)
           || !Array.isArray(rules.red_numbers)
-          || rules.currency !== 'INR' || !rules.config_hash) {
+          || rules.currency !== 'INR' || !rules.config_hash
+          || rules.fairness?.outcome_algorithm !== 'HMAC-SHA256/REJECTION-SAMPLING-v1'
+          || rules.fairness?.signature_algorithm !== 'Ed25519'
+          || !rules.fairness.public_key || !rules.fairness.key_id) {
         throw new Error('Incomplete roulette rules. Please refresh.');
       }
       setConfig(rules);
