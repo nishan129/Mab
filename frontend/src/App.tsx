@@ -12,6 +12,7 @@ import { CricketPage } from './pages/CricketPage';
 import { LotteryPage } from './pages/LotteryPage';
 import { AviatorPage } from './pages/AviatorPage';
 import { MiniRoulettePage } from './pages/MiniRoulettePage';
+import { RoadCrossingPage } from './pages/RoadCrossingPage';
 import { LoginPage } from './pages/LoginPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { DashboardPage } from './pages/DashboardPage';
@@ -161,6 +162,7 @@ function App() {
               <Route path="/lottery" element={<LotteryPage />} />
               <Route path="/aviator" element={<ProtectedRoute><AviatorPage /></ProtectedRoute>} />
               <Route path="/mini-roulette" element={<ProtectedRoute><MiniRoulettePage /></ProtectedRoute>} />
+              <Route path="/road-crossing" element={<ProtectedRoute><RoadCrossingPage /></ProtectedRoute>} />
               <Route path="/mobileAllGame" element={<GamesPage />} />
               <Route path="/vip" element={<VipClubPage />} />
               <Route path="/vipClub" element={<VipClubPage />} />

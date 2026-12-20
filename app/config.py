@@ -48,6 +48,8 @@ class Settings(BaseSettings):
     AVIATOR_MAX_BET: Decimal = Field(default=Decimal("5000.00"), ge=1, le=5000)
     MINI_ROULETTE_WAGERING_ENABLED: bool = True
     OUTBOX_MINI_ROULETTE_ENABLED: bool = False
+    ROAD_CROSSING_WAGERING_ENABLED: bool = False
+    OUTBOX_ROAD_CROSSING_ENABLED: bool = False
     EPOCH_ENFORCEMENT_ENABLED: bool = False
     IDEMPOTENCY_ENABLED: bool = False
     IDEMPOTENCY_RETENTION_HOURS: int = 24 * 7

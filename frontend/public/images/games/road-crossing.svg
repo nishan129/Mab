@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="480" viewBox="0 0 360 480">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#424746"/><stop offset="1" stop-color="#202625"/></linearGradient>
+    <linearGradient id="road" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#777875"/><stop offset="1" stop-color="#474947"/></linearGradient>
+    <linearGradient id="car" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#ffe07a"/><stop offset="1" stop-color="#ee9423"/></linearGradient>
+  </defs>
+  <rect width="360" height="480" rx="24" fill="url(#bg)"/>
+  <rect x="0" y="74" width="360" height="314" fill="url(#road)"/>
+  <path d="M120 77v310M240 77v310" stroke="#f4f0e4" stroke-width="5" stroke-dasharray="22 20" opacity=".8"/>
+  <g fill="#696a65" stroke="#444641" stroke-width="5">
+    <circle cx="60" cy="196" r="35"/><circle cx="180" cy="196" r="35"/><circle cx="300" cy="196" r="35"/>
+  </g>
+  <g fill="#fff4dc" font-family="system-ui,sans-serif" font-size="18" font-weight="800" text-anchor="middle">
+    <text x="60" y="203">1.01×</text><text x="180" y="203">1.19×</text><text x="300" y="203">1.48×</text>
+  </g>
+  <g transform="translate(254 281) rotate(90)">
+    <rect x="-25" y="-42" width="50" height="84" rx="12" fill="#222827" stroke="#151918" stroke-width="4"/>
+    <rect x="-20" y="-35" width="40" height="23" rx="6" fill="url(#car)" stroke="#ffd35b" stroke-width="2"/>
+    <rect x="-16" y="-7" width="32" height="25" rx="5" fill="#68b8c4"/>
+    <rect x="-20" y="22" width="40" height="13" rx="4" fill="#ffc54b"/>
+  </g>
+  <g transform="translate(76 305)">
+    <ellipse cx="0" cy="10" rx="31" ry="26" fill="#f7faf4"/>
+    <circle cx="-14" cy="-7" r="13" fill="#fff"/><circle cx="4" cy="-12" r="14" fill="#fff"/><circle cx="17" cy="-6" r="11" fill="#fff"/>
+    <path d="M-17-22q5-15 13-2 5-18 13-2 7-13 12 2" fill="#ed4c4c"/>
+    <ellipse cx="12" cy="1" rx="9" ry="6" fill="#f5a821"/>
+    <circle cx="-12" cy="-7" r="3" fill="#152124"/><circle cx="7" cy="-8" r="3" fill="#152124"/>
+  </g>
+  <rect x="0" y="388" width="360" height="92" fill="#252a29"/>
+  <text x="22" y="424" fill="#d5d9d3" font-family="system-ui,sans-serif" font-size="12" font-weight="700" letter-spacing="2">SAT ORIGINAL GAME</text>
+  <text x="20" y="459" fill="#fff" font-family="system-ui,sans-serif" font-size="29" font-weight="950">ROAD CROSSING</text>
+</svg>

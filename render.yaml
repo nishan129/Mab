@@ -37,6 +37,8 @@ services:
         sync: false
       - key: OUTBOX_MINI_ROULETTE_ENABLED
         value: "true"
+      - key: ROAD_CROSSING_WAGERING_ENABLED
+        value: "false"
 
   - type: web
     name: sat-ws-gateway
@@ -243,6 +245,24 @@ services:
         sync: false
 
   - type: cron
+    name: sat-road-crossing-recovery
+    runtime: docker
+    region: singapore
+    plan: 0.5c-512mb
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: python -m app.workers.road_crossing_recovery
+    schedule: "* * * * *"
+    envVars:
+      - fromGroup: sat-road-crossing-recovery-config
+      - key: DATABASE_URL
+        sync: false
+      - key: SECRET_KEY
+        sync: false
+      - key: SENTRY_DSN
+        sync: false
+
+  - type: cron
     name: sat-wallet-reconciliation
     runtime: docker
     region: singapore
@@ -300,6 +320,8 @@ envVarGroups:
     envVars:
       - key: ENVIRONMENT
         value: production
+      - key: OUTBOX_ROAD_CROSSING_ENABLED
+        value: "true"
       - key: READINESS_REQUIRED_WORKERS
         value: '["aviator","aviator_wallet_repair","cricket","lottery","outbox"]'
       - key: CRICKET_SSE_REDIS_ENABLED
@@ -428,6 +450,27 @@ envVarGroups:
       - key: TESTING
         value: "false"
       - key: DB_ECHO
+        value: "false"
+      - key: OUTBOX_ROAD_CROSSING_ENABLED
+        value: "false"
+
+  - name: sat-road-crossing-recovery-config
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: DB_POOL_SIZE
+        value: "1"
+      - key: DB_MAX_OVERFLOW
+        value: "0"
+      - key: DB_POOL_TIMEOUT
+        value: "5"
+      - key: DB_POOL_PRE_PING
+        value: "true"
+      - key: DB_POOL_RECYCLE
+        value: "1800"
+      - key: ROAD_CROSSING_WAGERING_ENABLED
+        value: "false"
+      - key: OUTBOX_ROAD_CROSSING_ENABLED
         value: "false"
 
   - name: sat-aviator-worker-config

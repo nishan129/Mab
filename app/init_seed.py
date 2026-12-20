@@ -149,4 +149,6 @@ def seed_database(session: Session):
         logger.info("Seeded initial promotional gift codes")
 
     GameService.ensure_internal_game_catalog(session)
+    from app.services.road_crossing_service import ensure_default_ruleset
+    ensure_default_ruleset(session)
     session.commit()

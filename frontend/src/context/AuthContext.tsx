@@ -125,6 +125,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         window.dispatchEvent(new CustomEvent('withdrawal-request', { detail: data }));
       } else if (code === 'VIP_LEVEL_UP') {
         refreshAccount();
+      } else if (code === 'ROAD_WALLET_CHANGED') {
+        refreshAccount();
       } else if (code === 'bhl' || code === 'BHL') {
         window.location.href = '/account-issue';
       }

@@ -21,6 +21,8 @@ def producer_enabled(event_type: str) -> bool:
         return bool(settings.OUTBOX_WALLET_STATUS_ENABLED)
     if event_type.startswith("MINI_ROULETTE_"):
         return bool(settings.OUTBOX_MINI_ROULETTE_ENABLED)
+    if event_type.startswith("ROAD_CROSSING_"):
+        return bool(settings.OUTBOX_ROAD_CROSSING_ENABLED)
     return False
 
 

@@ -36,6 +36,7 @@ class GameService:
         catalog = dict(GAME_DURATIONS)
         catalog["aviator"] = 0
         catalog["mini_roulette"] = 0
+        catalog["road_crossing"] = 0
         for game_id, duration in catalog.items():
             if game_id == "aviator":
                 desired = {"name": "Aviator", "provider": "INTERNAL", "category": "CRASH",
@@ -75,6 +76,29 @@ class GameService:
                 for field, value in desired.items(): setattr(game, field, value)
                 if not game.icon_url or game.icon_url.endswith("/mini-roulette.webp"):
                     game.icon_url = "/images/games/mini-roulette.svg"
+                continue
+            if game_id == "road_crossing":
+                desired = {"name": "Road Crossing", "provider": "INTERNAL", "category": "CRASH",
+                    "is_hot": False, "is_new": True, "min_bet": 10, "max_bet": 1000,
+                    "rtp": 95.5}
+                game = session.get(Game, game_id)
+                if game is None:
+                    game = Game(id=game_id, icon_url="/images/games/road-crossing.svg",
+                        status="PAUSED", **desired)
+                    try:
+                        with session.begin_nested():
+                            session.add(game)
+                            session.flush()
+                        created += 1
+                    except IntegrityError:
+                        game = session.get(Game, game_id)
+                        if game is None:
+                            raise
+                # Preserve an operator's ACTIVE/PAUSED status across startup seeding.
+                for field, value in desired.items():
+                    setattr(game, field, value)
+                if not game.icon_url:
+                    game.icon_url = "/images/games/road-crossing.svg"
                 continue
             minutes, seconds = divmod(duration, 60)
             cadence = f"{seconds} sec" if seconds else f"{minutes} min"

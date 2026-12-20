@@ -1,0 +1,200 @@
+from decimal import Decimal
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from app.config import settings
+from app.core.security import create_access_token
+from app.models.betting import Bet
+from app.models.game import Game
+from app.models.road_crossing import RoadAction, RoadRound, RoadRuleset
+from app.models.user import User
+from app.models.wallet import Wallet, WalletHold, WalletLedger
+from app.services.road_crossing_rules import MULTIPLIERS_BPS, PROBABILITY_SCALE, SURVIVAL_THRESHOLDS
+from app.services.road_crossing_rng import create_commitment, decrypt_seed, lane_result, verify_receipt
+
+ROOT = "/api/v1/road-crossing"
+
+
+def _headers(user_id: int) -> dict:
+    return {"Authorization": f"Bearer {create_access_token(user_id)}"}
+
+
+@pytest.fixture
+def road_ready(monkeypatch):
+    monkeypatch.setattr(settings, "ROAD_CROSSING_WAGERING_ENABLED", True)
+    monkeypatch.setattr(settings, "OUTBOX_ROAD_CROSSING_ENABLED", True)
+
+
+@pytest.fixture
+def road_player(db_session):
+    user = User(mobile=f"road{uuid4().hex[:14]}", nickname="Road test", role="PLAYER",
+        status="ACTIVE", age_verified=True, state="Maharashtra")
+    db_session.add(user)
+    db_session.flush()
+    db_session.add(Wallet(user_id=user.id, cash_balance=Decimal("1000.00")))
+    db_session.commit()
+    return user.id
+
+
+def _activate(client: TestClient, db_session) -> None:
+    first = User(mobile=f"roadadmin{uuid4().hex[:10]}", role="ADMIN", status="ACTIVE", age_verified=True)
+    second = User(mobile=f"roadadmin{uuid4().hex[:10]}", role="ADMIN", status="ACTIVE", age_verified=True)
+    db_session.add_all([first, second])
+    db_session.commit()
+    root = ROOT + "/admin/rulesets/road-crossing-easy-v1"
+    submitted = client.post(root + "/submit", headers=_headers(first.id), json={"reason": "Initial test approval review"})
+    assert submitted.json()["status"] == 200
+    approved = client.post(root + "/approve", headers=_headers(second.id), json={"reason": "Independent test approval"})
+    assert approved.json()["status"] == 200
+
+
+def _create_round(client, player_id: int) -> tuple[dict, dict]:
+    headers = _headers(player_id)
+    response = client.post(ROOT + "/commitments", headers={**headers, "Idempotency-Key": uuid4().hex},
+        json={"difficulty": "easy"})
+    assert response.json()["status"] == 200, response.text
+    return headers, response.json()["data"]
+
+
+def _play(client, headers: dict, commitment: dict, *, key: str | None = None, stake: int = 10_000):
+    return client.post(f"{ROOT}/rounds/{commitment['roundId']}/play",
+        headers={**headers, "Idempotency-Key": key or uuid4().hex}, json={
+            "expected_version": 0, "rules_hash": commitment["rulesHash"], "stake_minor": stake,
+            "client_seed": "road-crossing-test-seed-1234"})
+
+
+def test_inactive_draft_and_reproducible_rng(db_session, monkeypatch):
+    from app.services import road_crossing_service
+    from app.services.road_crossing_rng import create_result_receipt
+
+    rules = db_session.get(RoadRuleset, "road-crossing-easy-v1")
+    assert rules is not None and rules.status == "DRAFT"
+    assert len(MULTIPLIERS_BPS) == 30
+    assert all(left > right for left, right in zip(SURVIVAL_THRESHOLDS, SURVIVAL_THRESHOLDS[1:]))
+    assert 0 < SURVIVAL_THRESHOLDS[-1] < SURVIVAL_THRESHOLDS[0] < PROBABILITY_SCALE
+    round_id, nonce = str(uuid4()), str(uuid4())
+    commitment, receipt, encrypted, iv = create_commitment(round_id, rules.rules_hash, nonce)
+    from types import SimpleNamespace
+    row = SimpleNamespace(id=round_id, nonce=nonce, ruleset_id=rules.id, ruleset=rules,
+        commitment_hash=commitment, commitment_receipt=receipt, encrypted_server_seed=encrypted,
+        server_seed_iv=iv, client_seed="road-crossing-test-seed-1234", stake_minor=10000)
+    seed = decrypt_seed(row)
+    assert len(seed) == 32
+    assert verify_receipt(receipt)["commitment"] == commitment
+    safe1 = lane_result(seed, round_id, nonce, row.client_seed, rules.rules_hash, 1,
+        PROBABILITY_SCALE, SURVIVAL_THRESHOLDS[0], PROBABILITY_SCALE)
+    safe2 = lane_result(seed, round_id, nonce, row.client_seed, rules.rules_hash, 1,
+        PROBABILITY_SCALE, SURVIVAL_THRESHOLDS[0], PROBABILITY_SCALE)
+    assert safe1 == safe2
+    assert len(safe1[1]) == 64
+
+
+def test_full_cashout_flow_atomic_wallet_receipt_and_replay(client, db_session, road_ready, road_player, monkeypatch):
+    from app.services import road_crossing_service as service
+
+    _activate(client, db_session)
+    monkeypatch.setattr(service, "lane_result", lambda *args: (True, "a" * 64))
+    headers, commitment = _create_round(client, road_player)
+    play_key = uuid4().hex
+    started = _play(client, headers, commitment, key=play_key)
+    assert started.json()["status"] == 200, started.text
+    active = started.json()["data"]
+    assert active["availableCashMinor"] == 90000
+    assert active["status"] == "ACTIVE" and active["lastSafeLane"] == 0
+
+    step_key = uuid4().hex
+    stepped = client.post(f"{ROOT}/rounds/{commitment['roundId']}/advance",
+        headers={**headers, "Idempotency-Key": step_key}, json={"expected_version": active["version"]})
+    assert stepped.json()["status"] == 200, stepped.text
+    safe = stepped.json()["data"]
+    assert safe["lastSafeLane"] == 1 and safe["cashoutMinor"] == 10100
+    replay = client.post(f"{ROOT}/rounds/{commitment['roundId']}/advance",
+        headers={**headers, "Idempotency-Key": step_key}, json={"expected_version": active["version"]})
+    assert replay.json()["data"] == safe
+
+    cashout_key = uuid4().hex
+    paid = client.post(f"{ROOT}/rounds/{commitment['roundId']}/cashout",
+        headers={**headers, "Idempotency-Key": cashout_key}, json={"expected_version": safe["version"]})
+    assert paid.json()["status"] == 200, paid.text
+    result = paid.json()["data"]
+    assert result["status"] == "CASHED_OUT" and result["grossPaidMinor"] == 10100
+    assert result["netMinor"] == 100 and result["availableCashMinor"] == 100100
+
+    wallet = db_session.scalar(select(Wallet).where(Wallet.user_id == road_player))
+    bet = db_session.scalar(select(Bet).where(Bet.game_id == "road_crossing", Bet.user_id == road_player))
+    hold = db_session.scalar(select(WalletHold).where(WalletHold.reference_id == commitment["roundId"]))
+    assert wallet.cash_balance == Decimal("1001.00") and wallet.frozen_game == Decimal("0.00")
+    assert bet.status == "SETTLED" and bet.actual_profit_loss == Decimal("1.00")
+    assert hold.status == "SETTLED"
+    assert len(db_session.scalars(select(WalletLedger).where(WalletLedger.reference_id == commitment["roundId"])).all()) == 4
+    proof = client.get(f"{ROOT}/rounds/{commitment['roundId']}/proof", headers=headers).json()["data"]
+    assert proof["outcome"] == "CASHED_OUT" and proof["round_id"] == commitment["roundId"]
+    assert verify_receipt(proof)["gross_paid_minor"] == 10100
+    history = client.get(ROOT + "/history", headers=headers).json()["data"]["items"]
+    assert len(history) == 1 and history[0]["status"] == "CASHED_OUT"
+
+
+def test_collision_settles_once_and_cannot_replay_as_cashout(client, db_session, road_ready, road_player, monkeypatch):
+    from app.services import road_crossing_service as service
+
+    _activate(client, db_session)
+    monkeypatch.setattr(service, "lane_result", lambda *args: (False, "b" * 64))
+    headers, commitment = _create_round(client, road_player)
+    started = _play(client, headers, commitment).json()["data"]
+    response = client.post(f"{ROOT}/rounds/{commitment['roundId']}/advance",
+        headers={**headers, "Idempotency-Key": uuid4().hex}, json={"expected_version": started["version"]})
+    assert response.json()["status"] == 200, response.text
+    lost = response.json()["data"]
+    assert lost["status"] == "LOST" and lost["reason"] == "COLLISION"
+    assert lost["grossPaidMinor"] == 0 and lost["netMinor"] == -10000
+    wallet = db_session.scalar(select(Wallet).where(Wallet.user_id == road_player))
+    assert wallet.cash_balance == Decimal("900.00") and wallet.frozen_game == Decimal("0.00")
+    bet = db_session.scalar(select(Bet).where(Bet.user_id == road_player, Bet.game_id == "road_crossing"))
+    assert bet.status == "SETTLED" and bet.actual_profit_loss == Decimal("-100.00")
+    proof = client.get(f"{ROOT}/rounds/{commitment['roundId']}/proof", headers=headers).json()["data"]
+    assert verify_receipt(proof)["outcome"] == "LOST"
+
+
+def test_unplayed_return_and_insufficient_funds(client, db_session, road_ready, road_player):
+    _activate(client, db_session)
+    headers, commitment = _create_round(client, road_player)
+    started = _play(client, headers, commitment, stake=10_000).json()["data"]
+    returned = client.post(f"{ROOT}/rounds/{commitment['roundId']}/return",
+        headers={**headers, "Idempotency-Key": uuid4().hex}, json={"expected_version": started["version"]})
+    assert returned.json()["status"] == 200, returned.text
+    result = returned.json()["data"]
+    assert result["status"] == "REFUNDED" and result["refundMinor"] == 10000
+    wallet = db_session.scalar(select(Wallet).where(Wallet.user_id == road_player))
+    assert wallet.cash_balance == Decimal("1000.00") and wallet.frozen_game == Decimal("0.00")
+    poor = User(mobile=f"road{uuid4().hex[:14]}", role="PLAYER", status="ACTIVE", age_verified=True, state="Maharashtra")
+    db_session.add(poor)
+    db_session.flush()
+    db_session.add(Wallet(user_id=poor.id, cash_balance=Decimal("5.00")))
+    db_session.commit()
+    poor_headers, poor_commitment = _create_round(client, poor.id)
+    rejected = _play(client, poor_headers, poor_commitment, stake=1000)
+    assert rejected.json()["status"] == 400
+    assert db_session.scalar(select(Bet).where(Bet.user_id == poor.id, Bet.game_id == "road_crossing")) is None
+    assert db_session.scalar(select(WalletHold).where(WalletHold.user_id == poor.id)) is None
+
+
+def test_owner_and_version_checks(client, db_session, road_ready, road_player):
+    _activate(client, db_session)
+    headers, commitment = _create_round(client, road_player)
+    other = User(mobile=f"road{uuid4().hex[:14]}", role="PLAYER", status="ACTIVE", age_verified=True, state="Maharashtra")
+    db_session.add(other)
+    db_session.commit()
+    foreign = client.get(f"{ROOT}/rounds/{commitment['roundId']}", headers=_headers(other.id))
+    assert foreign.json()["status"] == 404
+    accepted = _play(client, headers, commitment)
+    assert accepted.json()["status"] == 200
+    duplicate = _play(client, headers, commitment)
+    assert duplicate.json()["status"] == 409
+    stale = client.post(f"{ROOT}/rounds/{commitment['roundId']}/play",
+        headers={**headers, "Idempotency-Key": uuid4().hex}, json={"expected_version": 1,
+        "rules_hash": commitment["rulesHash"], "stake_minor": 10000, "client_seed": "road-crossing-test-seed-1234"})
+    assert stale.json()["status"] == 409
+
