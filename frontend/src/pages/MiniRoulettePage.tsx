@@ -42,7 +42,7 @@ export const MiniRoulettePage: React.FC = () => {
 
 const RouletteTable: React.FC = () => {
   const navigate = useNavigate();
-  const { config, phase, history, cashMinor, syncError, notice, setNotice, refreshing,
+  const { config, phase, history, cashMinor, syncError, notice, setNotice, refreshing, secondsRemaining,
     refresh, submit, finish } = useMiniRoulette();
   const [board, setBoard] = useState<Board>({ selection: {}, undo: [] });
   const [chip, setChip] = useState(1);
@@ -58,7 +58,8 @@ const RouletteTable: React.FC = () => {
   const busy = pending || landing || phase.kind === 'submitting';
   const locked = busy || review || !config;
   const preparing = phase.kind === 'loading' || phase.kind === 'preparing';
-  const wageringEnabled = config?.wagering_enabled && phase.kind !== 'paused' && !syncError;
+  const wageringEnabled = config?.wagering_enabled && phase.kind === 'ready' && secondsRemaining > 0 && !syncError;
+  const countdown = `${Math.floor(secondsRemaining / 60)}:${String(secondsRemaining % 60).padStart(2, '0')}`;
   const selectedChip = config?.chips_rupees.includes(chip) ? chip : config?.chips_rupees[0] ?? 1;
   const redNumbers = config?.red_numbers ?? RED;
   const selection = phase.kind === 'pending' || phase.kind === 'review' || landing
@@ -162,7 +163,8 @@ const RouletteTable: React.FC = () => {
                 </div>
               </details>
               <div className={`mr-status ${wageringEnabled ? 'is-open' : 'is-paused'}`}>
-                <i />{syncError ? 'UNAVAILABLE' : phase.kind === 'loading' ? 'LOADING' : wageringEnabled ? 'LIVE · INR' : 'WAGERING OFF'}
+                <i />{syncError ? 'UNAVAILABLE' : wageringEnabled ? 'WAGERING ON'
+                  : preparing ? 'PREPARING' : 'WAGERING OFF'}
               </div>
             </div>
           </div>
@@ -247,9 +249,13 @@ const RouletteTable: React.FC = () => {
               </div>
 
               <p className="mr-board-note"><CheckCircle2 size={15} /> Winning stakes stay on the board. Rebet restores your saved layout.</p>
-              <div className="mr-seal" title={commitment?.commitment}>
+              <div className="mr-seal" title={commitment ? `Round ${commitment.roundId} · ${commitment.commitment}` : undefined}>
                 <ShieldCheck size={13} />
-                {commitment && !syncError ? <><span>Server commitment</span><code>{commitment.commitment?.slice(0, 18)}…</code></>
+                {commitment && wageringEnabled ? <>
+                  <span title={commitment.roundId}>Round {commitment.roundId.slice(0, 8)}</span>
+                  <code>{commitment.commitment?.slice(0, 18)}…</code>
+                  <span aria-label="Time left to spin">{countdown}</span>
+                </>
                   : <span>{status || (syncError ? 'Refresh game status' : preparing ? 'Preparing round…' : 'Wagering paused')}</span>}
               </div>
             </section>

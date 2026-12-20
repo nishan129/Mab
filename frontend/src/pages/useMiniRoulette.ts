@@ -8,16 +8,22 @@ import type { MiniRouletteConfig, MiniRouletteRound } from '../types/miniRoulett
 type Round = MiniRouletteRound;
 type Phase =
   | { kind: 'loading' | 'paused' | 'preparing' }
-  | { kind: 'ready' | 'pending' | 'review' | 'landing'; round: Round }
+  | { kind: 'ready'; round: Round; deadline: number }
+  | { kind: 'pending' | 'review' | 'landing'; round: Round }
   | { kind: 'submitting' | 'checking'; roundId: string; reason?: string };
 
 const requestKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
   (byte) => byte.toString(16).padStart(2, '0')).join('');
 
-function expiresAt(round: Round) {
-  const date = round.expiresAt;
+function utcTime(date?: string | null) {
   // The API serializes UTC timestamps without an offset.
   return date ? Date.parse(/[zZ]|[+-]\d\d:\d\d$/.test(date) ? date : date + 'Z') : NaN;
+}
+
+function commitmentDeadline(round: Round, receivedAt: number, serverTime?: string) {
+  const serverNow = utcTime(round.serverTime ?? serverTime);
+  const duration = utcTime(round.expiresAt) - (Number.isFinite(serverNow) ? serverNow : Date.now());
+  return (Number.isFinite(serverNow) ? receivedAt : performance.now()) + duration;
 }
 
 function message(error: unknown) {
@@ -47,6 +53,7 @@ export function useMiniRoulette() {
   const [syncError, setSyncError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [clock, setClock] = useState(() => performance.now());
   // The click lock and network handlers must see a transition before React renders it.
   const current = useRef(phase);
   const mounted = useRef(false);
@@ -92,7 +99,7 @@ export function useMiniRoulette() {
   }, [refreshAccount, transition, updateCash]);
 
   const refresh = useCallback(async function synchronize() {
-    const before = current.current;
+    let before = current.current;
     if (!mounted.current || before.kind === 'landing') return;
     if (reading.current) {
       queued.current = true;
@@ -115,7 +122,10 @@ export function useMiniRoulette() {
       }
       // /state also recovers ACCEPTED rounds, expires commitments and returns the
       // wallet and history. Never create another commitment for an unresolved spin.
-      const [configRead, stateRead] = await Promise.allSettled([roulette.getConfig(), roulette.getState()]);
+      const [configRead, stateRead] = await Promise.allSettled([
+        roulette.getConfig(),
+        roulette.getState().then((state) => ({ state, receivedAt: performance.now() })),
+      ]);
       if (stale()) return;
       if (configRead.status === 'rejected') throw configRead.reason;
       const rules = configRead.value;
@@ -128,7 +138,7 @@ export function useMiniRoulette() {
       }
       setConfig(rules);
       if (stateRead.status === 'rejected') throw stateRead.reason;
-      const state = stateRead.value;
+      const { state, receivedAt } = stateRead.value;
       if (!Array.isArray(state?.history) || state.history.some((round) =>
           !hasLayout(round) || (round.status !== 'REFUNDED' && !hasResult(round)))
           || state.currency !== 'INR' || state.cash_balance == null
@@ -136,6 +146,10 @@ export function useMiniRoulette() {
         throw new Error('Incomplete roulette state. Please refresh.');
       }
       updateCash(state.cash_balance, state.wallet_version);
+      if (!state.wagering_enabled) {
+        setConfig({ ...rules, wagering_enabled: false, availability: 'PAUSED',
+          unavailable_reason: state.unavailable_reason ?? rules.unavailable_reason });
+      }
       setSyncError(null);
       const active = state.active_round;
       const tracked = before.kind === 'checking' ? before.roundId
@@ -166,7 +180,15 @@ export function useMiniRoulette() {
         transition({ kind: 'paused' });
         return;
       }
+      if (!active && before.kind !== 'preparing') {
+        // The last commitment is closed. Disable Spin before requesting a new one,
+        // even if the RNG commitment request takes time or fails.
+        const preparing: Phase = { kind: 'preparing' };
+        transition(preparing);
+        before = preparing;
+      }
       const next = active ?? await roulette.createCommitment(requestKey());
+      const commitmentReceivedAt = active ? receivedAt : performance.now();
       if (stale()) return;
       if (!next || next.status === 'EXPIRED') throw new Error('The roulette round expired. Refresh to prepare another.');
       if (next.status !== 'COMMITTED') {
@@ -174,11 +196,13 @@ export function useMiniRoulette() {
         if (next.status === 'REFUNDED') queued.current = true;
         return;
       }
+      const deadline = commitmentDeadline(next, commitmentReceivedAt, active ? state.server_time : undefined);
       if (!next.commitmentId || !next.roundId || !next.commitment || next.configHash !== rules.config_hash
-          || !(expiresAt(next) > Date.now())) {
+          || !Number.isFinite(deadline) || deadline <= performance.now()) {
         throw new Error('The roulette commitment is no longer valid. Refresh to prepare another.');
       }
-      transition({ kind: 'ready', round: next });
+      setClock(performance.now());
+      transition({ kind: 'ready', round: next, deadline });
     } catch (error) {
       if (!stale() && before.kind !== 'submitting') setSyncError(message(error));
     } finally {
@@ -222,9 +246,30 @@ export function useMiniRoulette() {
   }, [refresh, updateCash]);
 
   useEffect(() => {
+    if (phase.kind !== 'ready') return;
+    const updateClock = () => {
+      if (current.current !== phase) return;
+      const now = performance.now();
+      setClock(now);
+      if (now >= phase.deadline) {
+        transition({ kind: 'preparing' });
+        void refresh();
+      }
+    };
+    const tick = window.setInterval(updateClock, 1000);
+    const expiry = window.setTimeout(updateClock, Math.max(0, phase.deadline - performance.now()));
+    document.addEventListener('visibilitychange', updateClock);
+    return () => {
+      window.clearInterval(tick);
+      window.clearTimeout(expiry);
+      document.removeEventListener('visibilitychange', updateClock);
+    };
+  }, [phase, refresh, transition]);
+
+  useEffect(() => {
     if (refreshing || phase.kind === 'submitting' || phase.kind === 'landing') return;
     const delay = syncError ? 10000 : phase.kind === 'pending' || phase.kind === 'checking' ? 2000
-      : phase.kind === 'ready' ? Math.min(60000, Math.max(1000, expiresAt(phase.round) - Date.now() + 200))
+      : phase.kind === 'ready' ? Math.min(15000, Math.max(1000, phase.deadline - performance.now()))
       : 15000;
     const timer = window.setTimeout(() => { if (!document.hidden) void refresh(); }, delay);
     return () => window.clearTimeout(timer);
@@ -233,7 +278,7 @@ export function useMiniRoulette() {
   const submit = async (bets: { position_id: string; stake_minor: number }[]) => {
     if (phase !== current.current || phase.kind !== 'ready' || !phase.round.commitmentId || syncError) return;
     const { roundId, commitmentId } = phase.round;
-    if (expiresAt(phase.round) <= Date.now()) {
+    if (phase.deadline <= performance.now()) {
       setNotice('Round expired. Check your bets and spin again when ready.');
       transition({ kind: 'preparing' });
       void refresh();
@@ -272,6 +317,7 @@ export function useMiniRoulette() {
     return play.round;
   }, [refresh, transition]);
 
-  return { config, phase, history, cashMinor: cash?.minor, syncError, notice, setNotice,
+  const secondsRemaining = phase.kind === 'ready' ? Math.max(0, Math.ceil((phase.deadline - clock) / 1000)) : 0;
+  return { config, phase, history, cashMinor: cash?.minor, syncError, notice, setNotice, secondsRemaining,
     refreshing, refresh, submit, finish };
 }

@@ -5,9 +5,12 @@ import hashlib
 import hmac
 import json
 import logging
+import threading
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from functools import lru_cache
 from urllib.parse import urlsplit
 
 import httpx
@@ -27,29 +30,85 @@ from app.services.wallet_ledger_service import WalletLedgerService
 logger = logging.getLogger("sat_gaming.mini_roulette")
 _TIMEOUT = httpx.Timeout(3.0, connect=1.0)
 _RNG_CLIENT = httpx.Client(timeout=_TIMEOUT)
+_READINESS_TTL = 5.0
+_readiness_lock = threading.Lock()
+_readiness: tuple[tuple, float, str | None] | None = None
 
 
 class RngRejectedRequest(Exception):
     """The RNG service rejected an accepted round permanently; require operator review."""
 
 
+def _canonical_public_key(value: str) -> tuple[bytes, str]:
+    raw = base64.b64decode(value + "=" * (-len(value) % 4), altchars=b"-_", validate=True)
+    if len(raw) != 32:
+        raise ValueError("Invalid Ed25519 public key")
+    return raw, base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+@lru_cache(maxsize=8)
+def _log_missing_rng_settings(missing: tuple[str, ...]) -> None:
+    logger.warning("mini_roulette.rng_config_missing settings=%s", ",".join(missing))
+
+
 def wagering_unavailable_reason() -> str | None:
+    global _readiness
     if not settings.MINI_ROULETTE_WAGERING_ENABLED:
         return "Mini Roulette wagering is paused."
+    url = settings.MINI_ROULETTE_RNG_URL
+    token = settings.MINI_ROULETTE_RNG_SERVICE_TOKEN
+    raw_key = settings.MINI_ROULETTE_RNG_PUBLIC_KEY
+    missing = tuple(name for name, value in (
+        ("MINI_ROULETTE_RNG_URL", url),
+        ("MINI_ROULETTE_RNG_SERVICE_TOKEN", token.get_secret_value() if token else None),
+        ("MINI_ROULETTE_RNG_PUBLIC_KEY", raw_key),
+    ) if not value)
+    if missing:
+        _log_missing_rng_settings(missing)
+        return "Mini Roulette is unavailable until its private RNG service is configured."
     try:
-        endpoint = urlsplit(settings.MINI_ROULETTE_RNG_URL or "")
-        token = settings.MINI_ROULETTE_RNG_SERVICE_TOKEN
-        raw_key = settings.MINI_ROULETTE_RNG_PUBLIC_KEY or ""
-        key = base64.urlsafe_b64decode(raw_key + "=" * (-len(raw_key) % 4))
+        endpoint = urlsplit(url)
+        _, public_key = _canonical_public_key(raw_key)
         private_render = endpoint.scheme == "http" and endpoint.hostname == "sat-mini-roulette-rng"
-        if not endpoint.hostname or endpoint.scheme not in {"http", "https"} or not token or not token.get_secret_value() or len(key) != 32:
-            raise ValueError("Missing RNG configuration")
+        if (not endpoint.hostname or endpoint.scheme not in {"http", "https"}
+                or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment):
+            raise ValueError("Invalid RNG URL")
         if settings.ENVIRONMENT.lower() == "production":
             if (endpoint.scheme != "https" and not private_render) or len(token.get_secret_value()) < 32:
                 raise ValueError("Invalid production RNG configuration")
     except (ValueError, TypeError):
-        return "Mini Roulette is unavailable until its private RNG service is configured."
-    return None
+        return "Mini Roulette private RNG configuration is invalid."
+
+    # Cache only readiness, never game results. Both public status endpoints and
+    # new bets use the same authenticated, pinned RNG availability check.
+    identity = (url, token, public_key)
+    with _readiness_lock:
+        if _readiness and _readiness[0] == identity and time.monotonic() < _readiness[1]:
+            return _readiness[2]
+        reason = None
+        try:
+            base = url.rstrip("/")
+            keys = _RNG_CLIENT.get(base + "/internal/v1/rng/keys", headers={
+                "Authorization": f"Bearer {token.get_secret_value()}"})
+            if keys.status_code in {401, 403}:
+                reason = "Mini Roulette private RNG service credentials were rejected."
+            else:
+                keys.raise_for_status()
+                advertised = keys.json()
+                expected_id = hashlib.sha256(public_key.encode("ascii")).hexdigest()[:16]
+                if (advertised.get("algorithm") != "Ed25519" or advertised.get("public_key") != public_key
+                        or advertised.get("key_id") != expected_id):
+                    reason = "Mini Roulette private RNG signing key does not match its configured public key."
+                else:
+                    health = _RNG_CLIENT.get(base + "/health")
+                    health.raise_for_status()
+                    if health.json().get("status") != "ok":
+                        reason = "Mini Roulette private RNG store is unavailable."
+        except (httpx.HTTPError, ValueError, AttributeError) as exc:
+            logger.warning("mini_roulette.rng_readiness_failed error=%s", type(exc).__name__)
+            reason = "Mini Roulette private RNG service is temporarily unavailable."
+        _readiness = (identity, time.monotonic() + _READINESS_TTL, reason)
+        return reason
 
 
 def require_wagering() -> None:
@@ -67,6 +126,7 @@ def _canonical(value: dict) -> bytes:
 
 
 def _rng_call(path: str, payload: dict | None = None) -> dict:
+    global _readiness
     if not settings.MINI_ROULETTE_RNG_URL or not settings.MINI_ROULETTE_RNG_SERVICE_TOKEN:
         raise AppException(status=503, message="Mini Roulette outcome service is not configured.", message_code="MR_RNG_UNAVAILABLE")
     url = settings.MINI_ROULETTE_RNG_URL.rstrip("/") + "/internal/v1/rng/" + path.lstrip("/")
@@ -85,6 +145,8 @@ def _rng_call(path: str, payload: dict | None = None) -> dict:
     except RngRejectedRequest:
         raise
     except Exception as exc:
+        with _readiness_lock:
+            _readiness = None
         logger.warning("mini_roulette.rng_request_failed path=%s error=%s", path, type(exc).__name__)
         raise AppException(status=503, message="The roulette result is being recovered. Check the round status.",
                            message_code="MR_RNG_PENDING") from exc
@@ -96,11 +158,10 @@ def _verify_signed(receipt: dict) -> dict:
     signature = receipt.get("signature")
     signed_key_id = receipt.get("key_id")
     body = {key: value for key, value in receipt.items() if key not in {"signature", "key_id"}}
-    raw_key = settings.MINI_ROULETTE_RNG_PUBLIC_KEY
-    key_id = hashlib.sha256(raw_key.encode()).hexdigest()[:16]
+    public, canonical_key = _canonical_public_key(settings.MINI_ROULETTE_RNG_PUBLIC_KEY)
+    key_id = hashlib.sha256(canonical_key.encode()).hexdigest()[:16]
     if signed_key_id != key_id:
         raise ValueError("Unrecognized RNG signing key")
-    public = base64.urlsafe_b64decode(raw_key + "=" * (-len(raw_key) % 4))
     signature_bytes = base64.urlsafe_b64decode(str(signature) + "=" * (-len(str(signature)) % 4))
     Ed25519PublicKey.from_public_bytes(public).verify(signature_bytes, _canonical(body))
     return body
@@ -156,7 +217,7 @@ def create_commitment(session: Session, *, user_id: int, idempotency_key: str) -
         MiniRouletteRound.commitment_idempotency_key == idempotency_key)
         .with_for_update().execution_options(populate_existing=True))
     if existing:
-        if existing.status == "COMMITTED" and existing.commitment_expires_at and existing.commitment_expires_at <= datetime.utcnow():
+        if existing.status == "COMMITTED" and (not existing.commitment_expires_at or existing.commitment_expires_at <= datetime.utcnow()):
             existing.status = "EXPIRED"
             session.commit()
         return round_view(existing)
@@ -166,7 +227,7 @@ def create_commitment(session: Session, *, user_id: int, idempotency_key: str) -
         .with_for_update().execution_options(populate_existing=True))
     now = datetime.utcnow()
     if current:
-        if current.status == "COMMITTED" and current.commitment_expires_at and current.commitment_expires_at <= now:
+        if current.status == "COMMITTED" and (not current.commitment_expires_at or current.commitment_expires_at <= now):
             current.status = "EXPIRED"
             session.commit()
         else:
@@ -204,13 +265,13 @@ def create_commitment(session: Session, *, user_id: int, idempotency_key: str) -
             MiniRouletteRound.user_id == user_id,
             MiniRouletteRound.commitment_idempotency_key == idempotency_key))
         if existing:
-            return commitment_view(existing)
+            return round_view(existing)
         active = session.scalar(select(MiniRouletteRound).where(
             MiniRouletteRound.user_id == user_id,
             MiniRouletteRound.status.in_(("COMMITTED", "ACCEPTED", "REVIEW_REQUIRED"))).order_by(
                 MiniRouletteRound.created_at.desc()))
         if active:
-            return commitment_view(active) if active.status == "COMMITTED" else round_view(active)
+            return round_view(active)
         logger.exception("mini_roulette.commitment_invalid user_id=%s", user_id)
         raise AppException(status=503, message="Roulette fairness verification is unavailable.",
                            message_code="MR_RNG_UNVERIFIED") from exc
@@ -220,7 +281,8 @@ def commitment_view(row: MiniRouletteRound) -> dict:
     return {"roundId": row.id, "commitmentId": row.commitment_id, "commitment": row.commitment_hash,
             "commitmentProof": row.commitment_receipt, "nonce": row.nonce,
             "configVersion": row.config_version, "configHash": row.config_hash,
-            "expiresAt": row.commitment_expires_at.isoformat() if row.commitment_expires_at else None,
+            "expiresAt": row.commitment_expires_at.replace(tzinfo=timezone.utc).isoformat() if row.commitment_expires_at else None,
+            "serverTime": datetime.now(timezone.utc).isoformat(),
             "status": row.status}
 
 
@@ -335,6 +397,9 @@ def submit_spin(session: Session, *, user_id: int, round_id: str, commitment_id:
             settle_accepted_round(existing.id, session)
             session.refresh(existing)
         return round_view(existing)
+    # Probe availability before taking the round or wallet lock. Idempotent
+    # retries of a previously accepted spin remain recoverable even if paused.
+    unavailable = wagering_unavailable_reason()
     row = session.scalar(select(MiniRouletteRound).where(
         MiniRouletteRound.id == round_id, MiniRouletteRound.user_id == user_id)
         .with_for_update().execution_options(populate_existing=True))
@@ -350,8 +415,13 @@ def submit_spin(session: Session, *, user_id: int, round_id: str, commitment_id:
             session.expire_all()
             row = session.get(MiniRouletteRound, row.id)
         return round_view(row)
-    require_wagering()
-    if row.status != "COMMITTED" or (row.commitment_expires_at and row.commitment_expires_at <= datetime.utcnow()):
+    if unavailable:
+        raise AppException(status=503, message=unavailable, message_code="MR_WAGERING_PAUSED")
+    if row.status != "COMMITTED":
+        raise AppException(status=409, message="Roulette commitment has expired. Request another spin.", message_code="MR_COMMITMENT_EXPIRED")
+    if not row.commitment_expires_at or row.commitment_expires_at <= datetime.utcnow():
+        row.status = "EXPIRED"
+        session.commit()
         raise AppException(status=409, message="Roulette commitment has expired. Request another spin.", message_code="MR_COMMITMENT_EXPIRED")
     if row.config_hash != CONFIG_HASH:
         row.status = "EXPIRED"

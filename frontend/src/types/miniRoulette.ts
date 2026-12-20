@@ -40,6 +40,7 @@ export type MiniRouletteRound = {
   configVersion?: number;
   configHash?: string;
   expiresAt?: string | null;
+  serverTime?: string;
   acceptedAt?: string | null;
   settledAt?: string | null;
   status: 'COMMITTED' | 'ACCEPTED' | 'SETTLED' | 'REFUNDED' | 'EXPIRED' | 'REVIEW_REQUIRED';
@@ -58,6 +59,9 @@ export type MiniRouletteRound = {
 export type MiniRouletteState = {
   game_id: 'mini_roulette';
   wagering_enabled: boolean;
+  availability?: 'OPEN' | 'PAUSED';
+  unavailable_reason?: string | null;
+  server_time?: string;
   currency: 'INR';
   cash_balance: string;
   wallet_version: number;

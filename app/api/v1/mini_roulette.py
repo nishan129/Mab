@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Header, Query
 from pydantic import BaseModel, ConfigDict, Field
@@ -61,16 +61,23 @@ def game_config():
         "availability": "OPEN" if unavailable is None else "PAUSED"})
 
 
+def _expire_commitment(db: Session, row: MiniRouletteRound) -> MiniRouletteRound:
+    if row.status != "COMMITTED" or (row.commitment_expires_at and row.commitment_expires_at > datetime.utcnow()):
+        return row
+    # Recheck under the round lock. A concurrent spin may have reserved the stake.
+    row = db.scalar(select(MiniRouletteRound).where(MiniRouletteRound.id == row.id)
+                    .with_for_update().execution_options(populate_existing=True))
+    if row.status == "COMMITTED" and (not row.commitment_expires_at or row.commitment_expires_at <= datetime.utcnow()):
+        row.status = "EXPIRED"
+    db.commit()
+    return row
+
+
 def _active_round(db: Session, user_id: int) -> MiniRouletteRound | None:
     active = db.scalar(select(MiniRouletteRound).where(MiniRouletteRound.user_id == user_id,
         MiniRouletteRound.status.in_(("COMMITTED", "ACCEPTED", "REVIEW_REQUIRED"))))
-    if active and active.status == "COMMITTED" and active.commitment_expires_at and active.commitment_expires_at <= datetime.utcnow():
-        # A concurrent spin may have reserved its stake since this row was read.
-        active = db.scalar(select(MiniRouletteRound).where(MiniRouletteRound.id == active.id)
-                           .with_for_update().execution_options(populate_existing=True))
-        if active.status == "COMMITTED" and active.commitment_expires_at <= datetime.utcnow():
-            active.status = "EXPIRED"
-        db.commit()
+    if active:
+        active = _expire_commitment(db, active)
     if active and active.status == "ACCEPTED":
         round_id = active.id
         settle_accepted_round(round_id, db)
@@ -87,7 +94,10 @@ def game_state(user: User = Depends(get_current_user), db: Session = Depends(get
     history = db.scalars(select(MiniRouletteRound).where(MiniRouletteRound.user_id == user.id,
         MiniRouletteRound.status.in_(("SETTLED", "REFUNDED"))).order_by(
             MiniRouletteRound.created_at.desc(), MiniRouletteRound.id.desc()).limit(20)).all()
-    return success_response({"game_id": "mini_roulette", "wagering_enabled": wagering_unavailable_reason() is None,
+    unavailable = wagering_unavailable_reason()
+    return success_response({"game_id": "mini_roulette", "wagering_enabled": unavailable is None,
+        "availability": "OPEN" if unavailable is None else "PAUSED", "unavailable_reason": unavailable,
+        "server_time": datetime.now(timezone.utc).isoformat(),
         "currency": "INR", "cash_balance": str(wallet.cash_balance) if wallet else "0.00",
         "wallet_version": wallet.balance_version if wallet else 0,
         "active_round": round_view(active) if active else None,
@@ -121,7 +131,7 @@ def spin(request: SpinRequest, idempotency_key: str = Header(..., alias="Idempot
 @router.get("/rounds/{round_id}")
 def get_round(round_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _eligible(user, db)
-    row = _round_for_user(db, user.id, round_id)
+    row = _expire_commitment(db, _round_for_user(db, user.id, round_id))
     if row.status == "ACCEPTED":
         settle_accepted_round(row.id, db)
         db.expire_all()
