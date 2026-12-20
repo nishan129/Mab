@@ -68,3 +68,4 @@ The RNG uses HMAC-SHA256 with rejection sampling, so each of the 12 numbers has 
 5. Enable production wagering only after operational sign-off and the existing wallet reconciliation/monitoring can account for `MINI_ROULETTE_*` ledger entries.
 
 No existing game route, game rule, balance store, or settlement path is replaced by this addition.
+ok
