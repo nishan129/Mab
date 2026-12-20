@@ -47,7 +47,8 @@ try {
       const task = requests.get(message.id);
       if (!task) return;
       requests.delete(message.id);
-      message.error ? task.reject(new Error(message.error.message)) : task.resolve(message.result);
+      if (message.error) task.reject(new Error(message.error.message));
+      else task.resolve(message.result);
     } else if (message.method === 'Network.webSocketFrameReceived') {
       try { events.push(JSON.parse(message.params.response.payloadData)); } catch { /* Ignore non-JSON heartbeats. */ }
     } else if (message.method === 'Network.webSocketHandshakeResponseReceived') {
@@ -112,6 +113,50 @@ try {
   }
   await until(async () => (await text('.road-footer')).includes('Live connection'), 'authenticated WebSocket');
   assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), true, 'mobile layout overflows');
+  const viewport = async (width, height, deviceScaleFactor = 1) => {
+    await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor, mobile: width < 768 });
+    await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+    const layout = await evaluate(`(() => {
+      const frame = document.querySelector('.road-frame');
+      const controls = document.querySelector('.road-controls');
+      const scene = document.querySelector('.road-scene');
+      return {
+        overflow: [frame, controls, ...frame.querySelectorAll('button, .road-topbar, .road-stakes, .road-progress')].some(e => e.scrollWidth > e.clientWidth + 1),
+        canvas: scene.width === Math.round(scene.getBoundingClientRect().width * Math.min(devicePixelRatio, 2)),
+        actionBottom: frame.querySelector('.road-play').getBoundingClientRect().bottom,
+        navTop: document.querySelector('nav.fixed')?.getBoundingClientRect().top || innerHeight,
+      };
+    })()`);
+    assert.equal(layout.overflow, false, `Road Crossing overflows at ${width}×${height}`);
+    assert.equal(layout.canvas, true, `Canvas resolution did not follow resize at ${width}×${height}`);
+    if (free || height >= 800) {
+      assert.ok(layout.actionBottom <= layout.navTop, `Primary action obscured at ${width}×${height} (${layout.actionBottom} > ${layout.navTop})`);
+    }
+  };
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+  for (const [width, height, scale] of [[320, 568], [360, 800, 3], [667, 375], [768, 1024], [844, 390], [1366, 900], [390, 844]]) {
+    await viewport(width, height, scale);
+  }
+  // Check the moving layer without depending on particular sprite positions.
+  const sceneMoves = () => evaluate(`(async () => {
+    const canvas = document.querySelector('.road-scene');
+    const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    await nextFrame();
+    const before = canvas.toDataURL();
+    await nextFrame();
+    await nextFrame();
+    return canvas.toDataURL() !== before;
+  })()`);
+  assert.equal(await sceneMoves(), false, 'Reduced motion must stop idle animation');
+  await evaluate(`document.querySelector('.road-scene').focus({preventScroll:true})`);
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'End', code: 'End' });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'End', code: 'End' });
+  await waitEnabled('.road-scene-hint');
+  await click('.road-scene-hint');
+  await until(() => evaluate('!document.querySelector(".road-scene-hint")'), 'return camera to player');
+  await send('Emulation.setEmulatedMedia', { features: [] });
+  await until(sceneMoves, 'traffic animations resume after reduced motion');
+  console.log('PASS responsive controls, resized canvas, reduced motion and keyboard camera');
   if (free) {
     const accountCash = () => evaluate(`fetch('/api/account/info',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.json()).then(r=>r.data.info.cash)`);
     const cashBefore = await accountCash();
@@ -125,6 +170,9 @@ try {
     await send('Fetch.disable');
     await waitEnabled('.road-secondary-action');
     assert.equal(active.score, 0);
+    await viewport(320, 568);
+    await viewport(844, 390);
+    await viewport(390, 844);
     const initialId = active.roundId;
     await send('Page.reload');
     await waitEnabled('.road-secondary-action');
@@ -178,6 +226,8 @@ try {
   await send('Fetch.disable');
   await waitEnabled('.road-secondary-action');
   assert.equal((await state()).activeRound.version, 1);
+  await viewport(320, 568);
+  await viewport(390, 844);
   const firstId = active.roundId;
   await expectBalance(starting - active.stakeMinor);
   await until(() => events.some(event => event.type === 'ROAD_WALLET_CHANGED' && event.data.roundId === firstId), 'private wallet outbox event');
