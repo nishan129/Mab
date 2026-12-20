@@ -33,7 +33,10 @@ ROOT = "/api/v1/mini-roulette"
 
 @pytest.fixture
 def rng(monkeypatch):
-    database = make_url(os.environ["MINI_ROULETTE_RNG_DATABASE_URL"])
+    database_url = os.environ.get("MINI_ROULETTE_RNG_DATABASE_URL")
+    if not database_url:
+        pytest.skip("Set MINI_ROULETTE_RNG_DATABASE_URL to a separate disposable local PostgreSQL test database.")
+    database = make_url(database_url)
     main = make_url(os.environ["TEST_DATABASE_URL"])
     assert database.host in {"localhost", "127.0.0.1", "::1"}
     assert "test" in database.database and database.database != main.database

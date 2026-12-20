@@ -139,7 +139,8 @@ export const MiniRoulettePage: React.FC = () => {
     setSpinToken(roundId);
     setError(null);
     try {
-      for (let attempt = 0; attempt < 90; attempt += 1) {
+      const deadline = Date.now() + 90000;
+      while (Date.now() < deadline) {
         if (completedRoundRef.current === roundId) return;
         try {
           const round = await miniRouletteService.getRound(roundId);
@@ -153,8 +154,8 @@ export const MiniRoulettePage: React.FC = () => {
             setError('The spin was not accepted. Check your bet and try again.');
             return;
           }
-        } catch (e) {
-          if (attempt === 89) throw e;
+        } catch {
+          // Retry temporary HTTP and network failures within the recovery window.
         }
         await wait(1000);
       }
@@ -233,13 +234,17 @@ export const MiniRoulettePage: React.FC = () => {
       if ((type === 'MR_ROUND_SETTLED' || type === 'MR_ROUND_REFUNDED')
           && round?.roundId === activeRoundRef.current) {
         // Read the authoritative final round. Polling remains the fallback.
-        void miniRouletteService.getRound(round.roundId).then(applyRound).catch(() => {});
+        void miniRouletteService.getRound(round.roundId).then((result) => {
+          if (activeRoundRef.current === result.roundId) applyRound(result);
+        }).catch(() => {});
       }
     });
     const reconnect = wsService.subscribeConnection((connected) => {
       if (connected && activeRoundRef.current && !submittingRef.current) {
         const roundId = activeRoundRef.current;
-        void miniRouletteService.getRound(roundId).then(applyRound).catch(() => {});
+        void miniRouletteService.getRound(roundId).then((result) => {
+          if (activeRoundRef.current === result.roundId) applyRound(result);
+        }).catch(() => {});
       }
     });
     return () => { unsubscribe(); reconnect(); };
@@ -261,7 +266,7 @@ export const MiniRoulettePage: React.FC = () => {
   const pushUndo = (next: Record<string, number>) => {
     setUndoStack((past) => [...past.slice(-19), cloneLayout(selection)]);
     setSelection(next);
-    setError(null);
+    if (commitment) setError(null);
   };
 
   const addChip = (positionId: string) => {
@@ -284,7 +289,7 @@ export const MiniRoulettePage: React.FC = () => {
     if (busy || wheelAnimating || !undoStack.length) return;
     setSelection(undoStack[undoStack.length - 1]);
     setUndoStack(undoStack.slice(0, -1));
-    setError(null);
+    if (commitment) setError(null);
   };
 
   const clear = () => {
@@ -292,7 +297,7 @@ export const MiniRoulettePage: React.FC = () => {
     setLastLayout(cloneLayout(selection));
     setUndoStack((past) => [...past.slice(-19), cloneLayout(selection)]);
     setSelection({});
-    setError(null);
+    if (commitment) setError(null);
   };
 
   const rebet = () => {
@@ -371,6 +376,7 @@ export const MiniRoulettePage: React.FC = () => {
       }
       if (!applyRound(round)) await recoverRound(round.roundId);
     } catch (e) {
+      if (roundCommitment && completedRoundRef.current === roundCommitment.roundId) return;
       const message = e instanceof Error ? e.message : 'Could not confirm the roulette spin.';
       // Check the submitted round by ID before requesting any new commitment.
       if (roundCommitment && activeRoundRef.current === roundCommitment.roundId) {
