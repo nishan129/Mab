@@ -88,11 +88,9 @@ def _approved_rulesets():
     ).order_by(RoadRuleset.difficulty, RoadRuleset.version.desc())
 
 
-def paid_mode_availability(session: Session, user: User | None = None) -> tuple[bool, str | None]:
+def paid_mode_availability(session: Session) -> tuple[bool, str | None]:
     if not settings.ROAD_CROSSING_WAGERING_ENABLED:
         return False, "Road Crossing wagering is paused."
-    if user is not None and not (user.state and user.state.strip()):
-        return False, "Verified account location is required before wagering."
     game = session.get(Game, "road_crossing")
     if game is None or game.status != "ACTIVE":
         return False, "Road Crossing is unavailable."
@@ -101,11 +99,9 @@ def paid_mode_availability(session: Session, user: User | None = None) -> tuple[
     return True, None
 
 
-def require_eligible(user: User, session: Session, *, for_wager: bool = False) -> None:
+def require_eligible(user: User, session: Session) -> None:
     if user.is_guest or user.status != "ACTIVE" or not user.age_verified:
         _error(403, "This account cannot use Road Crossing.", "ROAD_ACCOUNT_INELIGIBLE")
-    if for_wager and not (user.state and user.state.strip()):
-        _error(403, "Verified account location is required before wagering.", "ROAD_LOCATION_REQUIRED")
     compliance_guard.verify_jurisdiction(user.state)
     compliance_guard.check_self_exclusion(session, user.id)
 
@@ -179,10 +175,10 @@ def _terms_public(ruleset: RoadRuleset) -> dict:
         "hash": ruleset.rules_hash, **public_terms(ruleset.terms), "approvalStatus": ruleset.status}
 
 
-def config_view(session: Session, user: User | None = None) -> dict:
+def config_view(session: Session) -> dict:
     approved = session.scalars(_approved_rulesets()).all()
     display = approved[0] if approved else get_ruleset(session)
-    wagering_enabled, unavailable = paid_mode_availability(session, user)
+    wagering_enabled, unavailable = paid_mode_availability(session)
     return {"gameId": "road_crossing", "mode": "PAY", "currency": "INR", "available": display is not None,
         "freePlayEnabled": settings.ROAD_CROSSING_FREE_PLAY_ENABLED,
         "rulesets": [_terms_public(rule) for rule in approved],
@@ -194,7 +190,7 @@ def config_view(session: Session, user: User | None = None) -> dict:
 def game_state(session: Session, user: User) -> dict:
     active = current_round(session, user.id)
     blocked = active is not None and active.ruleset_id == FREE_RULESET_ID
-    wagering_enabled, unavailable = paid_mode_availability(session, user)
+    wagering_enabled, unavailable = paid_mode_availability(session)
     if blocked:
         wagering_enabled, unavailable = False, "Finish the free run first."
     wallet = session.scalar(select(Wallet).where(Wallet.user_id == user.id).execution_options(populate_existing=True))

@@ -57,9 +57,9 @@ class ReasonRequest(BaseModel):
     reason: str = Field(min_length=3, max_length=500)
 
 
-def _user(user: User, db: Session, *, wager: bool = False) -> None:
+def _user(user: User, db: Session) -> None:
     from app.services.road_crossing_service import require_eligible
-    require_eligible(user, db, for_wager=wager)
+    require_eligible(user, db)
 
 
 def _arcade_user(user: User) -> None:
@@ -100,7 +100,7 @@ def get_config(mode: RoadMode | None = None, user: User = Depends(get_current_us
         _arcade_user(user)
         return success_response(arcade.config_view(db))
     _user(user, db)
-    return success_response(config_view(db, user))
+    return success_response(config_view(db))
 
 
 @router.get("/state")
@@ -150,7 +150,7 @@ def stop_free_round(round_id: str, request: VersionRequest, idempotency_key: str
 @router.post("/commitments")
 def new_commitment(request: CommitmentRequest, idempotency_key: str = Header(..., alias="Idempotency-Key"),
                    user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    _user(user, db, wager=True)
+    _user(user, db)
     key, body = _key(idempotency_key), {"difficulty": request.difficulty.lower()}
     result = execute_command(db, user_id=user.id, path="road:commitment", key=key, body=body,
         operation=lambda: create_commitment(db, user_id=user.id, difficulty=request.difficulty))
@@ -160,7 +160,7 @@ def new_commitment(request: CommitmentRequest, idempotency_key: str = Header(...
 @router.post("/rounds/{round_id}/play")
 def play_round(round_id: str, request: PlayRequest, idempotency_key: str = Header(..., alias="Idempotency-Key"),
                user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    _user(user, db, wager=True)
+    _user(user, db)
     body = request.model_dump()
     result = execute_command(db, user_id=user.id, path=f"road:play:{round_id}", key=_key(idempotency_key),
         body={"round_id": round_id, **body}, operation=lambda: play(db, user_id=user.id, round_id=round_id, **body))
@@ -170,7 +170,7 @@ def play_round(round_id: str, request: PlayRequest, idempotency_key: str = Heade
 @router.post("/rounds/{round_id}/advance")
 def advance_round(round_id: str, request: VersionRequest, idempotency_key: str = Header(..., alias="Idempotency-Key"),
                   user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    _user(user, db, wager=True)
+    _user(user, db)
     body = {"expected_version": request.expected_version}
     result = execute_command(db, user_id=user.id, path=f"road:advance:{round_id}", key=_key(idempotency_key),
         body={"round_id": round_id, **body}, operation=lambda: advance(db, user_id=user.id, round_id=round_id, **body))
@@ -180,7 +180,7 @@ def advance_round(round_id: str, request: VersionRequest, idempotency_key: str =
 @router.post("/rounds/{round_id}/cashout")
 def cashout_round(round_id: str, request: VersionRequest, idempotency_key: str = Header(..., alias="Idempotency-Key"),
                   user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    _user(user, db, wager=True)
+    _user(user, db)
     body = {"expected_version": request.expected_version}
     result = execute_command(db, user_id=user.id, path=f"road:cashout:{round_id}", key=_key(idempotency_key),
         body={"round_id": round_id, **body}, operation=lambda: cashout(db, user_id=user.id, round_id=round_id, **body))
@@ -190,7 +190,7 @@ def cashout_round(round_id: str, request: VersionRequest, idempotency_key: str =
 @router.post("/rounds/{round_id}/return")
 def return_round_stake(round_id: str, request: VersionRequest, idempotency_key: str = Header(..., alias="Idempotency-Key"),
                        user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    _user(user, db, wager=True)
+    _user(user, db)
     body = {"expected_version": request.expected_version}
     result = execute_command(db, user_id=user.id, path=f"road:return:{round_id}", key=_key(idempotency_key),
         body={"round_id": round_id, **body}, operation=lambda: return_stake(db, user_id=user.id, round_id=round_id, **body))

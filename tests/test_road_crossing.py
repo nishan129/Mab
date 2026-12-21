@@ -292,17 +292,26 @@ def test_paid_mode_uses_operator_flag_and_approved_ruleset_in_each_environment(
     assert db_session.scalar(select(Bet).where(Bet.user_id == road_player)) is not None
 
 
-def test_paid_rules_and_location_are_rechecked_before_hold(client, db_session, road_ready, road_player):
+def test_paid_mode_does_not_require_account_location(client, db_session, road_ready, road_player):
     _activate(client, db_session)
-    headers, commitment = _create_round(client, road_player)
     user = db_session.get(User, road_player)
     user.state = None
     db_session.commit()
+    headers = _headers(road_player)
     for endpoint in ("config", "state"):
         view = client.get(f"{ROOT}/{endpoint}?mode=PAY", headers=headers).json()["data"]
-        assert not view["wageringEnabled"]
-    assert _play(client, headers, commitment).json()["messageCode"] == "ROAD_LOCATION_REQUIRED"
-    user.state = "Maharashtra"
+        assert view["wageringEnabled"]
+    headers, commitment = _create_round(client, road_player)
+    started = _play(client, headers, commitment)
+    assert started.json()["status"] == 200, started.text
+    db_session.expire_all()
+    assert db_session.scalar(select(Wallet).where(Wallet.user_id == road_player)).cash_balance == Decimal("900")
+    assert db_session.scalar(select(WalletHold).where(WalletHold.user_id == road_player)) is not None
+
+
+def test_paid_rules_are_rechecked_before_hold(client, db_session, road_ready, road_player):
+    _activate(client, db_session)
+    headers, commitment = _create_round(client, road_player)
     rule = db_session.get(RoadRuleset, commitment["rulesetId"])
     rule.terms = {**rule.terms, "maximum_stake_minor": 200000}
     db_session.commit()
