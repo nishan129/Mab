@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft, ArrowRight, CheckCircle2, ChevronDown, CircleHelp, Clock3, Flag, History, LoaderCircle, LockKeyhole,
   Play, RefreshCw, ShieldCheck, Star, Trophy, Volume2, VolumeX, Wallet, X, Zap,
@@ -26,7 +26,7 @@ type SessionProps = { userId: number; refreshAccount: () => Promise<void> };
 function RoadSession(props: SessionProps) {
   const [mode, setMode] = useState(() => initialRoadMode(props.userId));
   // Remount the controller so an old request cannot overwrite another mode's
-  // wallet, draft stake, receipt, or score.
+  // wallet, draft stake, or score.
   return <RoadCrossingGame {...props} key={mode} mode={mode} setMode={setMode} />;
 }
 
@@ -44,20 +44,22 @@ const RoadCrossingGame: React.FC<SessionProps & { mode: RoadMode; setMode: (mode
   const totalBalance = mainWallet ? Math.round(mainWallet.balance * 100) : walletTotal;
   const [stakeDraft, setStakeInput] = useState<string | null>(null);
   const [selectedDifficulty, setDifficulty] = useState('');
-  const [drawer, setDrawer] = useState<'help' | 'history' | 'proof' | null>(null);
-  const [proof, setProof] = useState<{ roundId: string; receipt: Record<string, unknown> } | null>(null);
+  const [drawer, setDrawer] = useState<'help' | 'history' | null>(null);
   const [history, setHistory] = useState<RoadHistory | null>(null);
   const [drawerLoading, setDrawerLoading] = useState(false);
   const [drawerError, setDrawerError] = useState('');
   const dialogRef = useRef<HTMLElement>(null);
   const drawerFocus = useRef<HTMLElement | null>(null);
   const [wins, setWins] = useState<Array<{ id: string; username: string; amount: number; settledAt: string }>>([]);
-  const [muted, setMuted] = useState(() => localStorage.getItem('sat.road.sound') !== 'on');
+  const [muted, setMuted] = useState(() => localStorage.getItem('sat.road.sound') === 'off');
   const audio = useRef<AudioContext | null>(null);
+  const music = useRef<HTMLAudioElement | null>(null);
+  const musicRound = useRef<string | null>(null);
   const [now, setNow] = useState(Date.now);
   const freePlay = mode === 'FREE_PLAY';
   const showPaid = mode === 'PAY';
   const active = round?.status === 'ACTIVE';
+  const activeRoundId = active ? round.roundId : null;
   const final = terminal(round?.status);
   const modeLocked = busy || !!pending || active || round?.status === 'REVIEW_REQUIRED' || round?.status === 'COMMITTED';
   const options = config?.rulesets?.length ? config.rulesets : config?.ruleset ? [config.ruleset] : [];
@@ -124,7 +126,46 @@ const RoadCrossingGame: React.FC<SessionProps & { mode: RoadMode; setMode: (mode
     return () => { document.removeEventListener('keydown', keydown); drawerFocus.current?.focus(); };
   }, [drawer]);
 
+  const syncMusic = useCallback((soundEnabled = !muted) => {
+    const track = music.current;
+    if (!track) return;
+    if (!activeRoundId || !soundEnabled || drawer || document.visibilityState !== 'visible' || !document.hasFocus()) {
+      track.pause();
+      return;
+    }
+    if (track.paused) void track.play().catch(() => undefined);
+  }, [activeRoundId, muted, drawer]);
+
+  useEffect(() => {
+    const track = music.current;
+    if (!track) return;
+    track.volume = 0.25;
+    if (musicRound.current !== activeRoundId) {
+      track.pause();
+      track.currentTime = 0;
+      musicRound.current = activeRoundId;
+    }
+    const resumeIfPlaying = () => syncMusic();
+    const pauseMusic = () => track.pause();
+    resumeIfPlaying();
+    document.addEventListener('visibilitychange', resumeIfPlaying);
+    window.addEventListener('focus', resumeIfPlaying);
+    window.addEventListener('blur', pauseMusic);
+    window.addEventListener('pagehide', pauseMusic);
+    window.addEventListener('pageshow', resumeIfPlaying);
+    return () => {
+      document.removeEventListener('visibilitychange', resumeIfPlaying);
+      window.removeEventListener('focus', resumeIfPlaying);
+      window.removeEventListener('blur', pauseMusic);
+      window.removeEventListener('pagehide', pauseMusic);
+      window.removeEventListener('pageshow', resumeIfPlaying);
+      pauseMusic();
+    };
+  }, [activeRoundId, syncMusic]);
+
   const unlockAudio = () => {
+    // A user gesture can retry playback if the browser blocked autoplay.
+    syncMusic();
     if (!muted && window.AudioContext) {
       audio.current ??= new AudioContext();
       void audio.current.resume().catch(() => undefined);
@@ -135,6 +176,7 @@ const RoadCrossingGame: React.FC<SessionProps & { mode: RoadMode; setMode: (mode
     const next = !muted;
     setMuted(next);
     localStorage.setItem('sat.road.sound', next ? 'off' : 'on');
+    syncMusic(!next);
     if (next) void audio.current?.suspend();
     if (!next && window.AudioContext) {
       audio.current ??= new AudioContext();
@@ -191,15 +233,10 @@ const RoadCrossingGame: React.FC<SessionProps & { mode: RoadMode; setMode: (mode
     return 'Round complete';
   }, [available, round, freePlay]);
 
-  const openProof = async (roundId: string) => {
-    setDrawer('proof'); setProof(null); setDrawerError(''); setDrawerLoading(true);
-    try { setProof({ roundId, receipt: await roadCrossingService.proof(roundId) }); }
-    catch (reason) { setDrawerError(reason instanceof Error ? reason.message : 'Receipt could not load.'); }
-    finally { setDrawerLoading(false); }
-  };
   const doRefresh = () => { setError(''); void sync(true).catch(() => undefined); };
 
-  return <div className="road-page" onPointerDown={unlockAudio}>
+  return <div className="road-page" onPointerDown={unlockAudio} onKeyDown={unlockAudio}>
+    <audio ref={music} src="/sounds/road_crose.mp3" loop preload="auto" hidden aria-hidden="true" />
     <div className="road-frame">
       <header className="road-topbar">
         <Link className="road-icon-button" to="/games" aria-label="Back to games"><ArrowLeft size={20} /></Link>
@@ -315,7 +352,6 @@ const RoadCrossingGame: React.FC<SessionProps & { mode: RoadMode; setMode: (mode
           {round?.status === 'REVIEW_REQUIRED' && <div className="road-review-note">This round is preserved for review.</div>}
           {final && <div className={`road-result ${round?.status === 'LOST' ? 'is-loss' : 'is-win'}`}>
             {round?.status === 'LOST' ? <Zap size={19} /> : <CheckCircle2 size={19} />}<div><b>{statusText}</b><small>{freePlay ? `Final score: ${round?.score ?? 0} · ${multipliers.length} lanes` : <>Stake {money(round?.stakeMinor)} · Gross {money(round?.grossPaidMinor)} · Refund {money(round?.refundMinor)} · Net {money(round?.netMinor)}</>}</small></div>
-            <button type="button" onClick={() => round && void openProof(round.roundId)}>Fairness receipt</button>
           </div>}
         </section>
       </div>
@@ -328,7 +364,7 @@ const RoadCrossingGame: React.FC<SessionProps & { mode: RoadMode; setMode: (mode
 
     {drawer && <div className="road-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setDrawer(null); }}>
       <section ref={dialogRef} className="road-dialog" role="dialog" aria-modal="true" aria-labelledby="road-dialog-title">
-        <div className="road-dialog-head"><h2 id="road-dialog-title">{drawer === 'help' ? 'How Road Crossing works' : drawer === 'history' ? 'Round history' : 'Fairness receipt'}</h2>
+        <div className="road-dialog-head"><h2 id="road-dialog-title">{drawer === 'help' ? 'How Road Crossing works' : 'Round history'}</h2>
           <button type="button" onClick={() => setDrawer(null)} aria-label="Close"><X size={20} /></button></div>
         {drawer === 'help' && <div className="road-help-copy">{freePlay ? <>
           <p>Start a free run and cross one lane at a time. Each safe crossing adds one point to your score. A collision ends the run, and reaching the far curb completes it.</p>
@@ -356,14 +392,11 @@ const RoadCrossingGame: React.FC<SessionProps & { mode: RoadMode; setMode: (mode
               <small>{item.difficulty} · lane {item.lastSafeLane} · {item.settledAt ? new Date(item.settledAt).toLocaleString() : 'Pending'}</small>
               {item.mode !== 'FREE_PLAY' && <small>Stake {money(item.stakeMinor)} · Gross {money(item.grossPaidMinor)} · Refund {money(item.refundMinor)}</small>}</div>
             <strong>{item.mode === 'FREE_PLAY' ? `${item.score ?? 0} pts` : item.netMinor == null ? '—' : `${item.netMinor > 0 ? '+' : ''}${money(item.netMinor)}`}</strong>
-            {terminal(item.status) && <button type="button" onClick={() => void openProof(item.roundId)}>Receipt</button>}
           </div>)}
           {history && !history.items.length && <p className="road-empty-history">No rounds yet.</p>}
           {history?.hasMore && history.nextCursor && <button type="button" disabled={drawerLoading} onClick={() => void loadHistory(history.nextCursor!)}>Load more</button>}
           {drawerError && <button type="button" onClick={() => void loadHistory()}>Retry history</button>}
         </div>}
-        {drawer === 'proof' && proof && <div className="road-proof-copy"><p>Signed server receipt for round {proof.roundId}</p>
-          <pre>{JSON.stringify(proof.receipt, null, 2)}</pre></div>}
       </section>
     </div>}
   </div>;

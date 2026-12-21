@@ -9,8 +9,15 @@ import { setTimeout as sleep } from 'node:timers/promises';
 const origin = process.env.ROAD_TEST_ORIGIN;
 const token = process.env.ROAD_TEST_ACCESS_TOKEN;
 const approvalTokens = process.env.ROAD_TEST_ADMIN_TOKENS?.split(',');
+const verifyMusic = process.env.ROAD_TEST_MUSIC === '1';
 assert.match(origin ?? '', /^http:\/\/127\.0\.0\.1:\d+$/);
 assert.ok(token);
+if (verifyMusic) {
+  const audio = await fetch(`${origin}/sounds/road_crose.mp3`);
+  assert.equal(audio.status, 200, 'The local frontend host must serve the bundled MP3');
+  assert.match(audio.headers.get('content-type') ?? '', /audio/);
+  assert.deepEqual(Buffer.from(await audio.arrayBuffer()), await readFile('public/sounds/road_crose.mp3'));
+}
 const profile = await mkdtemp(path.join(tmpdir(), 'sat-road-browser-'));
 const chrome = spawn(process.env.ROAD_TEST_CHROME || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', [
   '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
@@ -107,6 +114,51 @@ try {
   const text = selector => evaluate(`${$(selector)}?.innerText ?? ''`);
   const waitEnabled = selector => until(() => evaluate(`!!${$(selector)} && !${$(selector)}.disabled`), selector);
   const click = async selector => { await waitEnabled(selector); await evaluate(`${$(selector)}.click()`); };
+  const trustedClick = async selector => {
+    await waitEnabled(selector);
+    await send('Page.bringToFront');
+    await evaluate(`${$(selector)}.scrollIntoView({block:'center',behavior:'instant'})`);
+    const point = await until(() => evaluate(`(() => { const element = ${$(selector)}; const box=element.getBoundingClientRect(); const x=box.left+box.width/2, y=box.top+box.height/2; return element.contains(document.elementFromPoint(x,y)) ? {x,y} : null; })()`), `unobstructed target ${selector}`);
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1 });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 });
+  };
+  const musicSelector = '.road-page audio[src="/sounds/road_crose.mp3"]';
+  const musicPlaying = () => evaluate(`!!${$(musicSelector)} && !${$(musicSelector)}.paused && ${$(musicSelector)}.currentTime > 0`);
+  const musicPaused = () => evaluate(`!!${$(musicSelector)} && ${$(musicSelector)}.paused`);
+  const verifyMusicLifecycle = async () => {
+    if (!verifyMusic) return;
+    await until(musicPlaying, 'background audio starts with an active round');
+    assert.equal(await evaluate(`document.querySelectorAll(${JSON.stringify(musicSelector)}).length`), 1);
+    const position = await evaluate(`${$(musicSelector)}.currentTime`);
+    await evaluate("window.dispatchEvent(new Event('blur'))");
+    await until(musicPaused, 'music pauses when focus leaves the game');
+    await evaluate("window.dispatchEvent(new Event('focus'))");
+    await until(musicPlaying, 'music resumes when focus returns');
+    assert.ok(await evaluate(`${$(musicSelector)}.currentTime`) >= position);
+    await trustedClick('[aria-label="Mute game sounds"]');
+    await until(musicPaused, 'music respects mute');
+    await trustedClick('[aria-label="Enable game sounds"]');
+    await until(musicPlaying, 'music resumes without another player');
+    console.log('PASS local looping music, focus recovery and mute controls');
+  };
+  const verifyNoReceiptUi = async () => {
+    assert.equal(await evaluate(`Array.from(document.querySelectorAll('.road-page button')).some(button => /receipt/i.test(button.innerText))`), false);
+    assert.equal(await evaluate('!!document.querySelector(".road-proof-copy")'), false);
+  };
+  const verifyMusicExit = async () => {
+    if (!verifyMusic) return;
+    await evaluate(`void (window.previousRoadTrack = ${$(musicSelector)})`);
+    await trustedClick('[aria-label="Back to games"]');
+    await until(() => evaluate('location.pathname === "/games" && window.previousRoadTrack.paused && !window.previousRoadTrack.isConnected'), 'leaving the game stops its audio element');
+    await evaluate('delete window.previousRoadTrack');
+    await until(() => evaluate(`Array.from(document.querySelectorAll('button')).some(button=>button.innerText.includes('Road Crossing'))`), 'Road Crossing lobby card');
+    await evaluate(`Array.from(document.querySelectorAll('button')).find(button=>button.innerText.includes('Road Crossing')).click()`);
+    await waitEnabled('.road-secondary-action');
+    await trustedClick('.road-progress');
+    await until(musicPlaying, 'returning to active game resumes music');
+    console.log('PASS music cleanup on exit and active-round re-entry');
+  };
   const state = () => evaluate(`fetch('/api/v1/road-crossing/state?mode=${free ? 'FREE_PLAY' : 'PAY'}').then(r=>r.json()).then(r=>r.data)`);
   const balanceText = minor => `₹${(minor / 100).toLocaleString('en-IN', {minimumFractionDigits:2,maximumFractionDigits:2})}`;
   const expectBalance = async minor => {
@@ -176,6 +228,7 @@ try {
   const payMode = '[data-mode="PAY"]';
   const freeMode = '[data-mode="FREE_PLAY"]';
   assert.equal(await evaluate(`${$(payMode)}.getAttribute('aria-pressed')`), 'true');
+  assert.equal(await musicPaused(), true, 'Music must be paused before gameplay');
   if (free) {
     await until(async () => (await text('.road-paused')).includes('Pay Mode locked'), 'locked Pay Mode');
     assert.match(await text('.road-paused'), /Pay Mode locked/);
@@ -272,11 +325,13 @@ try {
     assert.match(await text('.road-topbar'), /FREE PLAY/);
     assert.doesNotMatch(await text('.road-controls'), /₹|cash out|stake amount/i);
     await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/v1/road-crossing/free/rounds/*/play', requestStage: 'Response' }] });
-    await click('.road-start');
+    await (verifyMusic ? trustedClick : click)('.road-start');
     let active = await waitRound(round => round.status === 'ACTIVE');
     await until(() => dropCount === 1, 'free-play lost start response');
     await send('Fetch.disable');
     await waitEnabled('.road-secondary-action');
+    await verifyMusicLifecycle();
+    await verifyMusicExit();
     assert.equal(active.score, 0);
     assert.equal(await evaluate(`${$(payMode)}.disabled`), true);
     await viewport(320, 568);
@@ -288,6 +343,7 @@ try {
     assert.equal((await state()).activeRound.roundId, initialId);
     await click('.road-secondary-action');
     await waitRound(round => round.roundId === initialId && round.status === 'FINISHED');
+    await until(musicPaused, 'music stops after finishing free play');
     await until(() => events.some(event => event.type === 'ROAD_ROUND_CHANGED' && event.data.roundId === initialId && event.data.mode === 'FREE_PLAY'), 'free-play private WebSocket');
     assert.equal(await accountCash(), cashBefore);
     console.log('PASS free-play lobby, no monetary controls, lost Play response, reload, saved score, wallet unchanged');
@@ -310,18 +366,17 @@ try {
       }
       assert.equal(await accountCash(), cashBefore);
       await until(async () => (await text('.road-result')).includes('Final score'), 'score result');
-      await click('.road-result button');
-      await until(async () => (await text('.road-proof-copy pre')).includes(active.roundId), 'free-play signed proof');
-      const proof = JSON.parse(await text('.road-proof-copy pre'));
+      await verifyNoReceiptUi();
+      const proof = await evaluate(`fetch('/api/v1/road-crossing/rounds/${active.roundId}/proof').then(r=>r.json()).then(r=>r.data)`);
       assert.equal(proof.mode, 'FREE_PLAY');
       assert.equal(proof.score, active.score);
       assert.equal('stake_minor' in proof, false);
-      await click('.road-dialog-head button');
     }
     assert.ok(safe && collision, 'Real server outcomes must include a safe lane and collision');
     await click('[aria-label="Open round history"]');
     await until(async () => (await text('.road-history-list')).includes('Collision'), 'arcade score history');
     assert.doesNotMatch(await text('.road-history-list'), /₹|stake|refund/i);
+    await verifyNoReceiptUi();
     await click('.road-dialog-head button');
     assert.equal(await accountCash(), cashBefore);
     console.log('PASS real safe crossing, collision, signed score receipt, score history, wallet untouched');
@@ -329,11 +384,13 @@ try {
   const starting = (await state()).cashBalanceMinor;
   await expectBalance(starting);
   await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/v1/road-crossing/rounds/*/play', requestStage: 'Response' }] });
-  await click('.road-start');
+  await (verifyMusic ? trustedClick : click)('.road-start');
   let active = await waitRound(round => round.status === 'ACTIVE');
   await until(() => dropCount === 1, 'lost Play response');
   await send('Fetch.disable');
   await waitEnabled('.road-secondary-action');
+  await verifyMusicLifecycle();
+  await verifyMusicExit();
   assert.equal((await state()).activeRound.version, 1);
   assert.equal(await evaluate(`${$(freeMode)}.disabled`), true);
   await viewport(320, 568);
@@ -346,10 +403,19 @@ try {
   assert.equal((await state()).activeRound.roundId, firstId);
   await click('.road-secondary-action');
   await waitRound(round => round.roundId === firstId && round.status === 'REFUNDED');
+  await until(musicPaused, 'music stops when the stake is returned');
   await expectBalance(starting);
   await until(async () => (await text('.road-result')).includes('Stake returned'), 'refund remains on screen');
+  await verifyNoReceiptUi();
+  await click('[aria-label="Open round history"]');
+  await until(async () => (await text('.road-history-list')).includes('Returned'), 'paid history after refund');
+  await verifyNoReceiptUi();
+  await click('.road-dialog-head button');
+  await evaluate(`void (window.previousRoadTrack = ${$(musicSelector)})`);
   await click(freeMode);
   await waitEnabled('.road-start');
+  assert.equal(await evaluate('window.previousRoadTrack.paused && !window.previousRoadTrack.isConnected'), true);
+  await evaluate('delete window.previousRoadTrack');
   assert.equal(await evaluate('!!document.querySelector(".road-arcade-summary") && !document.querySelector("#road-stake")'), true);
   await click(payMode);
   await waitEnabled('.road-start');
@@ -405,9 +471,10 @@ try {
         const expected = before + active.netMinor;
         await expectBalance(expected);
         await until(async () => (await text('.road-result')).includes('Net'), 'terminal result');
-        await click('.road-result button');
-        await until(async () => (await text('.road-proof-copy pre')).includes(active.roundId), 'actual signed receipt');
-        await click('.road-dialog-head button');
+        await verifyNoReceiptUi();
+        const proof = await evaluate(`fetch('/api/v1/road-crossing/rounds/${active.roundId}/proof').then(r=>r.json()).then(r=>r.data)`);
+        assert.equal(proof.round_id, active.roundId);
+        await until(musicPaused, 'music stops at paid round settlement');
         if (active.status === 'LOST') { lost = true; assert.equal(active.netMinor, -stake); console.log('PASS collision loss, wallet and receipt'); }
         if (active.status === 'CASHED_OUT' || active.status === 'FINISHED') { won = true; assert.ok(active.netMinor > 0); console.log('PASS win, wallet and receipt'); }
       }
@@ -416,6 +483,7 @@ try {
   assert.ok(won && lost && responseRecovery, 'Both real outcomes and recovery must be observed');
   await click('[aria-label="Open round history"]');
   await until(async () => (await text('.road-history-list')).includes('Collision') && (await text('.road-history-list')).includes('Collected'), 'history');
+  await verifyNoReceiptUi();
   await click('.road-dialog-head button');
   await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), true, 'desktop layout overflows');

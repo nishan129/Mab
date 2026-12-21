@@ -170,7 +170,6 @@ export const roadCrossingService = {
   returnStake: (id: string, version: number, key: string) =>
     post<RoadSnapshot>(`/rounds/${encodeURIComponent(id)}/return`, { expected_version: version }, key),
   round: (id: string) => get<RoadSnapshot>(`/rounds/${encodeURIComponent(id)}`),
-  proof: (id: string) => get<Record<string, unknown>>(`/rounds/${encodeURIComponent(id)}/proof`),
   history: (mode: RoadMode, cursor?: string) => get<RoadHistory>(`/history?${new URLSearchParams({ mode, limit: '20', ...(cursor ? { cursor } : {}) })}`),
   liveWins: () => get<{ wins: Array<{ id: string; username: string; amount: number; settledAt: string }> }>('/live-wins?mode=PAY'),
 };

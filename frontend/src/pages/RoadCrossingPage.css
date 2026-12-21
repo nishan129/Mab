@@ -211,7 +211,7 @@
   .road-page :is(.road-play, .road-secondary-action, .road-cashout):enabled:hover { transform: translateY(-2px); filter: brightness(1.08); }
 }
 
-.road-history-list button, .road-result button, .road-alert button {
+.road-history-list button, .road-alert button {
   padding: 7px 12px;
   min-height: 38px;
   border: 1px solid var(--rc-line);
@@ -253,9 +253,9 @@
 .road-alert { justify-content: space-between; }
 .road-result > div { flex: 1; }
 .road-result small, .road-paused small { display: block; margin-top: 2px; font-size: 12px; }
-.road-result button, .road-alert button { flex: none; background: #ffffff0e; }
+.road-alert button { flex: none; background: #ffffff0e; }
 
-/* Help, history and receipts stay inside the visible viewport. */
+/* Help and history stay inside the visible viewport. */
 .road-overlay {
   position: fixed;
   z-index: 100;
@@ -279,8 +279,8 @@
 }
 .road-dialog-head { position: sticky; top: 0; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-block: 15px; background: #17233d; }
 .road-dialog-head h2 { font-size: 19px; font-weight: 850; letter-spacing: -.025em; }
-.road-help-copy, .road-proof-copy { color: #dce6f5; line-height: 1.6; overflow-wrap: anywhere; }
-.road-help-copy p, .road-help-copy details, .road-proof-copy p { margin-bottom: 14px; }
+.road-help-copy { color: #dce6f5; line-height: 1.6; overflow-wrap: anywhere; }
+.road-help-copy p, .road-help-copy details { margin-bottom: 14px; }
 .road-help-copy a { color: var(--rc-mint); text-decoration: underline; }
 .road-help-copy summary { cursor: pointer; }
 .road-help-copy dl { display: grid; gap: 7px; padding: 10px; margin-bottom: 12px; border-radius: 10px; background: #10192c; }
@@ -295,7 +295,6 @@
 .road-history-item small, .road-empty-history { color: var(--rc-muted); }
 .road-history-item strong { color: var(--rc-gold); margin-right: auto; }
 .road-empty-history { padding: 22px; text-align: center; }
-.road-proof-copy pre { padding: 12px; border-radius: 10px; background: #0c1220; color: #b6f1da; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
 
 @media (max-width: 960px) {
 
@@ -351,7 +350,6 @@
 
   .road-action-row { gap: 8px; }
   .road-result { padding: 9px; gap: 6px; }
-  .road-result button { font-size: 11px; padding-inline: 8px; }
   .road-result small { font-size: 11px; }
   .road-footer { font-size: 10px; }
   .road-dialog { padding-inline: 13px; }
