@@ -30,7 +30,7 @@ RULESET_ID = "road-crossing-easy-v1"
 
 FREE_RULESET_ID = "road-crossing-free-v1"
 FREE_TERMS = {
-    "game_id": "road_crossing", "mode": "FREE_PLAY", "difficulty": "free", "version": 1,
+    "game_id": "road_crossing", "mode": "PAY", "difficulty": "easy", "version": 1,
     "lane_count": len(MULTIPLIERS_BPS), "lane_scores": list(range(1, len(MULTIPLIERS_BPS) + 1)),
     "survival_thresholds": list(SURVIVAL_THRESHOLDS), "probability_scale": PROBABILITY_SCALE,
     "commitment_seconds": 120, "idle_timeout_seconds": 300, "hard_timeout_seconds": 1800,
