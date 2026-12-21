@@ -309,31 +309,41 @@ def test_paid_mode_does_not_require_account_location(client, db_session, road_re
     assert db_session.scalar(select(WalletHold).where(WalletHold.user_id == road_player)) is not None
 
 
-def test_pay_wallet_total_matches_account_with_bonus_and_cash_limit(client, db_session, road_ready, road_player):
+@pytest.mark.parametrize("cash,bonus,stake", [
+    (11140, 11000, 10000), (8100, 0, 8000), (525, 7575, 1000), (0, 8100, 8000), (4050, 4050, 8000),
+])
+def test_pay_wallet_total_matches_account_and_refunds_sources(client, db_session, road_ready, road_player,
+                                                            cash, bonus, stake):
     _activate(client, db_session)
     wallet = db_session.scalar(select(Wallet).where(Wallet.user_id == road_player))
-    wallet.cash_balance = Decimal("111.40")
-    wallet.bonus_balance = Decimal("110.00")
+    wallet.cash_balance = Decimal(cash) / 100
+    wallet.bonus_balance = Decimal(bonus) / 100
     db_session.commit()
     headers, commitment = _create_round(client, road_player)
 
-    def check_balances(cash_minor):
+    def check_balances(cash_minor, bonus_minor, held):
         state = client.get(ROOT + "/state?mode=PAY", headers=headers).json()["data"]
         main = client.post("/api/account/info", headers=headers, json={}).json()["data"]["info"]
         assert state["cashBalanceMinor"] == cash_minor == round(main["cash"] * 100)
-        assert state["walletBalanceMinor"] == cash_minor + 11000 == round(main["balance"] * 100)
-        assert main["bonus"] == 110
+        assert state["walletBalanceMinor"] == cash_minor + bonus_minor == round(main["balance"] * 100)
+        assert round(main["bonus"] * 100) == bonus_minor
+        db_session.refresh(wallet)
+        assert wallet.frozen_game * 100 == held
 
-    check_balances(11140)
-    assert _play(client, headers, commitment, stake=20000).json()["messageCode"] == "ROAD_INSUFFICIENT_FUNDS"
-    check_balances(11140)
-    started = _play(client, headers, commitment, stake=10000).json()["data"]
-    assert started["availableCashMinor"] == 1140 and started["walletBalanceMinor"] == 12140
-    check_balances(1140)
+    check_balances(cash, bonus, 0)
+    too_much = ((cash + bonus) // 1000 + 1) * 1000
+    assert _play(client, headers, commitment, stake=too_much).json()["messageCode"] == "ROAD_INSUFFICIENT_FUNDS"
+    check_balances(cash, bonus, 0)
+    key = uuid4().hex
+    started = _play(client, headers, commitment, key=key, stake=stake).json()["data"]
+    assert _play(client, headers, commitment, key=key, stake=stake).json()["data"] == started
+    assert started["availableCashMinor"] == max(0, cash - stake)
+    assert started["walletBalanceMinor"] == cash + bonus - stake
+    check_balances(max(0, cash - stake), bonus - max(0, stake - cash), stake)
     returned = client.post(f"{ROOT}/rounds/{commitment['roundId']}/return",
         headers={**headers, "Idempotency-Key": uuid4().hex}, json={"expected_version": started["version"]}).json()["data"]
-    assert returned["availableCashMinor"] == 11140 and returned["walletBalanceMinor"] == 22140
-    check_balances(11140)
+    assert returned["availableCashMinor"] == cash and returned["walletBalanceMinor"] == cash + bonus
+    check_balances(cash, bonus, 0)
 
 
 def test_return_refreshes_wallet_after_external_credit(client, db_session, road_ready, road_player):

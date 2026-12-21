@@ -260,6 +260,10 @@ try {
     assert.equal(await stake(), 1000);
     await evaluate(`${$('#road-stake')}.focus(); ${$('#road-stake')}.select()`);
     await send('Input.insertText', { text: '1010' });
+    // Above the stake cap but still covered by the ₹1,110 main wallet.
+    await until(async () => (await text('#road-stake-hint')).includes('increments'), 'stake limit warning');
+    await evaluate(`${$('#road-stake')}.select()`);
+    await send('Input.insertText', { text: '1120' });
     await until(async () => (await text('#road-stake-hint')).includes('Insufficient'), 'insufficient balance warning');
     assert.equal(await evaluate(`${$('.road-start')}.disabled`), true);
     await click('.road-stake-line button:first-child');

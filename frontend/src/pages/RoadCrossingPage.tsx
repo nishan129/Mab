@@ -42,6 +42,8 @@ const RoadCrossingGame: React.FC<SessionProps & { mode: RoadMode; setMode: (mode
   const { config, state, round, pending, busy, loading, synced, connected, error, syncError, setError,
     serverOffset, balance, walletTotal, effect, sync, start, act, retry } = useRoadCrossing(userId, refreshAccount, mode, syncMainWallet);
   const totalBalance = mainWallet ? Math.round(mainWallet.balance * 100) : walletTotal;
+  // The main wallet total already includes bonus. Cash is only a fallback for older snapshots.
+  const stakeBalance = totalBalance ?? balance;
   const [stakeDraft, setStakeInput] = useState<string | null>(null);
   const [selectedDifficulty, setDifficulty] = useState('');
   const [drawer, setDrawer] = useState<'help' | 'history' | null>(null);
@@ -78,13 +80,13 @@ const RoadCrossingGame: React.FC<SessionProps & { mode: RoadMode; setMode: (mode
   const stake = /^\d+(?:\.\d{0,2})?$/.test(stakeInput) ? Math.round(Number(stakeInput) * 100) : NaN;
   const setStake = (minor: number) => setStakeInput(String(minor / 100));
   const increment = terms?.stake_increment_minor ?? 1;
-  const maximum = Math.max(0, Math.floor(Math.min(terms?.maximum_stake_minor ?? 0, balance ?? 0) / increment) * increment);
+  const maximum = Math.max(0, Math.floor(Math.min(terms?.maximum_stake_minor ?? 0, stakeBalance ?? 0) / increment) * increment);
   const currentOffer = round?.cashoutMinor ?? 0;
   const secondsLeft = round?.expiresAt ? Math.max(0, Math.ceil((Date.parse(round.expiresAt) - (now + serverOffset)) / 1000)) : null;
   const available = freePlay ? config?.freePlayEnabled === true && state?.freePlayEnabled === true
     : config?.wageringEnabled === true && state?.wageringEnabled === true && terms?.approvalStatus === 'ACTIVE';
-  const disableStakes = !available || !synced || busy || !!pending || !terms || balance == null || round?.status === 'REVIEW_REQUIRED';
-  const insufficient = balance != null && (balance < minimum || stake > balance);
+  const disableStakes = !available || !synced || busy || !!pending || !terms || stakeBalance == null || round?.status === 'REVIEW_REQUIRED';
+  const insufficient = stakeBalance != null && (stakeBalance < minimum || stake > stakeBalance);
   const validStake = Number.isSafeInteger(stake) && stake >= minimum && stake <= maximum && stake % increment === 0;
   const canStart = available && synced && !busy && !pending && !active && round?.status !== 'REVIEW_REQUIRED' && !!terms && (freePlay || validStake);
   const canAct = synced && !busy && !pending && active && (secondsLeft ?? 0) > 0;

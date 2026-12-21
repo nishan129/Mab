@@ -290,17 +290,54 @@ def _replay_actions(seed: bytes, row: RoadRound, action_rows: list[RoadAction]) 
         previous = int(thresholds[lane - 1])
 
 
+# The ledger requires a distinct reference for each movement into frozen_game.
+# Keep the original cash reference and key so existing rounds settle unchanged.
+_STAKE_SOURCES = (
+    ("cash_balance", "ROAD_ROUND", "reserve"),
+    ("bonus_balance", "ROAD_ROUND_BONUS", "bonus"),
+)
+
+
+def _locked_stake_holds(session: Session, row: RoadRound) -> list[WalletHold]:
+    if not row.wallet_hold_id or not row.stake_minor:
+        return []
+    sources = {f"road:{row.id}:{suffix}": (field, reference) for field, reference, suffix in _STAKE_SOURCES}
+    holds = list(session.scalars(select(WalletHold).join(Wallet, Wallet.id == WalletHold.wallet_id)
+        .where(Wallet.user_id == row.user_id, WalletHold.idempotency_key.in_(list(sources)))
+        .order_by(WalletHold.id).with_for_update(of=WalletHold).execution_options(populate_existing=True)))
+    if not holds or holds[0].id != row.wallet_hold_id or sum(h.amount for h in holds) != Decimal(row.stake_minor) / 100:
+        return []
+    if any(h.status != "ACTIVE" or h.user_id != row.user_id or h.reference_id != row.id
+           or (h.field, h.reference_type) != sources[h.idempotency_key] for h in holds):
+        return []
+    return holds
+
+
+def _finish_stake(session: Session, row: RoadRound, holds: list[WalletHold], *,
+                  release: str | None = None, gross_minor: int = 0) -> None:
+    WalletLedgerService.lock_for_user(session, row.user_id)
+    for hold in holds:
+        key = f"road:{row.id}:{release or 'settle'}"
+        if hold.field == "bonus_balance":
+            key += ":bonus"
+        if release:
+            WalletLedgerService.release(session, hold.id, key, entry_type=WalletEntryType.ROAD_RELEASE.value)
+        else:
+            # Consume each component, but credit the round's gross return only once.
+            payout = gross_minor if hold.id == row.wallet_hold_id else 0
+            WalletLedgerService.settle(session, hold.id, key, as_payout=payout > 0,
+                payout_field="cash_balance", payout_amount=Decimal(payout) / 100 if payout else None,
+                settle_amount=hold.amount, entry_type=WalletEntryType.ROAD_SETTLE.value)
+
+
 def _terminal(session: Session, row: RoadRound, *, status: str, reason: str, gross_minor: int,
               refund_minor: int = 0, action_type: str, lane: int | None = None,
               digest: str | None = None) -> dict:
     bet = session.scalar(select(Bet).where(Bet.id == row.bet_id).with_for_update()
         .execution_options(populate_existing=True)) if row.bet_id else None
-    hold = session.scalar(select(WalletHold).where(WalletHold.id == row.wallet_hold_id)
-        .with_for_update().execution_options(populate_existing=True)) if row.wallet_hold_id else None
+    holds = _locked_stake_holds(session, row)
     bet_consistent = bet is not None and bet.user_id == row.user_id and bet.status == "PENDING"
-    hold_consistent = (hold is not None and hold.status == "ACTIVE" and hold.reference_type == "ROAD_ROUND"
-        and hold.reference_id == row.id and hold.user_id == row.user_id and hold.field == "cash_balance")
-    if not bet_consistent or not hold_consistent:
+    if not bet_consistent or not holds:
         reason_code = "BET_INCONSISTENT" if not bet_consistent else "HOLD_INCONSISTENT"
         row.status, row.result_reason = "REVIEW_REQUIRED", reason_code
         row.version += 1
@@ -337,16 +374,7 @@ def _terminal(session: Session, row: RoadRound, *, status: str, reason: str, gro
         _event(session, row)
         return _snapshot(session, row)
 
-    # Settlement is part of this caller's transaction. Hold and wallet are locked by the ledger service.
-    # Refresh the wallet under its lock: authentication may have already loaded
-    # an earlier balance before another game or a deposit updated the row.
-    WalletLedgerService.lock_for_user(session, row.user_id)
-    if refund_minor:
-        WalletLedgerService.release(session, hold.id, f"road:{row.id}:release", entry_type=WalletEntryType.ROAD_RELEASE.value)
-    else:
-        WalletLedgerService.settle(session, hold.id, f"road:{row.id}:settle", as_payout=gross_minor > 0,
-            payout_field="cash_balance", payout_amount=Decimal(gross_minor) / 100 if gross_minor else None,
-            settle_amount=Decimal(row.stake_minor) / 100, entry_type=WalletEntryType.ROAD_SETTLE.value)
+    _finish_stake(session, row, holds, release="release" if refund_minor else None, gross_minor=gross_minor)
     row.receipt = receipt
     row.encrypted_server_seed = None
     row.server_seed_iv = None
@@ -429,12 +457,19 @@ def play(session: Session, *, user_id: int, round_id: str, expected_version: int
     session.add(bet)
     session.flush()
     wallet = WalletLedgerService.lock_for_user(session, user_id)
-    if Decimal(wallet.cash_balance) < Decimal(stake_minor) / 100:
-        _error(400, "There is not enough available cash for this stake.", "ROAD_INSUFFICIENT_FUNDS")
-    hold = WalletLedgerService.hold(session, wallet.id, Decimal(stake_minor) / 100,
-        f"road:{row.id}:reserve", field="cash_balance", reference_type="ROAD_ROUND",
-        reference_id=row.id, reserve_entry_type=WalletEntryType.ROAD_RESERVE.value)
-    row.bet_id, row.wallet_hold_id = bet.id, hold["hold_id"]
+    stake = Decimal(stake_minor) / 100
+    if Decimal(wallet.cash_balance) + Decimal(wallet.bonus_balance) < stake:
+        _error(400, "There is not enough main wallet balance for this stake.", "ROAD_INSUFFICIENT_FUNDS")
+    cash = min(Decimal(wallet.cash_balance), stake)
+    for (field, reference, suffix), amount in zip(_STAKE_SOURCES, (cash, stake - cash)):
+        if not amount:
+            continue
+        hold = WalletLedgerService.hold(session, wallet.id, amount, f"road:{row.id}:{suffix}",
+            field=field, reference_type=reference, reference_id=row.id,
+            reserve_entry_type=WalletEntryType.ROAD_RESERVE.value)
+        if row.wallet_hold_id is None:
+            row.wallet_hold_id = hold["hold_id"]
+    row.bet_id = bet.id
     row.status, row.version, row.stake_minor = "ACTIVE", row.version + 1, stake_minor
     row.client_seed, row.accepted_at = client_seed, _utcnow()
     row.hard_expires_at, row.expires_at = row.accepted_at + HARD_ROUND_TTL, row.accepted_at + ROUND_TTL
@@ -683,12 +718,10 @@ def approve_refund_resolution(session: Session, *, resolution_id: str, admin_id:
         .execution_options(populate_existing=True)) if row.bet_id else None
     if bet is None or bet.user_id != row.user_id or bet.status != "PENDING":
         _error(409, "The reviewed round's bet record is unavailable or inconsistent.", "ROAD_BET_INCONSISTENT")
-    hold = session.scalar(select(WalletHold).where(WalletHold.id == row.wallet_hold_id).with_for_update())
-    if (hold is None or hold.status != "ACTIVE" or hold.reference_type != "ROAD_ROUND"
-            or hold.reference_id != row.id or hold.user_id != row.user_id or hold.field != "cash_balance"):
+    holds = _locked_stake_holds(session, row)
+    if not holds:
         _error(409, "The reviewed round no longer has an active wallet hold.", "ROAD_HOLD_NOT_ACTIVE")
-    WalletLedgerService.lock_for_user(session, row.user_id)
-    WalletLedgerService.release(session, hold.id, f"road:{row.id}:admin-refund", entry_type=WalletEntryType.ROAD_RELEASE.value)
+    _finish_stake(session, row, holds, release="admin-refund")
     row.status, row.result_reason = "REFUNDED", "ADMIN_APPROVED_REFUND"
     row.refund_minor, row.gross_paid_minor, row.net_result_minor = int(row.stake_minor), 0, 0
     row.version, row.settled_at = row.version + 1, _utcnow()
