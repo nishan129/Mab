@@ -88,23 +88,23 @@ def _approved_rulesets():
     ).order_by(RoadRuleset.difficulty, RoadRuleset.version.desc())
 
 
-def wagering_unavailable_reason(session: Session, user: User | None = None) -> str | None:
-    # No live jurisdiction has been authorized. A ruleset approval or a feature
-    # flag alone must never authorize money play, even on a misconfigured host.
-    url = session.get_bind().engine.url
-    if not (settings.TESTING and settings.ENVIRONMENT == "testing"
-            and url.host in {"localhost", "127.0.0.1", "::1"} and "test" in (url.database or "").lower()):
-        return "Pay Mode is locked pending jurisdiction and compliance approval. Free Play uses no funds."
-    if not settings.ROAD_CROSSING_WAGERING_ENABLED:
-        return "Road Crossing wagering is paused."
-    if user is not None and not (user.state and user.state.strip()):
-        return "Verified account location is required before wagering."
-    game = session.get(Game, "road_crossing")
-    if game is None or game.status != "ACTIVE":
-        return "Road Crossing is unavailable."
-    if session.scalar(_approved_rulesets().limit(1)) is None:
-        return "An approved Road Crossing ruleset is not active."
-    return None
+# def wagering_unavailable_reason(session: Session, user: User | None = None) -> str | None:
+#     # No live jurisdiction has been authorized. A ruleset approval or a feature
+#     # flag alone must never authorize money play, even on a misconfigured host.
+#     url = session.get_bind().engine.url
+#     if not (settings.TESTING and settings.ENVIRONMENT == "testing"
+#             and url.host in {"localhost", "127.0.0.1", "::1"} and "test" in (url.database or "").lower()):
+#         return "Pay Mode is locked pending jurisdiction and compliance approval. Free Play uses no funds."
+#     if not settings.ROAD_CROSSING_WAGERING_ENABLED:
+#         return "Road Crossing wagering is paused."
+#     if user is not None and not (user.state and user.state.strip()):
+#         return "Verified account location is required before wagering."
+#     game = session.get(Game, "road_crossing")
+#     if game is None or game.status != "ACTIVE":
+#         return "Road Crossing is unavailable."
+#     if session.scalar(_approved_rulesets().limit(1)) is None:
+#         return "An approved Road Crossing ruleset is not active."
+#     return None
 
 
 def require_eligible(user: User, session: Session, *, for_wager: bool = False) -> None:
