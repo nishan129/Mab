@@ -309,6 +309,56 @@ def test_paid_mode_does_not_require_account_location(client, db_session, road_re
     assert db_session.scalar(select(WalletHold).where(WalletHold.user_id == road_player)) is not None
 
 
+def test_pay_wallet_total_matches_account_with_bonus_and_cash_limit(client, db_session, road_ready, road_player):
+    _activate(client, db_session)
+    wallet = db_session.scalar(select(Wallet).where(Wallet.user_id == road_player))
+    wallet.cash_balance = Decimal("111.40")
+    wallet.bonus_balance = Decimal("110.00")
+    db_session.commit()
+    headers, commitment = _create_round(client, road_player)
+
+    def check_balances(cash_minor):
+        state = client.get(ROOT + "/state?mode=PAY", headers=headers).json()["data"]
+        main = client.post("/api/account/info", headers=headers, json={}).json()["data"]["info"]
+        assert state["cashBalanceMinor"] == cash_minor == round(main["cash"] * 100)
+        assert state["walletBalanceMinor"] == cash_minor + 11000 == round(main["balance"] * 100)
+        assert main["bonus"] == 110
+
+    check_balances(11140)
+    assert _play(client, headers, commitment, stake=20000).json()["messageCode"] == "ROAD_INSUFFICIENT_FUNDS"
+    check_balances(11140)
+    started = _play(client, headers, commitment, stake=10000).json()["data"]
+    assert started["availableCashMinor"] == 1140 and started["walletBalanceMinor"] == 12140
+    check_balances(1140)
+    returned = client.post(f"{ROOT}/rounds/{commitment['roundId']}/return",
+        headers={**headers, "Idempotency-Key": uuid4().hex}, json={"expected_version": started["version"]}).json()["data"]
+    assert returned["availableCashMinor"] == 11140 and returned["walletBalanceMinor"] == 22140
+    check_balances(11140)
+
+
+def test_return_refreshes_wallet_after_external_credit(client, db_session, road_ready, road_player):
+    from sqlalchemy.orm import Session
+    from app.services.road_crossing_service import return_stake
+    from app.services.wallet_ledger_service import WalletLedgerService
+
+    _activate(client, db_session)
+    headers, commitment = _create_round(client, road_player)
+    started = _play(client, headers, commitment).json()["data"]
+    db_session.expire_all()
+    cached_wallet = db_session.scalar(select(Wallet).where(Wallet.user_id == road_player))
+    assert cached_wallet.cash_balance == Decimal("900")
+    with Session(db_session.get_bind()) as other:
+        wallet = WalletLedgerService.lock_for_user(other, road_player)
+        WalletLedgerService.credit(other, wallet.id, "cash_balance", Decimal("25"), "DEPOSIT", uuid4().hex)
+        other.commit()
+    assert cached_wallet.cash_balance == Decimal("900")
+    returned = return_stake(db_session, user_id=road_player, round_id=commitment["roundId"],
+        expected_version=started["version"])
+    db_session.commit()
+    assert returned["availableCashMinor"] == 102500
+    assert db_session.scalar(select(Wallet).where(Wallet.user_id == road_player)).cash_balance == Decimal("1025")
+
+
 def test_paid_rules_are_rechecked_before_hold(client, db_session, road_ready, road_player):
     _activate(client, db_session)
     headers, commitment = _create_round(client, road_player)
@@ -322,14 +372,16 @@ def test_paid_rules_are_rechecked_before_hold(client, db_session, road_ready, ro
     assert db_session.scalar(select(WalletHold).where(WalletHold.user_id == road_player)) is None
 
 
-@pytest.mark.parametrize("catalog_missing", [False, True])
-def test_authorized_catalog_reactivation(client, db_session, road_ready, road_player, catalog_missing):
+@pytest.mark.parametrize("activation_problem", ["paused", "missing", "invalid_approval"])
+def test_authorized_catalog_reactivation(client, db_session, road_ready, road_player, activation_problem):
     _activate(client, db_session)
     game = db_session.get(Game, "road_crossing")
-    if catalog_missing:
+    if activation_problem == "missing":
         db_session.delete(game)
-    else:
+    elif activation_problem == "paused":
         game.status = "PAUSED"
+    else:
+        db_session.get(RoadRuleset, "road-crossing-easy-v1").approved_at = None
     db_session.commit()
 
     headers = _headers(road_player)
@@ -343,12 +395,12 @@ def test_authorized_catalog_reactivation(client, db_session, road_ready, road_pl
 
     config = client.get(ROOT + "/config?mode=PAY", headers=headers).json()["data"]
     assert not config["wageringEnabled"]
-    assert config["availabilityReason"] == (
-        "Road Crossing is missing from the game catalog." if catalog_missing
-        else "Road Crossing Pay Mode is paused in the game catalog."
-    )
+    reasons = {"missing": "Road Crossing is missing from the game catalog.",
+        "paused": "Road Crossing Pay Mode is paused in the game catalog.",
+        "invalid_approval": "An approved Road Crossing ruleset is not active."}
+    assert config["availabilityReason"] == reasons[activation_problem]
     status = client.get(admin_root, headers=first).json()["data"]
-    assert status["gameStatus"] == (None if catalog_missing else "PAUSED")
+    assert status["gameStatus"] == {"missing": None, "paused": "PAUSED", "invalid_approval": "ACTIVE"}[activation_problem]
     assert status["wageringConfigured"] and not status["wageringEnabled"]
     assert client.post(action_path + "/submit", headers=headers, json=body).json()["status"] == 403
     assert client.post(action_path + "/submit", headers=first, json=body).json()["status"] == 200

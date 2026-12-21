@@ -41,6 +41,8 @@ try {
   let dropped = false;
   let dropCount = 0;
   let authenticatedSocket = false;
+  let stateFault = null;
+  let stateFaultHandled = false;
   socket.onmessage = event => {
     const message = JSON.parse(event.data);
     if (message.id) {
@@ -59,6 +61,26 @@ try {
     } else if (message.method === 'Network.responseReceived' && message.params.response.url.endsWith('/api/ws-ticket')) {
       console.log('Browser ticket response:', message.params.response.status);
     } else if (message.method === 'Fetch.requestPaused') {
+      if (stateFault && message.params.request.url.includes('/road-crossing/state?')) {
+        const fault = stateFault;
+        stateFault = null;
+        void (async () => {
+          if (fault === 'clock') {
+            const response = await send('Fetch.getResponseBody', { requestId: message.params.requestId });
+            const body = JSON.parse(response.base64Encoded ? Buffer.from(response.body, 'base64').toString() : response.body);
+            // Simulate only clock skew between API replicas, without changing the actual game or wallet result.
+            body.data.serverTime = new Date(Date.parse(body.data.serverTime) - 60000).toISOString();
+            await send('Fetch.fulfillRequest', { requestId: message.params.requestId, responseCode: message.params.responseStatusCode,
+              responseHeaders: [{ name: 'Content-Type', value: 'application/json' }], body: Buffer.from(JSON.stringify(body)).toString('base64') });
+          } else await send('Fetch.failRequest', { requestId: message.params.requestId, errorReason: 'ConnectionReset' });
+          stateFaultHandled = true;
+        })();
+        return;
+      }
+      if (message.params.request.url.includes('/road-crossing/state?')) {
+        void send('Fetch.continueRequest', { requestId: message.params.requestId });
+        return;
+      }
       // Drop exactly one committed advance response to exercise real lost-response recovery.
       dropped = true;
       dropCount += 1;
@@ -84,9 +106,11 @@ try {
   const state = () => evaluate(`fetch('/api/v1/road-crossing/state?mode=${free ? 'FREE_PLAY' : 'PAY'}').then(r=>r.json()).then(r=>r.data)`);
   const balanceText = minor => `₹${(minor / 100).toLocaleString('en-IN', {minimumFractionDigits:2,maximumFractionDigits:2})}`;
   const expectBalance = async minor => {
-    await until(async () => (await text('.road-balance')).includes(balanceText(minor)), `wallet ${minor}`);
-    const account = await evaluate(`fetch('/api/account/info',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.json()).then(r=>r.data.info.cash)`);
-    assert.equal(Math.round(account * 100), minor);
+    const account = await evaluate(`fetch('/api/account/info',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.json()).then(r=>r.data.info)`);
+    assert.equal(Math.round(account.cash * 100), minor);
+    assert.equal(Math.round(account.bonus * 100), 11000);
+    assert.equal(Math.round(account.balance * 100), minor + 11000);
+    await until(async () => (await text('.road-balance')).includes(balanceText(minor + 11000)), `main wallet ${minor + 11000}`);
   };
   const waitRound = async predicate => until(async () => {
     const snapshot = await state();
@@ -106,7 +130,7 @@ try {
     await until(() => authenticatedSocket, 'authenticated lobby session');
     await evaluate(`Array.from(document.querySelectorAll('button')).find(button=>button.innerText.includes('Road Crossing')).click()`);
   }
-  try { await waitEnabled('.road-start'); }
+  try { await until(() => evaluate('document.querySelectorAll(".road-quick-stakes button").length === 4'), 'default Pay Mode panel'); }
   catch (error) {
     console.log('Page diagnostic:', await evaluate(`({path:location.pathname, controls: document.querySelector('.road-controls')?.innerText ?? 'missing'})`));
     throw error;
@@ -115,10 +139,9 @@ try {
   assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), true, 'mobile layout overflows');
   const payMode = '[data-mode="PAY"]';
   const freeMode = '[data-mode="FREE_PLAY"]';
-  assert.equal(await evaluate(`${$(freeMode)}.getAttribute('aria-pressed')`), 'true');
-  await click(payMode);
-  await until(() => evaluate('document.querySelectorAll(".road-quick-stakes button").length === 4'), 'Pay Mode panel');
+  assert.equal(await evaluate(`${$(payMode)}.getAttribute('aria-pressed')`), 'true');
   if (free) {
+    await until(async () => (await text('.road-paused')).includes('Pay Mode locked'), 'locked Pay Mode');
     assert.match(await text('.road-paused'), /Pay Mode locked/);
     assert.ok(await evaluate('document.querySelector(".road-start").disabled && document.querySelector("#road-stake").disabled'));
     await click(freeMode);
@@ -126,6 +149,18 @@ try {
     console.log('PASS disabled wagering preview and return to Free Play');
   } else {
     await waitEnabled('.road-start');
+    await expectBalance(100000);
+    for (const fault of ['clock', 'failure']) {
+      stateFaultHandled = false;
+      stateFault = fault;
+      await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/v1/road-crossing/state?mode=PAY', requestStage: 'Response' }] });
+      await evaluate(`document.dispatchEvent(new Event('visibilitychange'))`);
+      await until(() => stateFaultHandled, `state ${fault}`);
+      await until(async () => await evaluate('!!document.querySelector(".road-start") && !document.querySelector(".road-start").disabled') &&
+        !(await text('.road-controls')).includes('Waiting for server confirmation'), `state ${fault} recovery`);
+      await send('Fetch.disable');
+    }
+    console.log('PASS default Pay Mode, consolidated wallet and server confirmation recovery');
     const stake = () => evaluate(`${$('#road-stake')}.valueAsNumber`);
     assert.equal(await evaluate('document.querySelector(".road-difficulty select").value'), 'easy');
     for (const [i, value] of [10, 50, 100, 500].entries()) {

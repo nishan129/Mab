@@ -31,8 +31,17 @@ function RoadSession(props: SessionProps) {
 }
 
 const RoadCrossingGame: React.FC<SessionProps & { mode: RoadMode; setMode: (mode: RoadMode) => void }> = ({ userId, refreshAccount, mode, setMode }) => {
-  const { config, state, round, pending, busy, loading, synced, connected, error, setError,
-    serverOffset, balance, effect, sync, start, act, retry } = useRoadCrossing(userId, refreshAccount, mode);
+  const { wallet: mainWallet, updateBalanceLocally } = useAuth();
+  const syncMainWallet = (cash: number, bonus: number) => {
+    if (!mainWallet || Math.round(mainWallet.cash * 100) !== Math.round(cash * 100)
+      || Math.round(mainWallet.bonus * 100) !== Math.round(bonus * 100)
+      || Math.round(mainWallet.balance * 100) !== Math.round((cash + bonus) * 100)) {
+      updateBalanceLocally(cash, bonus);
+    }
+  };
+  const { config, state, round, pending, busy, loading, synced, connected, error, syncError, setError,
+    serverOffset, balance, walletTotal, effect, sync, start, act, retry } = useRoadCrossing(userId, refreshAccount, mode, syncMainWallet);
+  const totalBalance = mainWallet ? Math.round(mainWallet.balance * 100) : walletTotal;
   const [stakeDraft, setStakeInput] = useState<string | null>(null);
   const [selectedDifficulty, setDifficulty] = useState('');
   const [drawer, setDrawer] = useState<'help' | 'history' | 'proof' | null>(null);
@@ -50,7 +59,7 @@ const RoadCrossingGame: React.FC<SessionProps & { mode: RoadMode; setMode: (mode
   const showPaid = mode === 'PAY';
   const active = round?.status === 'ACTIVE';
   const final = terminal(round?.status);
-  const modeLocked = busy || !!pending || loading || active || round?.status === 'REVIEW_REQUIRED' || round?.status === 'COMMITTED';
+  const modeLocked = busy || !!pending || active || round?.status === 'REVIEW_REQUIRED' || round?.status === 'COMMITTED';
   const options = config?.rulesets?.length ? config.rulesets : config?.ruleset ? [config.ruleset] : [];
   const terms = options.find(item => active ? item.id === round.rulesetId : item.difficulty === selectedDifficulty) ?? config?.ruleset;
   const difficulty = terms?.difficulty ?? '';
@@ -209,7 +218,7 @@ const RoadCrossingGame: React.FC<SessionProps & { mode: RoadMode; setMode: (mode
             onClick={() => setMode('PAY')}>Pay Mode</button>
         </div>
         {showPaid && <div className="road-header-tools">
-          <span className="road-balance"><Wallet size={16} />{balance == null ? '—' : money(balance)}</span>
+          <span className="road-balance" title={balance == null ? 'Main wallet balance' : `Main wallet balance · ${money(balance)} cash available for stakes`} aria-label="Main wallet balance"><Wallet size={16} />{totalBalance == null ? '—' : money(totalBalance)}</span>
           {available && <Link to="/deposit" className="road-deposit">Deposit</Link>}
         </div>}
         <div className="road-tools">
@@ -240,7 +249,7 @@ const RoadCrossingGame: React.FC<SessionProps & { mode: RoadMode; setMode: (mode
             {active && <div className={`road-countdown ${(secondsLeft ?? 0) <= 15 ? 'is-urgent' : ''}`}><Clock3 size={15} />{secondsLeft ?? 0}s</div>}
           </div>
           {error && <div className="road-alert" role="alert">{error}<button type="button" onClick={() => setError('')}>Dismiss</button></div>}
-          {!synced && !loading && !busy && <div className="road-alert" role="status">Waiting for server confirmation.<button type="button" onClick={doRefresh}>Retry sync</button></div>}
+          {!synced && !loading && !busy && <div className="road-alert" role="status">{syncError || 'Waiting for server confirmation.'}<button type="button" onClick={doRefresh}>Retry sync</button></div>}
           {pending && !busy && <div className="road-alert" role="status">Previous action awaiting confirmation.<button type="button" onClick={retry}>Check / retry</button></div>}
           {!available && !loading && synced && <div className="road-paused" role="status"><LockKeyhole size={18} /><div><b>{freePlay ? "Free play unavailable" : "Pay Mode locked"}</b><small>{state?.availabilityReason || config?.availabilityReason || "Refresh the game to check availability."}</small></div></div>}
           {round?.status === 'COMMITTED' && !busy && !pending && <p className="road-fairness-note">Round reserved for {secondsLeft ?? 0}s. Switch modes after it expires or finishes.</p>}
@@ -301,7 +310,8 @@ const RoadCrossingGame: React.FC<SessionProps & { mode: RoadMode; setMode: (mode
             </button>}
           </div>
 
-          {showPaid && available && !active && terms && !validStake && <p className="road-stake-error" id="road-stake-hint" role="status">{insufficient ? 'Insufficient main wallet balance for this stake.' : `Enter ${money(minimum)}–${money(maximum)} in ${money(increment)} increments.`}</p>}
+          {showPaid && available && !active && balance != null && totalBalance != null && totalBalance !== balance && <p className="road-fairness-note">Cash available for stakes {money(balance)}</p>}
+          {showPaid && available && !active && terms && !validStake && <p className="road-stake-error" id="road-stake-hint" role="status">{insufficient ? 'Insufficient main wallet cash for this stake.' : `Enter ${money(minimum)}–${money(maximum)} in ${money(increment)} increments.`}</p>}
           {round?.status === 'REVIEW_REQUIRED' && <div className="road-review-note">This round is preserved for review.</div>}
           {final && <div className={`road-result ${round?.status === 'LOST' ? 'is-loss' : 'is-win'}`}>
             {round?.status === 'LOST' ? <Zap size={19} /> : <CheckCircle2 size={19} />}<div><b>{statusText}</b><small>{freePlay ? `Final score: ${round?.score ?? 0} · ${multipliers.length} lanes` : <>Stake {money(round?.stakeMinor)} · Gross {money(round?.grossPaidMinor)} · Refund {money(round?.refundMinor)} · Net {money(round?.netMinor)}</>}</small></div>

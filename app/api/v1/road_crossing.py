@@ -257,7 +257,8 @@ def admin_rulesets(user: User = Depends(get_current_admin), db: Session = Depend
         "wageringEnabled": enabled, "availabilityReason": reason,
         "rulesets": [{"id": row.id, "difficulty": row.difficulty, "version": row.version,
         "hash": row.rules_hash, "status": row.status, "submittedBy": row.submitted_by,
-        "approvedBy": row.approved_by, "terms": row.terms} for row in rows]})
+        "approvedBy": row.approved_by, "submittedAt": row.submitted_at, "approvedAt": row.approved_at,
+        "terms": row.terms} for row in rows]})
 
 
 @router.post("/admin/rulesets/{ruleset_id}/submit")

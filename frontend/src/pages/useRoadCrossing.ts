@@ -10,7 +10,9 @@ type Intent = { key: string; roundId: string; version: number } & (
   | { action: Action; freePlay?: boolean }
 );
 
-const errorMessage = (error: unknown) => error instanceof Error ? error.message : 'The server response could not be confirmed.';
+const errorMessage = (error: unknown) => error instanceof Error && error.name === 'AbortError'
+  ? 'The game server did not respond in time.'
+  : error instanceof Error ? error.message : 'The server response could not be confirmed.';
 const storageKey = (userId: number) => `sat.road.pending.${userId}`;
 const unresolved = (round: RoadSnapshot | null) => round && ['ACTIVE', 'COMMITTED', 'REVIEW_REQUIRED'].includes(round.status);
 
@@ -42,10 +44,11 @@ function dispatch(intent: Intent) {
 
 export function initialRoadMode(userId: number): RoadMode {
   const pending = readIntent(userId);
-  return pending && !pending.freePlay ? 'PAY' : 'FREE_PLAY';
+  return pending?.freePlay ? 'FREE_PLAY' : 'PAY';
 }
 
-export function useRoadCrossing(userId: number, refreshAccount: () => Promise<void>, mode: RoadMode) {
+export function useRoadCrossing(userId: number, refreshAccount: () => Promise<void>, mode: RoadMode,
+  updateMainWallet: (cash: number, bonus: number) => void) {
   const [config, setConfig] = useState<RoadConfig | null>(null);
   const [state, setState] = useState<RoadState | null>(null);
   const [round, setRound] = useState<RoadSnapshot | null>(null);
@@ -54,19 +57,23 @@ export function useRoadCrossing(userId: number, refreshAccount: () => Promise<vo
   const [loading, setLoading] = useState(true);
   const [synced, setSynced] = useState(false);
   const [error, setError] = useState('');
+  const [syncError, setSyncError] = useState('');
   const [serverOffset, setServerOffset] = useState(0);
-  const [wallet, setWallet] = useState<{ minor: number; version: number } | null>(null);
+  const [wallet, setWallet] = useState<{ minor: number; total: number | null; version: number } | null>(null);
+  const walletRef = useRef(wallet);
+  const updateMainWalletRef = useRef(updateMainWallet);
+  useEffect(() => { updateMainWalletRef.current = updateMainWallet; }, [updateMainWallet]);
   const [effect, setEffect] = useState<{ roundId: string; version: number; outcome: 'safe' | 'loss' | 'win' } | null>(null);
   const roundRef = useRef<RoadSnapshot | null>(null);
   const pendingRef = useRef(pending);
   const busyRef = useRef(false);
   const alive = useRef(true);
-  const latestTime = useRef(0);
   const mutationGeneration = useRef(0);
   const syncFlight = useRef<Promise<void> | null>(null);
   const syncAgain = useRef(false);
   const refreshConfig = useRef(false);
   const configRef = useRef<RoadConfig | null>(null);
+  const configLoadedAt = useRef(0);
 
   const storeIntent = useCallback((intent: Intent | null) => {
     pendingRef.current = intent;
@@ -77,17 +84,27 @@ export function useRoadCrossing(userId: number, refreshAccount: () => Promise<vo
     } catch { /* In-memory recovery remains available. */ }
   }, [userId]);
 
-  const acceptWallet = useCallback((minor: number | null, version: number | null) => {
+  const acceptWallet = useCallback((minor: number | null, version: number | null, total: number | null | undefined,
+    fromState = false) => {
     if (minor == null || version == null || !alive.current) return;
-    setWallet(previous => previous && previous.version > version ? previous : { minor, version });
-  }, []);
+    const previous = walletRef.current;
+    // An idempotent replay may contain an older wallet snapshot. The serialized
+    // state read always reflects the current database row, even across servers.
+    if (!fromState && previous && previous.version > version) return;
+    const next = { minor, version, total: total ?? null };
+    const changed = previous?.minor !== next.minor || previous?.total !== next.total || previous?.version !== next.version;
+    if (changed) {
+      walletRef.current = next;
+      setWallet(next);
+    }
+    if (next.total != null) updateMainWalletRef.current(minor / 100, (next.total - minor) / 100);
+    else if (fromState && changed) void refreshAccount();
+  }, [refreshAccount]);
 
   const acceptRound = useCallback((next: RoadSnapshot | null, fromCommand = false) => {
     if (!alive.current) return;
     const current = roundRef.current;
     if (next && current?.roundId === next.roundId && next.version < current.version) return;
-    if (fromCommand && current && next && current.roundId !== next.roundId && unresolved(current)
-      && Date.parse(next.serverTime) <= latestTime.current) return;
     if (next && fromCommand && document.visibilityState === 'visible' && current?.roundId === next.roundId
       && next.version > current.version) {
       const outcome = next.status === 'LOST' ? 'loss' : ['FINISHED', 'CASHED_OUT'].includes(next.status) ? 'win'
@@ -96,7 +113,7 @@ export function useRoadCrossing(userId: number, refreshAccount: () => Promise<vo
     }
     roundRef.current = next;
     setRound(next);
-    if (next) acceptWallet(next.availableCashMinor, next.walletVersion);
+    if (next && fromCommand) acceptWallet(next.availableCashMinor, next.walletVersion, next.walletBalanceMinor);
   }, [acceptWallet]);
 
   const sync = useCallback((reloadConfig = false): Promise<void> => {
@@ -114,9 +131,9 @@ export function useRoadCrossing(userId: number, refreshAccount: () => Promise<vo
         if (generation !== mutationGeneration.current) { syncAgain.current = true; continue; }
         if (next.mode !== mode) throw new Error('This game mode is unavailable. Please refresh.');
         const stamp = Date.parse(next.serverTime);
-        if (stamp < latestTime.current) continue;
         let game = configRef.current;
         if (refreshConfig.current || !game || game.wageringEnabled !== next.wageringEnabled
+          || Date.now() - configLoadedAt.current >= 30000
           || (next.mode === 'FREE_PLAY') !== (game.mode === 'FREE_PLAY')
           || (next.activeRound && game.ruleset?.hash !== next.activeRound.rulesHash && next.activeRound.status === 'COMMITTED')) {
           refreshConfig.current = false;
@@ -125,12 +142,12 @@ export function useRoadCrossing(userId: number, refreshAccount: () => Promise<vo
           if (generation !== mutationGeneration.current) { syncAgain.current = true; continue; }
           if (game.mode !== mode) throw new Error('The game mode changed. Please refresh.');
           configRef.current = game;
+          configLoadedAt.current = Date.now();
           setConfig(game);
         }
-        latestTime.current = stamp;
-        setServerOffset(stamp - Date.now());
+        if (Number.isFinite(stamp)) setServerOffset(stamp - Date.now());
         setState(next);
-        acceptWallet(next.cashBalanceMinor, next.walletVersion);
+        acceptWallet(next.cashBalanceMinor, next.walletVersion, next.walletBalanceMinor, true);
         const current = roundRef.current;
         let candidate = next.activeRound ?? next.recentRounds[0] ?? null;
         const intent = pendingRef.current;
@@ -156,11 +173,13 @@ export function useRoadCrossing(userId: number, refreshAccount: () => Promise<vo
           candidate = current;
         }
         acceptRound(candidate);
+        setSyncError('');
         setSynced(true);
       } while (syncAgain.current && alive.current);
     };
     const task = load().catch(reason => {
-      if (alive.current) { setSynced(false); setError(errorMessage(reason)); }
+      refreshConfig.current = true;
+      if (alive.current) { setSynced(false); setSyncError(errorMessage(reason)); }
       throw reason;
     }).finally(() => {
       syncFlight.current = null;
@@ -218,12 +237,12 @@ export function useRoadCrossing(userId: number, refreshAccount: () => Promise<vo
     const tick = () => {
       if (cancelled) return;
       if (document.visibilityState === 'visible') recover();
-      const delay = !connected && unresolved(roundRef.current) ? [1000, 2000, 4000][attempt++] : undefined;
+      const delay = !synced || (!connected && unresolved(roundRef.current)) ? [1000, 2000, 4000][Math.min(attempt++, 2)] : undefined;
       timer = window.setTimeout(tick, delay ?? (unresolved(roundRef.current) ? 5000 : 15000) + Math.random() * 2000);
     };
-    timer = window.setTimeout(tick, connected ? 5000 : 1000);
+    timer = window.setTimeout(tick, connected && synced ? 5000 : 1000);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [recover, connected, round?.roundId, round?.status]);
+  }, [recover, connected, synced, round?.roundId, round?.status]);
 
   useEffect(() => {
     if (!unresolved(round) || !round?.expiresAt || round.status === 'REVIEW_REQUIRED') return;
@@ -238,12 +257,12 @@ export function useRoadCrossing(userId: number, refreshAccount: () => Promise<vo
       const result = await dispatch(intent);
       mutationGeneration.current += 1;
       if (pendingRef.current?.key === intent.key) storeIntent(null);
-      latestTime.current = Math.max(latestTime.current, Date.parse(result.serverTime));
       acceptRound(result, true);
       if (!intent.freePlay && (intent.action !== 'advance' || result.status !== 'ACTIVE')) void refreshAccount();
     } catch (reason) {
       const { status, messageCode } = (reason ?? {}) as { status?: number; messageCode?: string };
-      if (messageCode === 'ROAD_WAGERING_PAUSED' || (status && status >= 400 && status < 500 && status !== 408 && status !== 429)) storeIntent(null);
+      if (messageCode === 'ROAD_WAGERING_PAUSED' || (status && status >= 400 && status < 500 && status !== 408 && status !== 429
+        && messageCode !== 'ROAD_COMMAND_IN_PROGRESS')) storeIntent(null);
       if (alive.current) setError(errorMessage(reason));
     }
     if (alive.current) {
@@ -289,6 +308,6 @@ export function useRoadCrossing(userId: number, refreshAccount: () => Promise<vo
     if (intent) await submit(intent);
   });
 
-  return { config, state, round, pending, busy, loading, synced, connected, error, setError, serverOffset,
-    balance: wallet?.minor ?? null, effect, sync, start, act, retry };
+  return { config, state, round, pending, busy, loading, synced, connected, error, syncError, setError, serverOffset,
+    balance: wallet?.minor ?? null, walletTotal: wallet?.total ?? null, effect, sync, start, act, retry };
 }

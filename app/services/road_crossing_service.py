@@ -125,7 +125,7 @@ def _snapshot(session: Session, row: RoadRound, *, wallet: Wallet | None = None,
     current_bps = terms["multipliers_bps"][row.last_safe_lane - 1] if row.last_safe_lane else None
     next_bps = terms["multipliers_bps"][row.last_safe_lane] if row.last_safe_lane < terms["lane_count"] else None
     if include_wallet and wallet is None and row.user_id:
-        wallet = session.scalar(select(Wallet).where(Wallet.user_id == row.user_id))
+        wallet = session.scalar(select(Wallet).where(Wallet.user_id == row.user_id).execution_options(populate_existing=True))
     return {"mode": "PAY", "roundId": row.id, "version": row.version, "status": row.status,
         "reason": row.result_reason, "rulesetId": row.ruleset_id, "rulesHash": row.ruleset.rules_hash,
         "difficulty": row.ruleset.difficulty, "currency": row.currency, "stakeMinor": row.stake_minor,
@@ -138,6 +138,7 @@ def _snapshot(session: Session, row: RoadRound, *, wallet: Wallet | None = None,
         "expiresAt": (row.expires_at.isoformat() + "Z") if row.expires_at else None,
         "settledAt": (row.settled_at.isoformat() + "Z") if row.settled_at else None,
         "availableCashMinor": int(Decimal(wallet.cash_balance) * 100) if wallet else None,
+        "walletBalanceMinor": int((Decimal(wallet.cash_balance) + Decimal(wallet.bonus_balance)) * 100) if wallet else None,
         "walletVersion": wallet.balance_version if wallet else None}
 
 
@@ -202,6 +203,7 @@ def game_state(session: Session, user: User) -> dict:
     return {"gameId": "road_crossing", "mode": "PAY", "wageringEnabled": wagering_enabled,
         "availabilityReason": unavailable, "serverTime": _utcnow().isoformat() + "Z",
         "currency": "INR", "cashBalanceMinor": int(Decimal(wallet.cash_balance) * 100) if wallet else 0,
+        "walletBalanceMinor": int((Decimal(wallet.cash_balance) + Decimal(wallet.bonus_balance)) * 100) if wallet else 0,
         "walletVersion": wallet.balance_version if wallet else 0,
         "activeMode": ("FREE_PLAY" if blocked else "PAY") if active else None,
         "activeRound": _snapshot(session, active, wallet=wallet) if active and not blocked else None,
@@ -331,6 +333,9 @@ def _terminal(session: Session, row: RoadRound, *, status: str, reason: str, gro
         return _snapshot(session, row)
 
     # Settlement is part of this caller's transaction. Hold and wallet are locked by the ledger service.
+    # Refresh the wallet under its lock: authentication may have already loaded
+    # an earlier balance before another game or a deposit updated the row.
+    WalletLedgerService.lock_for_user(session, row.user_id)
     if refund_minor:
         WalletLedgerService.release(session, hold.id, f"road:{row.id}:release", entry_type=WalletEntryType.ROAD_RELEASE.value)
     else:
@@ -505,8 +510,13 @@ def return_stake(session: Session, *, user_id: int, round_id: str, expected_vers
 
 
 def execute_command(session: Session, *, user_id: int, path: str, key: str, body: dict, operation) -> dict:
-    return execute_idempotent(session, user_id=user_id, command_type=path, key=key,
-        body=body, request_path=path, operation=operation, durable=True)
+    try:
+        return execute_idempotent(session, user_id=user_id, command_type=path, key=key,
+            body=body, request_path=path, operation=operation, durable=True)
+    except HTTPException as exc:
+        if exc.status_code == 409 and exc.detail == "A request with this Idempotency-Key is still in progress":
+            _error(409, exc.detail, "ROAD_COMMAND_IN_PROGRESS")
+        raise
 
 
 def history_page(session: Session, user_id: int, *, cursor: str | None, limit: int) -> dict:
@@ -575,11 +585,14 @@ def submit_ruleset(session: Session, *, ruleset_id: str, admin_id: int, reason: 
     row = session.scalar(select(RoadRuleset).where(RoadRuleset.id == ruleset_id).with_for_update())
     if row is None or not reason.strip():
         _error(404 if row is None else 422, "Ruleset or approval reason is invalid.", "ROAD_RULESET_NOT_FOUND")
-    # An approved ruleset can be submitted again when its catalog entry is
-    # missing or paused. Reactivation still needs an independent approval.
+    # Allow recovery of a stale ACTIVE ruleset whose approval evidence or
+    # catalog entry is incomplete. Reactivation still requires two admins.
     game = session.get(Game, "road_crossing")
     catalog_inactive = game is None or game.status != "ACTIVE"
-    if row.status not in {"DRAFT", "PAUSED", "RETIRED"} and not (row.status == "ACTIVE" and catalog_inactive):
+    needs_reapproval = row.status == "ACTIVE" and (catalog_inactive or session.scalar(
+        _approved_rulesets().where(RoadRuleset.id == row.id)) is None)
+    incomplete_submission = row.status == "PENDING_APPROVAL" and (row.submitted_by is None or row.submitted_at is None)
+    if row.status not in {"DRAFT", "PAUSED", "RETIRED"} and not (needs_reapproval or incomplete_submission):
         _error(409, "Ruleset is not available for approval submission.", "ROAD_RULESET_STATE")
     row.status, row.submitted_by, row.submitted_at, row.approved_by, row.approved_at = "PENDING_APPROVAL", admin_id, _utcnow(), None, None
     session.add(AuditLog(admin_id=admin_id, action="ROAD_RULESET_SUBMITTED", target_type="ROAD_RULESET",
@@ -594,8 +607,11 @@ def approve_ruleset(session: Session, *, ruleset_id: str, admin_id: int, reason:
     row = session.scalar(select(RoadRuleset).where(RoadRuleset.id == ruleset_id).with_for_update())
     if row is None:
         _error(404, "Road Crossing ruleset not found.", "ROAD_RULESET_NOT_FOUND")
-    if row.status != "PENDING_APPROVAL" or row.submitted_by == admin_id or not reason.strip():
+    if (row.status != "PENDING_APPROVAL" or row.submitted_by is None or row.submitted_at is None
+            or row.submitted_by == admin_id or not reason.strip()):
         _error(409, "Approval requires a different administrator and a submitted ruleset.", "ROAD_RULESET_APPROVAL_REQUIRED")
+    if row.rules_hash != hashlib.sha256(json.dumps(row.terms, sort_keys=True, separators=(",", ":")).encode("ascii")).hexdigest():
+        _error(409, "The ruleset terms do not match the recorded hash.", "ROAD_RULESET_CHANGED")
     for active in session.scalars(select(RoadRuleset).where(RoadRuleset.status == "ACTIVE",
             RoadRuleset.difficulty == row.difficulty, RoadRuleset.id != FREE_RULESET_ID).with_for_update()).all():
         active.status = "RETIRED"

@@ -84,7 +84,7 @@ def main() -> None:
         player = User(mobile=f'rcp{uuid4().hex[:12]}', nickname='Road browser test', role='PLAYER',
             status='ACTIVE', age_verified=True, state='Maharashtra')
         db.add_all([*admins, player]); db.flush()
-        db.add(Wallet(user_id=player.id, cash_balance=Decimal('1000.00')))
+        db.add(Wallet(user_id=player.id, cash_balance=Decimal('1000.00'), bonus_balance=Decimal('110.00')))
         db.commit()
         game = db.get(Game, 'road_crossing')
         if not free_play and (ruleset.status != 'ACTIVE' or game.status != 'ACTIVE'):

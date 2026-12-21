@@ -48,6 +48,7 @@ export interface RoadSnapshot {
   expiresAt: string | null;
   settledAt: string | null;
   availableCashMinor: number | null;
+  walletBalanceMinor?: number | null;
   walletVersion: number | null;
 }
 
@@ -75,6 +76,7 @@ export interface RoadState {
   serverTime: string;
   currency: string | null;
   cashBalanceMinor: number | null;
+  walletBalanceMinor?: number | null;
   walletVersion: number | null;
   activeRound: RoadSnapshot | null;
   recentRounds: RoadSnapshot[];
@@ -106,11 +108,18 @@ export interface RoadHistory {
   hasMore: boolean;
 }
 
-const get = <T>(path: string) => api.request<T>(`${ROOT}${path}`, {
-  method: 'GET', cache: 'no-store', signal: AbortSignal.timeout(12000),
-});
-const post = <T>(path: string, body: unknown, key: string) => api.request<T>(`${ROOT}${path}`, {
-  method: 'POST', body: JSON.stringify(body), headers: { 'Idempotency-Key': key }, signal: AbortSignal.timeout(12000),
+async function request<T>(path: string, options: RequestInit): Promise<T> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 15000);
+  try {
+    return await api.request<T>(`${ROOT}${path}`, { ...options, signal: controller.signal });
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+const get = <T>(path: string) => request<T>(path, { method: 'GET', cache: 'no-store' });
+const post = <T>(path: string, body: unknown, key: string) => request<T>(path, {
+  method: 'POST', body: JSON.stringify(body), headers: { 'Idempotency-Key': key },
 });
 
 export const roadCrossingService = {
