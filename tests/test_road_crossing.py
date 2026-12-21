@@ -261,20 +261,35 @@ def test_modes_share_one_round_and_one_wallet(client, db_session, monkeypatch, r
 
 
 @pytest.mark.parametrize("environment", ["production", "staging", "development"])
-def test_pay_view_cannot_authorize_live_funds(client, db_session, monkeypatch, road_ready, road_player, environment):
+def test_paid_mode_uses_operator_flag_and_approved_ruleset_in_each_environment(
+    client, db_session, monkeypatch, road_ready, road_player, environment
+):
     monkeypatch.setattr(settings, "ROAD_CROSSING_FREE_PLAY_ENABLED", True)
     _activate(client, db_session)
-    headers, commitment = _create_round(client, road_player)
     monkeypatch.setattr(settings, "ENVIRONMENT", environment)
+    monkeypatch.setattr(settings, "ROAD_CROSSING_WAGERING_ENABLED", False)
+    headers = _headers(road_player)
     for endpoint in ("config", "state"):
         result = client.get(f"{ROOT}/{endpoint}?mode=PAY", headers=headers).json()["data"]
         assert result["mode"] == "PAY" and not result["wageringEnabled"]
     assert client.post(ROOT + "/commitments?mode=PAY", headers={**headers, "Idempotency-Key": uuid4().hex},
                        json={"difficulty": "easy"}).json()["status"] == 503
-    assert _play(client, headers, commitment).json()["status"] == 503
     assert db_session.scalar(select(Wallet).where(Wallet.user_id == road_player)).cash_balance == Decimal("1000")
     for model in (WalletHold, WalletLedger, Bet):
         assert db_session.scalar(select(model).where(model.user_id == road_player)) is None
+
+    monkeypatch.setattr(settings, "ROAD_CROSSING_WAGERING_ENABLED", True)
+    headers = _headers(road_player)
+    for endpoint in ("config", "state"):
+        result = client.get(f"{ROOT}/{endpoint}?mode=PAY", headers=headers).json()["data"]
+        assert result["mode"] == "PAY" and result["wageringEnabled"]
+    headers, commitment = _create_round(client, road_player)
+    started = _play(client, headers, commitment)
+    assert started.json()["status"] == 200, started.text
+    db_session.expire_all()
+    assert db_session.scalar(select(Wallet).where(Wallet.user_id == road_player)).cash_balance == Decimal("900")
+    assert db_session.scalar(select(WalletHold).where(WalletHold.user_id == road_player)) is not None
+    assert db_session.scalar(select(Bet).where(Bet.user_id == road_player)) is not None
 
 
 def test_paid_rules_and_location_are_rechecked_before_hold(client, db_session, road_ready, road_player):

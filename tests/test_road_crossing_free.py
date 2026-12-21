@@ -112,7 +112,7 @@ def test_free_timeout_and_foreign_round_access(client, db_session, arcade_player
     assert_no_money(db_session, user_id)
 
 
-def test_production_never_enables_paid_road_crossing(client, db_session, arcade_player, monkeypatch):
+def test_production_requires_approved_ruleset_for_paid_road_crossing(client, db_session, arcade_player, monkeypatch):
     user_id, headers = arcade_player
     monkeypatch.setattr(settings, 'ENVIRONMENT', 'production')
     monkeypatch.setattr(settings, 'ROAD_CROSSING_FREE_PLAY_ENABLED', False)

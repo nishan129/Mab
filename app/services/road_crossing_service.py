@@ -88,23 +88,17 @@ def _approved_rulesets():
     ).order_by(RoadRuleset.difficulty, RoadRuleset.version.desc())
 
 
-# def wagering_unavailable_reason(session: Session, user: User | None = None) -> str | None:
-#     # No live jurisdiction has been authorized. A ruleset approval or a feature
-#     # flag alone must never authorize money play, even on a misconfigured host.
-#     url = session.get_bind().engine.url
-#     if not (settings.TESTING and settings.ENVIRONMENT == "testing"
-#             and url.host in {"localhost", "127.0.0.1", "::1"} and "test" in (url.database or "").lower()):
-#         return "Pay Mode is locked pending jurisdiction and compliance approval. Free Play uses no funds."
-#     if not settings.ROAD_CROSSING_WAGERING_ENABLED:
-#         return "Road Crossing wagering is paused."
-#     if user is not None and not (user.state and user.state.strip()):
-#         return "Verified account location is required before wagering."
-#     game = session.get(Game, "road_crossing")
-#     if game is None or game.status != "ACTIVE":
-#         return "Road Crossing is unavailable."
-#     if session.scalar(_approved_rulesets().limit(1)) is None:
-#         return "An approved Road Crossing ruleset is not active."
-#     return None
+def paid_mode_availability(session: Session, user: User | None = None) -> tuple[bool, str | None]:
+    if not settings.ROAD_CROSSING_WAGERING_ENABLED:
+        return False, "Road Crossing wagering is paused."
+    if user is not None and not (user.state and user.state.strip()):
+        return False, "Verified account location is required before wagering."
+    game = session.get(Game, "road_crossing")
+    if game is None or game.status != "ACTIVE":
+        return False, "Road Crossing is unavailable."
+    if session.scalar(_approved_rulesets().limit(1)) is None:
+        return False, "An approved Road Crossing ruleset is not active."
+    return True, None
 
 
 def require_eligible(user: User, session: Session, *, for_wager: bool = False) -> None:
@@ -188,10 +182,11 @@ def _terms_public(ruleset: RoadRuleset) -> dict:
 def config_view(session: Session, user: User | None = None) -> dict:
     approved = session.scalars(_approved_rulesets()).all()
     display = approved[0] if approved else get_ruleset(session)
+    wagering_enabled, unavailable = paid_mode_availability(session, user)
     return {"gameId": "road_crossing", "mode": "PAY", "currency": "INR", "available": display is not None,
         "freePlayEnabled": settings.ROAD_CROSSING_FREE_PLAY_ENABLED,
         "rulesets": [_terms_public(rule) for rule in approved],
-        "wageringEnabled": display is not None, "availabilityReason": None,
+        "wageringEnabled": wagering_enabled, "availabilityReason": unavailable,
         "serverTime": _utcnow().isoformat() + "Z", "ruleset": _terms_public(display) if display else None,
         "fairness": {"protocol": "road-crossing-hmac-rejection-v1", **public_key_info()}}
 
@@ -199,12 +194,14 @@ def config_view(session: Session, user: User | None = None) -> dict:
 def game_state(session: Session, user: User) -> dict:
     active = current_round(session, user.id)
     blocked = active is not None and active.ruleset_id == FREE_RULESET_ID
-    unavailable = "Finish the free run first." if blocked else wagering_unavailable_reason(session, user)
+    wagering_enabled, unavailable = paid_mode_availability(session, user)
+    if blocked:
+        wagering_enabled, unavailable = False, "Finish the free run first."
     wallet = session.scalar(select(Wallet).where(Wallet.user_id == user.id).execution_options(populate_existing=True))
     rounds = session.scalars(select(RoadRound).options(selectinload(RoadRound.ruleset)).where(
         RoadRound.user_id == user.id, RoadRound.bet_id.is_not(None)).order_by(
             RoadRound.created_at.desc(), RoadRound.id.desc()).limit(10)).all()
-    return {"gameId": "road_crossing", "mode": "PAY", "wageringEnabled": unavailable is None,
+    return {"gameId": "road_crossing", "mode": "PAY", "wageringEnabled": wagering_enabled,
         "availabilityReason": unavailable, "serverTime": _utcnow().isoformat() + "Z",
         "currency": "INR", "cashBalanceMinor": int(Decimal(wallet.cash_balance) * 100) if wallet else 0,
         "walletVersion": wallet.balance_version if wallet else 0,
@@ -214,9 +211,9 @@ def game_state(session: Session, user: User) -> dict:
 
 
 def create_commitment(session: Session, *, user_id: int, difficulty: str) -> dict:
-    ruleset = session.scalar(_approved_rulesets().where(RoadRuleset.difficulty == difficulty.lower()).limit(1))
-    if ruleset is None:
-        _error(409, "That difficulty has no approved active ruleset.", "ROAD_RULESET_UNAVAILABLE")
+    wagering_enabled, unavailable = paid_mode_availability(session)
+    if not wagering_enabled:
+        _error(503, unavailable, "ROAD_WAGERING_PAUSED")
     ruleset = session.scalar(_approved_rulesets().where(RoadRuleset.difficulty == difficulty.lower()).limit(1))
     if ruleset is None:
         _error(409, "That difficulty has no approved active ruleset.", "ROAD_RULESET_UNAVAILABLE")
@@ -398,6 +395,9 @@ def play(session: Session, *, user_id: int, round_id: str, expected_version: int
     row = _locked_owned(session, user_id, round_id)
     if row.status != "COMMITTED" or row.version != expected_version:
         _error(409, "This round changed. Refresh the game before playing.", "ROAD_VERSION_CONFLICT")
+    wagering_enabled, unavailable = paid_mode_availability(session)
+    if not wagering_enabled:
+        _error(503, unavailable, "ROAD_WAGERING_PAUSED")
     if row.expires_at is None or row.expires_at <= _utcnow():
         _error(409, "The game commitment expired. Prepare another round.", "ROAD_COMMITMENT_EXPIRED")
     # Serialize stake acceptance with rule retirement/pause. Re-read the
@@ -440,6 +440,9 @@ def advance(session: Session, *, user_id: int, round_id: str, expected_version: 
     row = _timeout_locked(session, row)
     if row.status != "ACTIVE":
         return _snapshot(session, row)
+    wagering_enabled, _ = paid_mode_availability(session)
+    if not wagering_enabled:
+        _error(503, "Additional paid crossings are disabled. Resolve the existing round using cash out or return.", "ROAD_WAGERING_PAUSED")
     if row.version != expected_version:
         _error(409, "This round changed. Review the current offer before acting.", "ROAD_VERSION_CONFLICT")
     terms, lane = row.ruleset.terms, row.last_safe_lane + 1

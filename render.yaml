@@ -38,7 +38,7 @@ services:
       - key: OUTBOX_MINI_ROULETTE_ENABLED
         value: "true"
       - key: ROAD_CROSSING_WAGERING_ENABLED
-        value: "false"
+        value: "true"
       - key: ROAD_CROSSING_FREE_PLAY_ENABLED
         value: "true"
 
