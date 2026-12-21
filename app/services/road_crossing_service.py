@@ -188,11 +188,10 @@ def _terms_public(ruleset: RoadRuleset) -> dict:
 def config_view(session: Session, user: User | None = None) -> dict:
     approved = session.scalars(_approved_rulesets()).all()
     display = approved[0] if approved else get_ruleset(session)
-    unavailable = wagering_unavailable_reason(session, user)
     return {"gameId": "road_crossing", "mode": "PAY", "currency": "INR", "available": display is not None,
         "freePlayEnabled": settings.ROAD_CROSSING_FREE_PLAY_ENABLED,
         "rulesets": [_terms_public(rule) for rule in approved],
-        "wageringEnabled": unavailable is None, "availabilityReason": unavailable,
+        "wageringEnabled": display is not None, "availabilityReason": None,
         "serverTime": _utcnow().isoformat() + "Z", "ruleset": _terms_public(display) if display else None,
         "fairness": {"protocol": "road-crossing-hmac-rejection-v1", **public_key_info()}}
 
@@ -215,9 +214,9 @@ def game_state(session: Session, user: User) -> dict:
 
 
 def create_commitment(session: Session, *, user_id: int, difficulty: str) -> dict:
-    unavailable = wagering_unavailable_reason(session)
-    if unavailable:
-        _error(503, unavailable, "ROAD_WAGERING_PAUSED")
+    ruleset = session.scalar(_approved_rulesets().where(RoadRuleset.difficulty == difficulty.lower()).limit(1))
+    if ruleset is None:
+        _error(409, "That difficulty has no approved active ruleset.", "ROAD_RULESET_UNAVAILABLE")
     ruleset = session.scalar(_approved_rulesets().where(RoadRuleset.difficulty == difficulty.lower()).limit(1))
     if ruleset is None:
         _error(409, "That difficulty has no approved active ruleset.", "ROAD_RULESET_UNAVAILABLE")
@@ -399,9 +398,6 @@ def play(session: Session, *, user_id: int, round_id: str, expected_version: int
     row = _locked_owned(session, user_id, round_id)
     if row.status != "COMMITTED" or row.version != expected_version:
         _error(409, "This round changed. Refresh the game before playing.", "ROAD_VERSION_CONFLICT")
-    unavailable = wagering_unavailable_reason(session)
-    if unavailable:
-        _error(503, unavailable, "ROAD_WAGERING_PAUSED")
     if row.expires_at is None or row.expires_at <= _utcnow():
         _error(409, "The game commitment expired. Prepare another round.", "ROAD_COMMITMENT_EXPIRED")
     # Serialize stake acceptance with rule retirement/pause. Re-read the
@@ -444,8 +440,6 @@ def advance(session: Session, *, user_id: int, round_id: str, expected_version: 
     row = _timeout_locked(session, row)
     if row.status != "ACTIVE":
         return _snapshot(session, row)
-    if wagering_unavailable_reason(session):
-        _error(503, "Additional paid crossings are disabled. Resolve the existing round using cash out or return.", "ROAD_WAGERING_PAUSED")
     if row.version != expected_version:
         _error(409, "This round changed. Review the current offer before acting.", "ROAD_VERSION_CONFLICT")
     terms, lane = row.ruleset.terms, row.last_safe_lane + 1
