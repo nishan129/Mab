@@ -8,6 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 // Run through scripts/verify_road_crossing_browser.py, which supplies only local test credentials.
 const origin = process.env.ROAD_TEST_ORIGIN;
 const token = process.env.ROAD_TEST_ACCESS_TOKEN;
+const approvalTokens = process.env.ROAD_TEST_ADMIN_TOKENS?.split(',');
 assert.match(origin ?? '', /^http:\/\/127\.0\.0\.1:\d+$/);
 assert.ok(token);
 const profile = await mkdtemp(path.join(tmpdir(), 'sat-road-browser-'));
@@ -60,6 +61,9 @@ try {
       console.log('Browser WebSocket frame error');
     } else if (message.method === 'Network.responseReceived' && message.params.response.url.endsWith('/api/ws-ticket')) {
       console.log('Browser ticket response:', message.params.response.status);
+    } else if (message.method === 'Page.javascriptDialogOpening' && approvalTokens &&
+      message.params.message.startsWith('Confirm independent review')) {
+      void send('Page.handleJavaScriptDialog', { accept: true });
     } else if (message.method === 'Fetch.requestPaused') {
       if (stateFault && message.params.request.url.includes('/road-crossing/state?')) {
         const fault = stateFault;
@@ -118,7 +122,39 @@ try {
     return round && predicate(round) ? round : null;
   }, 'committed round');
   await send('Page.enable'); await send('Network.enable'); await send('Runtime.enable');
-  await send('Network.setCookie', { name: process.env.ROAD_TEST_COOKIE_NAME || 'sat_access_token', value: token, url: origin, httpOnly: true });
+  const setAuthCookie = value => send('Network.setCookie', { name: process.env.ROAD_TEST_COOKIE_NAME || 'sat_access_token', value, url: origin, httpOnly: true });
+  if (approvalTokens) {
+    assert.equal(approvalTokens.length, 2);
+    const management = '[aria-label="Road Crossing ruleset management"]';
+    const findButton = label => `Array.from(document.querySelectorAll(${JSON.stringify(`${management} button`)})).find(button=>button.innerText.trim()===${JSON.stringify(label)})`;
+    const openManagement = async adminToken => {
+      await setAuthCookie(adminToken);
+      await send('Page.navigate', { url: `${origin}/admin` });
+      await until(() => evaluate('Array.from(document.querySelectorAll("button")).some(button=>button.innerText.trim()==="Road Crossing")'), 'admin console navigation');
+      await evaluate('Array.from(document.querySelectorAll("button")).find(button=>button.innerText.trim()==="Road Crossing").click()');
+      await until(async () => (await text(management)).includes('road-crossing-easy-v1'), 'stored Easy ruleset');
+    };
+    const fillReason = async reason => {
+      await evaluate('document.querySelector("#road-approval-reason").focus()');
+      await send('Input.insertText', { text: reason });
+    };
+    await openManagement(approvalTokens[0]);
+    assert.match(await text(management), /LOCKED/);
+    await fillReason('Local test submission for independent review');
+    await until(() => evaluate(`!!${findButton('Submit for independent review')} && !${findButton('Submit for independent review')}.disabled`), 'submit enabled');
+    await evaluate(`${findButton('Submit for independent review')}.click()`);
+    await until(async () => (await text(management)).includes('PENDING_APPROVAL') && (await text(management)).includes('Awaiting an independent administrator'), 'submitted and blocked from self-approval');
+    assert.equal(await evaluate(`!!${findButton('Approve reviewed ruleset')}`), false);
+    await openManagement(approvalTokens[1]);
+    await until(() => evaluate(`!!${findButton('Approve reviewed ruleset')}`), 'independent approval button');
+    await fillReason('Local independent review and approval');
+    await until(() => evaluate(`!${findButton('Approve reviewed ruleset')}.disabled`), 'approval enabled');
+    await evaluate(`${findButton('Approve reviewed ruleset')}.click()`);
+    await until(async () => (await text(management)).includes('The server confirms Pay Mode is available for eligible users.'), 'server confirms authorized activation');
+    await evaluate("localStorage.removeItem('7e_user')");
+    console.log('PASS admin console submission, independent approval, and server-confirmed Pay Mode activation');
+  }
+  await setAuthCookie(token);
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   const free = process.env.ROAD_TEST_MODE === 'free';
   await send('Page.navigate', { url: `${origin}/${free ? 'games' : 'road-crossing'}` });

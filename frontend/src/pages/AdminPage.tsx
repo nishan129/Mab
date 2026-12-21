@@ -3,8 +3,9 @@ import { Activity, ArrowDownLeft, ArrowUpRight, BadgeIndianRupee, BarChart3, Che
 import { adminService, AdminDepositItem, AdminPaymentMethod, AdminPaymentMethodInput, AdminPaymentMethodType, AdminTransactionItem, AdminUserItem, AdminWithdrawalItem, MarketAnalysisReport } from '../services/adminService';
 import { SystemStats } from '../types';
 import { wsService } from '../services/websocketService';
+import { RoadCrossingAdminPanel } from './RoadCrossingAdminPanel';
 
-type Section = 'Overview' | 'Users' | 'Payment Methods' | 'Payments' | 'Transactions' | 'Market Analysis';
+type Section = 'Overview' | 'Users' | 'Payment Methods' | 'Payments' | 'Transactions' | 'Market Analysis' | 'Road Crossing';
 const money = (n?: number) => `₹${Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const dateTime = (v?: string) => v ? new Date(v).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : '—';
 const ageLabel = (v?: string) => {
@@ -23,6 +24,7 @@ const inputClass = 'w-full rounded-xl border border-[var(--casino-border)] bg-[v
 
 export const AdminPage: React.FC = () => {
   const [section, setSection] = useState<Section>('Overview');
+  const [roadRefresh, setRoadRefresh] = useState(0);
   const [stats, setStats] = useState<SystemStats | null>(null);
   const [users, setUsers] = useState<AdminUserItem[]>([]);
   const [deposits, setDeposits] = useState<AdminDepositItem[]>([]);
@@ -88,7 +90,7 @@ export const AdminPage: React.FC = () => {
     return () => window.removeEventListener('admin-utr-submitted', onUtrSubmitted);
   }, [loadOverview, loadPayments]);
 
-  const refresh = async () => { try { await Promise.all([loadOverview(), section === 'Users' ? loadUsers() : Promise.resolve(), section === 'Payment Methods' ? loadPaymentMethods() : Promise.resolve(), section === 'Payments' ? loadPayments() : Promise.resolve(), section === 'Transactions' ? loadTransactions() : Promise.resolve(), section === 'Market Analysis' ? loadMarketReport() : Promise.resolve()]); setNotice('Data refreshed'); } catch (e: any) { setNotice(e.message || 'Refresh failed'); } };
+  const refresh = async () => { if (section === 'Road Crossing') { setRoadRefresh(version => version + 1); return; } try { await Promise.all([loadOverview(), section === 'Users' ? loadUsers() : Promise.resolve(), section === 'Payment Methods' ? loadPaymentMethods() : Promise.resolve(), section === 'Payments' ? loadPayments() : Promise.resolve(), section === 'Transactions' ? loadTransactions() : Promise.resolve(), section === 'Market Analysis' ? loadMarketReport() : Promise.resolve()]); setNotice('Data refreshed'); } catch (e: any) { setNotice(e.message || 'Refresh failed'); } };
   const savePaymentMethod = async (input: AdminPaymentMethodInput) => {
     try {
       if (editingPaymentMethod) await adminService.updatePaymentMethod(editingPaymentMethod.id, input);
@@ -179,7 +181,7 @@ export const AdminPage: React.FC = () => {
   const viewWithdrawal = async (w: AdminWithdrawalItem) => { try { setSelectedWithdrawal(await adminService.getWithdrawal(w.orderId)); } catch (e: any) { setNotice(e.message || 'Could not load withdrawal details'); } };
 
   const nav: { name: Section; icon: React.ElementType }[] = [
-    { name: 'Overview', icon: LayoutDashboard }, { name: 'Users', icon: Users }, { name: 'Payment Methods', icon: CreditCard }, { name: 'Payments', icon: BadgeIndianRupee }, { name: 'Transactions', icon: Activity }, { name: 'Market Analysis', icon: BarChart3 },
+    { name: 'Overview', icon: LayoutDashboard }, { name: 'Users', icon: Users }, { name: 'Payment Methods', icon: CreditCard }, { name: 'Payments', icon: BadgeIndianRupee }, { name: 'Transactions', icon: Activity }, { name: 'Market Analysis', icon: BarChart3 }, { name: 'Road Crossing', icon: ShieldCheck },
   ];
   const cards = useMemo(() => [
     ['Registered users', stats?.totalUsers, Users, 'text-amber-300'], ['Active users', stats?.activeUsers, UserRound, 'text-emerald-300'], ['Inactive users', stats?.inactiveUsers, ShieldCheck, 'text-amber-300'],
@@ -203,6 +205,7 @@ export const AdminPage: React.FC = () => {
         </header>
         {notice && <div className="mb-5 flex items-start justify-between gap-3 rounded-xl border border-amber-300/20 bg-amber-300/5 px-4 py-3 text-xs text-amber-100"><span className="min-w-0 break-words">{notice}</span><button className="grid min-h-11 min-w-11 shrink-0 place-items-center" aria-label="Dismiss notice" onClick={() => setNotice('')}><X className="h-4 w-4" /></button></div>}
 
+        {section === 'Road Crossing' && <RoadCrossingAdminPanel refreshVersion={roadRefresh} />}
         {section === 'Overview' && <div className="space-y-6">
           <section className="grid grid-cols-2 gap-3 xl:grid-cols-3">{cards.map(([label, value, Icon, color]) => <div key={label} className={`${panel} p-4 sm:p-5`}><div className="flex items-center justify-between"><span className="text-[11px] font-bold text-slate-400">{label}</span><Icon className={`h-4 w-4 ${color}`} /></div><div className="mt-3 text-xl font-black tabular-nums sm:text-2xl">{value ?? '—'}</div></div>)}</section>
           <section className="grid gap-5 xl:grid-cols-[1fr_1.25fr]"><div className={`${panel} overflow-hidden`}><div className="flex items-center justify-between border-b border-[var(--casino-border)] p-4"><div><h2 className="font-extrabold">Recent registrations</h2><p className="mt-1 text-[10px] text-slate-500">Latest accounts from the database</p></div><button onClick={() => setSection('Users')} className="text-xs font-bold text-amber-300">View users</button></div><div className="divide-y divide-[#202b3c]">{recentUsers.map((u) => <button onClick={() => openUser(u.id)} key={u.id} className="flex w-full items-center gap-3 p-4 text-left hover:bg-white/[.02]"><div className="grid h-9 w-9 place-items-center rounded-xl bg-amber-300/10 text-xs font-black text-amber-200">{(u.nickName || u.nickname || 'U').slice(0, 1).toUpperCase()}</div><div className="min-w-0 flex-1"><p className="truncate text-xs font-bold">{u.nickName || u.nickname || `User #${u.id}`}</p><p className="mt-1 text-[10px] text-slate-500">#{u.id} · {u.mobile || u.email || 'No contact'}</p></div><span className="text-[10px] text-slate-500">{dateTime(u.createdAt)}</span></button>)}</div></div>

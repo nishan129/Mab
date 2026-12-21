@@ -108,6 +108,27 @@ export interface RoadHistory {
   hasMore: boolean;
 }
 
+export interface RoadAdminRuleset {
+  id: string;
+  difficulty: string;
+  version: number;
+  hash: string;
+  status: 'DRAFT' | 'PENDING_APPROVAL' | 'ACTIVE' | 'PAUSED' | 'RETIRED';
+  submittedBy: number | null;
+  approvedBy: number | null;
+  submittedAt: string | null;
+  approvedAt: string | null;
+  terms: Record<string, unknown>;
+}
+
+export interface RoadAdminStatus {
+  gameStatus: string | null;
+  wageringConfigured: boolean;
+  wageringEnabled: boolean;
+  availabilityReason: string | null;
+  rulesets: RoadAdminRuleset[];
+}
+
 async function request<T>(path: string, options: RequestInit): Promise<T> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 15000);
@@ -123,6 +144,13 @@ const post = <T>(path: string, body: unknown, key: string) => request<T>(path, {
 });
 
 export const roadCrossingService = {
+  adminStatus: () => get<RoadAdminStatus>('/admin/rulesets'),
+  submitRuleset: (id: string, reason: string) => request<{ status: string }>(`/admin/rulesets/${encodeURIComponent(id)}/submit`, {
+    method: 'POST', body: JSON.stringify({ reason }),
+  }),
+  approveRuleset: (id: string, reason: string) => request<{ status: string }>(`/admin/rulesets/${encodeURIComponent(id)}/approve`, {
+    method: 'POST', body: JSON.stringify({ reason }),
+  }),
   config: (mode: RoadMode) => get<RoadConfig>(`/config?mode=${mode}`),
   state: (mode: RoadMode) => get<RoadState>(`/state?mode=${mode}`),
   commitment: (difficulty: string, key: string) => post<RoadCommitment>('/commitments', { difficulty }, key),

@@ -38,6 +38,9 @@ def main() -> None:
     settings.ENVIRONMENT = 'testing'
     settings.AUTH_COOKIE_SECURE = False
     free_play = '--free' in sys.argv
+    approval_ui = '--admin-approval' in sys.argv
+    if free_play and approval_ui:
+        raise RuntimeError('Admin approval UI verification requires paid-mode test configuration.')
     # Enter through Free Play in both tests, then exercise the mode switch.
     settings.ROAD_CROSSING_FREE_PLAY_ENABLED = True
     settings.ROAD_CROSSING_WAGERING_ENABLED = not free_play
@@ -54,7 +57,7 @@ def main() -> None:
     from app.models.user import User
     from app.models.wallet import Wallet
     from app.services.game_service import GameService
-    from app.services.road_crossing_service import ensure_default_ruleset, submit_ruleset, approve_ruleset
+    from app.services.road_crossing_service import ensure_default_ruleset, submit_ruleset, approve_ruleset, pause_wagering
     from app.core.security import create_access_token
     from app.workers.outbox_relay import publish_one
     from fastapi.staticfiles import StaticFiles
@@ -73,6 +76,7 @@ def main() -> None:
 
     @app.get('/road-crossing', include_in_schema=False)
     @app.get('/games', include_in_schema=False)
+    @app.get('/admin', include_in_schema=False)
     def road_page():
         return FileResponse(dist / 'index.html')
 
@@ -87,7 +91,13 @@ def main() -> None:
         db.add(Wallet(user_id=player.id, cash_balance=Decimal('1000.00'), bonus_balance=Decimal('110.00')))
         db.commit()
         game = db.get(Game, 'road_crossing')
-        if not free_play and (ruleset.status != 'ACTIVE' or game.status != 'ACTIVE'):
+        if approval_ui:
+            if ruleset.status == 'ACTIVE':
+                pause_wagering(db, admin_id=admins[0].id, reason='Local approval interface regression test')
+            if ruleset.status == 'PENDING_APPROVAL':
+                raise RuntimeError('Run the approval interface test with a draft or paused local test ruleset.')
+            env['ROAD_TEST_ADMIN_TOKENS'] = ','.join(create_access_token(admin.id) for admin in admins)
+        elif not free_play and (ruleset.status != 'ACTIVE' or game.status != 'ACTIVE'):
             if ruleset.status != 'PENDING_APPROVAL':
                 submit_ruleset(db, ruleset_id=ruleset.id, admin_id=admins[0].id, reason='Local browser smoke test')
             approve_ruleset(db, ruleset_id=ruleset.id, admin_id=admins[1].id, reason='Local browser smoke test')
