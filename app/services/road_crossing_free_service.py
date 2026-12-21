@@ -13,11 +13,18 @@ from app.config import settings
 from app.models.road_crossing import RoadAction, RoadRound
 from app.models.user import User
 from app.services.road_crossing_rng import create_commitment, create_free_result_receipt, decrypt_seed, lane_result, verify_receipt
-from app.services.road_crossing_rules import FREE_RULESET_ID, FREE_RULESET_HASH, FREE_TERMS, public_terms
+from app.services.road_crossing_rules import FREE_RULESET_ID, FREE_TERMS, public_terms, valid_free_ruleset
 from app.services.road_crossing_service import (COMMITMENT_TTL, HARD_ROUND_TTL, ROUND_TTL, _action, _active,
-    _error, _event, _replay_actions, _round_query, _utcnow, current_round, ensure_free_ruleset)
+    _error, _event, _replay_actions, _round_query, _utcnow, current_round, ensure_free_ruleset, FreeRoadRulesetMismatch)
 
 logger = logging.getLogger(__name__)
+
+
+def _free_ruleset(session: Session):
+    try:
+        return ensure_free_ruleset(session)
+    except FreeRoadRulesetMismatch:
+        _error(503, 'Free Play ruleset validation failed. Please contact support.', 'ROAD_FREE_RULESET_INVALID')
 
 
 def free_snapshot(row: RoadRound) -> dict:
@@ -42,15 +49,16 @@ def free_snapshot(row: RoadRound) -> dict:
 
 
 def config_view(session: Session) -> dict:
-    rules = ensure_free_ruleset(session)
+    rules = _free_ruleset(session)
     enabled = settings.ROAD_CROSSING_FREE_PLAY_ENABLED
     return {'gameId': 'road_crossing', 'mode': 'FREE_PLAY', 'currency': None, 'available': enabled,
         'freePlayEnabled': enabled, 'wageringEnabled': False, 'availabilityReason': None if enabled else 'Free play is unavailable.',
         'serverTime': _utcnow().isoformat() + 'Z', 'ruleset': {'id': rules.id, 'hash': rules.rules_hash,
-            'approvalStatus': 'FREE_PLAY', **public_terms(rules.terms)}}
+            'approvalStatus': 'FREE_PLAY', **public_terms(FREE_TERMS)}}
 
 
 def state_view(session: Session, user_id: int) -> dict:
+    _free_ruleset(session)
     active = current_round(session, user_id)
     blocked = active is not None and active.ruleset_id != FREE_RULESET_ID
     recent = session.scalars(select(RoadRound).options(selectinload(RoadRound.ruleset)).where(
@@ -76,7 +84,7 @@ def _assert_free(row: RoadRound) -> None:
     if (row.ruleset_id != FREE_RULESET_ID or row.stake_minor is not None or row.bet_id is not None
             or row.wallet_hold_id is not None or row.gross_offered_minor is not None or row.gross_paid_minor is not None
             or row.net_result_minor is not None or row.refund_minor != 0
-            or row.ruleset.rules_hash != FREE_RULESET_HASH or row.ruleset.terms != FREE_TERMS):
+            or not valid_free_ruleset(row.ruleset)):
         _error(409, 'The arcade round has inconsistent data.', 'ROAD_FREE_ROUND_INVALID')
 
 
@@ -90,7 +98,7 @@ def _owned(session: Session, user_id: int, round_id: str) -> RoadRound:
 
 def commitment(session: Session, user_id: int) -> dict:
     _available()
-    rules = ensure_free_ruleset(session)
+    rules = _free_ruleset(session)
     session.execute(select(User.id).where(User.id == user_id).with_for_update()).scalar_one()
     current = _active(session, user_id)
     if current and current.ruleset_id != FREE_RULESET_ID:
@@ -122,7 +130,7 @@ def _commitment_view(row: RoadRound) -> dict:
 def play(session: Session, user_id: int, round_id: str, expected_version: int, rules_hash: str, client_seed: str) -> dict:
     _available()
     row = _owned(session, user_id, round_id)
-    if row.status != 'COMMITTED' or row.version != expected_version or rules_hash != FREE_RULESET_HASH:
+    if row.status != 'COMMITTED' or row.version != expected_version or rules_hash != row.ruleset.rules_hash:
         _error(409, 'The arcade round changed. Refresh before playing.', 'ROAD_VERSION_CONFLICT')
     if row.expires_at is None or row.expires_at <= _utcnow():
         _error(409, 'The commitment expired. Start again.', 'ROAD_COMMITMENT_EXPIRED')

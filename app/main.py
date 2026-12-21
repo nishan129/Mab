@@ -75,8 +75,13 @@ async def lifespan(app: FastAPI):
         seed_started = time.perf_counter()
         with SessionLocal() as db:
             GameService.ensure_internal_game_catalog(db)
-            from app.services.road_crossing_service import ensure_default_ruleset
-            ensure_default_ruleset(db)
+            from app.services.road_crossing_service import FreeRoadRulesetMismatch, ensure_default_ruleset
+            try:
+                ensure_default_ruleset(db)
+            except FreeRoadRulesetMismatch:
+                # A corrupt free-only ruleset must not prevent the rest of the
+                # API from starting. Free commands continue to reject it.
+                logger.exception("startup.road_crossing_free_ruleset_invalid")
             db.commit()
         logger.info("startup.catalog_seed duration_ms=%.1f", (time.perf_counter() - seed_started) * 1000)
     await ws_manager.start()

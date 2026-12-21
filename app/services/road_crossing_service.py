@@ -28,7 +28,8 @@ from app.services.game_service import GameService
 from app.services.road_crossing_rng import (create_commitment as make_commitment, create_result_receipt,
     decrypt_seed, lane_result, public_key_info, verify_receipt)
 from app.services.road_crossing_rules import (MULTIPLIERS_BPS, PROBABILITY_SCALE, RULESET_HASH,
-    RULESET_ID, SURVIVAL_THRESHOLDS, TERMS, FREE_RULESET_ID, FREE_RULESET_HASH, FREE_TERMS, gross_payout_minor, public_terms)
+    RULESET_ID, SURVIVAL_THRESHOLDS, TERMS, FREE_RULESET_ID, FREE_RULESET_HASH, FREE_TERMS, gross_payout_minor, public_terms,
+    valid_free_ruleset)
 from app.services.wallet_ledger_service import WalletLedgerService
 from app.services.runtime_cache import get_json, set_json
 
@@ -36,6 +37,10 @@ logger = logging.getLogger("sat_gaming.road_crossing")
 ROUND_TTL = timedelta(minutes=5)
 HARD_ROUND_TTL = timedelta(minutes=30)
 COMMITMENT_TTL = timedelta(minutes=2)
+
+
+class FreeRoadRulesetMismatch(RuntimeError):
+    """The stored free ruleset does not match a supported immutable version."""
 
 
 def _utcnow() -> datetime:
@@ -75,8 +80,8 @@ def ensure_free_ruleset(session: Session) -> RoadRuleset:
             row = session.get(RoadRuleset, FREE_RULESET_ID)
             if row is None:
                 raise
-    if row.rules_hash != FREE_RULESET_HASH or row.terms != FREE_TERMS:
-        raise RuntimeError("Free Road Crossing ruleset does not match the pinned rules")
+    if not valid_free_ruleset(row):
+        raise FreeRoadRulesetMismatch("Free Road Crossing ruleset does not match the pinned rules")
     return row
 
 

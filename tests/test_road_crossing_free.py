@@ -1,5 +1,8 @@
 from datetime import datetime, timedelta
 from decimal import Decimal
+import hashlib
+import json
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -10,11 +13,11 @@ from app.core.security import create_access_token
 from app.models.betting import Bet
 from app.models.game import Game
 from app.models.outbox import OutboxEvent
-from app.models.road_crossing import RoadRound
+from app.models.road_crossing import RoadRound, RoadRuleset
 from app.models.user import User
 from app.models.wallet import Wallet, WalletHold, WalletLedger
 from app.services.road_crossing_rng import verify_receipt
-from app.services.road_crossing_rules import FREE_RULESET_ID
+from app.services.road_crossing_rules import FREE_RULESET_ID, FREE_TERMS
 
 ROOT = '/api/v1/road-crossing'
 
@@ -61,14 +64,22 @@ def assert_no_money(db_session, user_id):
     assert not any(event.event_type == 'ROAD_CROSSING_WALLET' for event in db_session.scalars(select(OutboxEvent)).all())
 
 
-def test_free_lobby_round_score_proof_replay_and_wallet_isolation(client, db_session, arcade_player):
+@pytest.mark.parametrize('legacy_metadata', [False, True])
+def test_free_lobby_round_score_proof_replay_and_wallet_isolation(client, db_session, arcade_player, legacy_metadata):
     user_id, headers = arcade_player
+    rules = db_session.get(RoadRuleset, FREE_RULESET_ID)
+    if legacy_metadata:
+        rules.terms = {**FREE_TERMS, 'mode': 'PAY', 'difficulty': 'easy'}
+        rules.rules_hash = hashlib.sha256(json.dumps(rules.terms, sort_keys=True, separators=(',', ':')).encode('ascii')).hexdigest()
+        db_session.commit()
+    stored_hash = rules.rules_hash
     catalog = client.post('/api/get/game/list', json={'category': 'CRASH'}).json()['data']['games']
     card = next(item for item in catalog if item['gameId'] == 'road_crossing')
     assert card['playMode'] == 'FREE_PLAY' and card['minBet'] == card['maxBet'] == 0
     config = client.get(ROOT + '/config', headers=headers).json()['data']
     assert config['freePlayEnabled'] and not config['wageringEnabled']
-    assert config['ruleset']['mode'] == 'FREE_PLAY' and 'minimum_stake_minor' not in config['ruleset']
+    assert config['ruleset']['mode'] == 'FREE_PLAY' and config['ruleset']['difficulty'] == 'free'
+    assert config['ruleset']['hash'] == stored_hash and 'minimum_stake_minor' not in config['ruleset']
     assert command(client, '/commitments', headers, {'difficulty': 'easy'}).json()['status'] == 503
     active = begin(client, headers)
     assert active['status'] == 'ACTIVE' and active['score'] == 0 and active['availableCashMinor'] is None
@@ -89,11 +100,49 @@ def test_free_lobby_round_score_proof_replay_and_wallet_isolation(client, db_ses
     receipt = client.get(f"{ROOT}/rounds/{result['roundId']}/proof", headers=headers).json()['data']
     verified = verify_receipt(receipt)
     assert verified['mode'] == 'FREE_PLAY' and verified['score'] == result['score']
+    assert verified['rules_hash'] == stored_hash
+    assert hashlib.sha256(json.dumps(verified['rules'], sort_keys=True, separators=(',', ':')).encode('ascii')).hexdigest() == stored_hash
     assert 'stake_minor' not in verified and 'gross_paid_minor' not in verified
     state = client.get(ROOT + '/state', headers=headers).json()['data']
     assert state['bestScore'] == result['score'] and state['cashBalanceMinor'] is None
     history = client.get(ROOT + '/history', headers=headers).json()['data']
     assert history['items'][0]['roundId'] == result['roundId']
+    assert_no_money(db_session, user_id)
+
+
+@pytest.mark.parametrize('legacy_metadata', [True, False])
+def test_startup_with_existing_free_ruleset(client, db_session, arcade_player, monkeypatch, legacy_metadata):
+    from app import main
+
+    user_id, headers = arcade_player
+    rule = db_session.get(RoadRuleset, FREE_RULESET_ID)
+    rule.terms = {**FREE_TERMS, 'mode': 'PAY', 'difficulty': 'easy'} if legacy_metadata else {
+        **FREE_TERMS, 'lane_scores': [2] * FREE_TERMS['lane_count']}
+    rule.rules_hash = hashlib.sha256(json.dumps(rule.terms, sort_keys=True, separators=(',', ':')).encode('ascii')).hexdigest()
+    stored_hash = rule.rules_hash
+    db_session.commit()
+
+    monkeypatch.setattr(settings, 'TESTING', False)
+    monkeypatch.setattr(settings, 'ENABLE_BACKGROUND_CLOCK', False)
+    monkeypatch.setattr(main, 'aviator_engine_mode', lambda: 'off')
+    monkeypatch.setattr(main, 'verify_database_ready', lambda: None)
+    monkeypatch.setattr(main, 'ws_manager', AsyncMock())
+    monkeypatch.setattr(main, 'start_exchange_redis_fanout', AsyncMock())
+    monkeypatch.setattr(main, 'stop_exchange_redis_fanout', AsyncMock())
+
+    with client:
+        assert client.get('/health').status_code == 200
+        config = client.get(ROOT + '/config?mode=FREE_PLAY', headers=headers).json()
+        if legacy_metadata:
+            assert config['data']['freePlayEnabled'] and config['data']['ruleset']['hash'] == stored_hash
+        else:
+            assert config['messageCode'] == 'ROAD_FREE_RULESET_INVALID'
+            assert client.get(ROOT + '/state?mode=FREE_PLAY', headers=headers).json()['messageCode'] == 'ROAD_FREE_RULESET_INVALID'
+            assert command(client, '/free/commitments', headers, {'difficulty': 'free'}).json()['messageCode'] == 'ROAD_FREE_RULESET_INVALID'
+        paid = client.get(ROOT + '/config?mode=PAY', headers=headers).json()['data']
+        assert not paid['wageringEnabled']
+    db_session.expire_all()
+    assert db_session.get(RoadRuleset, FREE_RULESET_ID).rules_hash == stored_hash
     assert_no_money(db_session, user_id)
 
 

@@ -38,6 +38,19 @@ FREE_TERMS = {
 }
 FREE_RULESET_HASH = hashlib.sha256(json.dumps(FREE_TERMS, sort_keys=True, separators=(",", ":")).encode("ascii")).hexdigest()
 
+# A previously deployed version used these two incorrect display labels while
+# retaining the same free-only mechanics. Keep its exact hash recognizable so
+# existing commitments and signed receipts remain verifiable.
+LEGACY_FREE_TERMS = {**FREE_TERMS, "mode": "PAY", "difficulty": "easy"}
+LEGACY_FREE_RULESET_HASH = hashlib.sha256(json.dumps(LEGACY_FREE_TERMS,
+    sort_keys=True, separators=(",", ":")).encode("ascii")).hexdigest()
+
+
+def valid_free_ruleset(ruleset) -> bool:
+    return (ruleset.id == FREE_RULESET_ID and ruleset.difficulty == "free" and ruleset.version == 1
+        and ((ruleset.rules_hash == FREE_RULESET_HASH and ruleset.terms == FREE_TERMS)
+             or (ruleset.rules_hash == LEGACY_FREE_RULESET_HASH and ruleset.terms == LEGACY_FREE_TERMS)))
+
 
 def gross_payout_minor(stake_minor: int, multiplier_bps: int) -> int:
     return stake_minor * multiplier_bps // 10_000
