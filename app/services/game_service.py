@@ -30,6 +30,32 @@ class GameService:
         with cls._cache_lock:
             cls._cache.clear()
 
+    @staticmethod
+    def ensure_road_crossing_game(session: Session) -> tuple[Game, bool]:
+        """Ensure the catalog entry exists without overriding an operator pause."""
+        desired = {"name": "Road Crossing", "provider": "INTERNAL", "category": "CRASH",
+            "is_hot": False, "is_new": True, "min_bet": 10, "max_bet": 1000,
+            "rtp": 95.5}
+        game = session.get(Game, "road_crossing")
+        created = False
+        if game is None:
+            game = Game(id="road_crossing", icon_url="/images/games/road-crossing.svg",
+                status="PAUSED", **desired)
+            try:
+                with session.begin_nested():
+                    session.add(game)
+                    session.flush()
+                created = True
+            except IntegrityError:
+                game = session.get(Game, "road_crossing")
+                if game is None:
+                    raise
+        for field, value in desired.items():
+            setattr(game, field, value)
+        if not game.icon_url:
+            game.icon_url = "/images/games/road-crossing.svg"
+        return game, created
+
     @classmethod
     def ensure_internal_game_catalog(cls, session: Session) -> int:
         """Upsert the complete internal lottery catalog without deleting existing rows."""
@@ -79,27 +105,8 @@ class GameService:
                     game.icon_url = "/images/games/mini-roulette.svg"
                 continue
             if game_id == "road_crossing":
-                desired = {"name": "Road Crossing", "provider": "INTERNAL", "category": "CRASH",
-                    "is_hot": False, "is_new": True, "min_bet": 10, "max_bet": 1000,
-                    "rtp": 95.5}
-                game = session.get(Game, game_id)
-                if game is None:
-                    game = Game(id=game_id, icon_url="/images/games/road-crossing.svg",
-                        status="PAUSED", **desired)
-                    try:
-                        with session.begin_nested():
-                            session.add(game)
-                            session.flush()
-                        created += 1
-                    except IntegrityError:
-                        game = session.get(Game, game_id)
-                        if game is None:
-                            raise
-                # Preserve an operator's ACTIVE/PAUSED status across startup seeding.
-                for field, value in desired.items():
-                    setattr(game, field, value)
-                if not game.icon_url:
-                    game.icon_url = "/images/games/road-crossing.svg"
+                _, added = cls.ensure_road_crossing_game(session)
+                created += int(added)
                 continue
             minutes, seconds = divmod(duration, 60)
             cadence = f"{seconds} sec" if seconds else f"{minutes} min"

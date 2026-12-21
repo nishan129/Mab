@@ -321,3 +321,51 @@ def test_paid_rules_are_rechecked_before_hold(client, db_session, road_ready, ro
     assert _play(client, headers, commitment).json()["messageCode"] == "ROAD_WAGERING_PAUSED"
     assert db_session.scalar(select(WalletHold).where(WalletHold.user_id == road_player)) is None
 
+
+@pytest.mark.parametrize("catalog_missing", [False, True])
+def test_authorized_catalog_reactivation(client, db_session, road_ready, road_player, catalog_missing):
+    _activate(client, db_session)
+    game = db_session.get(Game, "road_crossing")
+    if catalog_missing:
+        db_session.delete(game)
+    else:
+        game.status = "PAUSED"
+    db_session.commit()
+
+    headers = _headers(road_player)
+    admins = [User(mobile=f"roadadmin{uuid4().hex[:10]}", role="ADMIN", status="ACTIVE") for _ in range(2)]
+    db_session.add_all(admins)
+    db_session.commit()
+    first, second = [_headers(admin.id) for admin in admins]
+    admin_root = ROOT + "/admin/rulesets"
+    action_path = admin_root + "/road-crossing-easy-v1"
+    body = {"reason": "Independent catalog reactivation test"}
+
+    config = client.get(ROOT + "/config?mode=PAY", headers=headers).json()["data"]
+    assert not config["wageringEnabled"]
+    assert config["availabilityReason"] == (
+        "Road Crossing is missing from the game catalog." if catalog_missing
+        else "Road Crossing Pay Mode is paused in the game catalog."
+    )
+    status = client.get(admin_root, headers=first).json()["data"]
+    assert status["gameStatus"] == (None if catalog_missing else "PAUSED")
+    assert status["wageringConfigured"] and not status["wageringEnabled"]
+    assert client.post(action_path + "/submit", headers=headers, json=body).json()["status"] == 403
+    assert client.post(action_path + "/submit", headers=first, json=body).json()["status"] == 200
+    assert client.post(action_path + "/approve", headers=first, json=body).json()["status"] == 409
+    assert client.post(ROOT + "/commitments", headers={**headers, "Idempotency-Key": uuid4().hex},
+                       json={"difficulty": "easy"}).json()["status"] == 503
+
+    assert client.post(action_path + "/approve", headers=second, json=body).json()["status"] == 200
+    status = client.get(admin_root, headers=second).json()["data"]
+    assert status["gameStatus"] == "ACTIVE" and status["wageringEnabled"]
+    headers, commitment = _create_round(client, road_player)
+    started = _play(client, headers, commitment).json()["data"]
+    assert started["status"] == "ACTIVE" and started["availableCashMinor"] == 90000
+
+    assert client.post(ROOT + "/admin/pause", headers=first, json=body).json()["status"] == 200
+    assert not client.get(ROOT + "/config?mode=PAY", headers=headers).json()["data"]["wageringEnabled"]
+    result = client.post(f"{ROOT}/rounds/{commitment['roundId']}/return",
+        headers={**headers, "Idempotency-Key": uuid4().hex}, json={"expected_version": started["version"]})
+    assert result.json()["data"]["availableCashMinor"] == 100000
+

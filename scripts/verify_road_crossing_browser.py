@@ -86,12 +86,11 @@ def main() -> None:
         db.add_all([*admins, player]); db.flush()
         db.add(Wallet(user_id=player.id, cash_balance=Decimal('1000.00')))
         db.commit()
-        if not free_play and ruleset.status != 'ACTIVE':
+        game = db.get(Game, 'road_crossing')
+        if not free_play and (ruleset.status != 'ACTIVE' or game.status != 'ACTIVE'):
             if ruleset.status != 'PENDING_APPROVAL':
                 submit_ruleset(db, ruleset_id=ruleset.id, admin_id=admins[0].id, reason='Local browser smoke test')
             approve_ruleset(db, ruleset_id=ruleset.id, admin_id=admins[1].id, reason='Local browser smoke test')
-        game = db.get(Game, 'road_crossing')
-        game.status = 'PAUSED' if free_play else 'ACTIVE'; db.commit()
         env['ROAD_TEST_ACCESS_TOKEN'] = create_access_token(player.id)
         env['ROAD_TEST_COOKIE_NAME'] = settings.AUTH_COOKIE_NAME
         env['ROAD_TEST_ORIGIN'] = origin

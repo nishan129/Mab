@@ -91,11 +91,13 @@ def _approved_rulesets():
 def paid_mode_availability(session: Session) -> tuple[bool, str | None]:
     if not settings.ROAD_CROSSING_WAGERING_ENABLED:
         return False, "Road Crossing wagering is paused."
-    game = session.get(Game, "road_crossing")
-    if game is None or game.status != "ACTIVE":
-        return False, "Road Crossing is unavailable."
     if session.scalar(_approved_rulesets().limit(1)) is None:
         return False, "An approved Road Crossing ruleset is not active."
+    game = session.get(Game, "road_crossing")
+    if game is None:
+        return False, "Road Crossing is missing from the game catalog."
+    if game.status != "ACTIVE":
+        return False, "Road Crossing Pay Mode is paused in the game catalog."
     return True, None
 
 
@@ -573,7 +575,11 @@ def submit_ruleset(session: Session, *, ruleset_id: str, admin_id: int, reason: 
     row = session.scalar(select(RoadRuleset).where(RoadRuleset.id == ruleset_id).with_for_update())
     if row is None or not reason.strip():
         _error(404 if row is None else 422, "Ruleset or approval reason is invalid.", "ROAD_RULESET_NOT_FOUND")
-    if row.status not in {"DRAFT", "PAUSED", "RETIRED"}:
+    # An approved ruleset can be submitted again when its catalog entry is
+    # missing or paused. Reactivation still needs an independent approval.
+    game = session.get(Game, "road_crossing")
+    catalog_inactive = game is None or game.status != "ACTIVE"
+    if row.status not in {"DRAFT", "PAUSED", "RETIRED"} and not (row.status == "ACTIVE" and catalog_inactive):
         _error(409, "Ruleset is not available for approval submission.", "ROAD_RULESET_STATE")
     row.status, row.submitted_by, row.submitted_at, row.approved_by, row.approved_at = "PENDING_APPROVAL", admin_id, _utcnow(), None, None
     session.add(AuditLog(admin_id=admin_id, action="ROAD_RULESET_SUBMITTED", target_type="ROAD_RULESET",
@@ -595,8 +601,9 @@ def approve_ruleset(session: Session, *, ruleset_id: str, admin_id: int, reason:
         active.status = "RETIRED"
     row.status, row.approved_by, row.approved_at = "ACTIVE", admin_id, _utcnow()
     game = session.get(Game, "road_crossing")
-    if game:
-        game.status = "ACTIVE"
+    if game is None:
+        game, _ = GameService.ensure_road_crossing_game(session)
+    game.status = "ACTIVE"
     session.add(AuditLog(admin_id=admin_id, action="ROAD_RULESET_APPROVED", target_type="ROAD_RULESET",
         target_id=row.id, details=f"{row.rules_hash}; {reason.strip()[:450]}"))
     session.commit()

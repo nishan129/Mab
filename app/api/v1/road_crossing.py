@@ -11,13 +11,14 @@ from app.config import settings
 from app.core.dependencies import get_current_admin, get_current_user
 from app.core.exceptions import AppException
 from app.database import get_db
+from app.models.game import Game
 from app.models.road_crossing import RoadAction, RoadResolution, RoadRound, RoadRuleset
 from app.models.user import User
 from app.schemas.common import success_response
 from app.services import road_crossing_free_service as arcade
 from app.services.road_crossing_rules import FREE_RULESET_ID
 from app.services.road_crossing_service import (approve_refund_resolution, approve_ruleset, cashout,
-    config_view, create_commitment, execute_command, game_state, history_page, live_wins, pause_wagering, play,
+    config_view, create_commitment, execute_command, game_state, history_page, live_wins, paid_mode_availability, pause_wagering, play,
     request_refund_resolution, return_stake, submit_ruleset, advance)
 
 def no_store(response: Response) -> None:
@@ -249,7 +250,12 @@ def recent_road_wins(mode: RoadMode | None = None, user: User = Depends(get_curr
 @router.get("/admin/rulesets")
 def admin_rulesets(user: User = Depends(get_current_admin), db: Session = Depends(get_db)):
     rows = db.scalars(select(RoadRuleset).order_by(RoadRuleset.created_at.desc())).all()
-    return success_response({"rulesets": [{"id": row.id, "difficulty": row.difficulty, "version": row.version,
+    game = db.get(Game, "road_crossing")
+    enabled, reason = paid_mode_availability(db)
+    return success_response({"gameStatus": game.status if game else None,
+        "wageringConfigured": settings.ROAD_CROSSING_WAGERING_ENABLED,
+        "wageringEnabled": enabled, "availabilityReason": reason,
+        "rulesets": [{"id": row.id, "difficulty": row.difficulty, "version": row.version,
         "hash": row.rules_hash, "status": row.status, "submittedBy": row.submitted_by,
         "approvedBy": row.approved_by, "terms": row.terms} for row in rows]})
 
