@@ -22,21 +22,33 @@ export function RecentBigWin({ wins, cards }: ResultsProps) {
   useEffect(() => {
     if (!isAuthenticated) return;
     const controller = new AbortController();
+    let refreshTimer: number;
     // The Aviator leaderboard can return its own unwrapped payload.
-    void fetch(resolveApiUrl('/api/aviator/top?period=day'), {
-      credentials: 'include', signal: controller.signal, cache: 'no-store',
-    }).then(async response => {
-      if (!response.ok) return;
-      const result = await response.json();
-      if (!controller.signal.aborted) setCashouts(dailyCashouts(result?.top ?? result?.data?.top));
-    }).catch(() => undefined);
-    return () => { controller.abort(); setCashouts([]); };
+    async function refreshCashouts() {
+      try {
+        if (!document.hidden) {
+          const response = await fetch(resolveApiUrl('/api/aviator/top?period=day'), {
+            credentials: 'include', signal: controller.signal, cache: 'no-store',
+          });
+          if (response.ok) {
+            const result = await response.json();
+            if (!controller.signal.aborted) setCashouts(dailyCashouts(result?.top ?? result?.data?.top));
+          }
+        }
+      } catch { /* Keep the last successful snapshot during a temporary network error. */ }
+      if (!controller.signal.aborted) refreshTimer = window.setTimeout(refreshCashouts, 15000);
+    }
+    void refreshCashouts();
+    return () => { controller.abort(); window.clearTimeout(refreshTimer); setCashouts([]); };
   }, [isAuthenticated]);
 
-  const highlights = isAuthenticated && cashouts.length ? cashouts : biggestWins(wins);
+  // The public stream is already ordered by settlement time. Keep it visible
+  // for all users, with real Aviator multipliers supplementing the live results.
+  const byId = new Map(biggestWins(wins).map(win => [win.id, win]));
+  const highlights = [...wins.map(win => byId.get(win.id)!), ...(isAuthenticated ? cashouts : [])];
   return <section className="cx-ui home-section">
-    <HomeRail title="Recent Big Win" icon={Trophy} className="home-wins" autoScroll>
-      {highlights.map(win => <article className="home-win" key={win.id}>
+    <HomeRail title="Recent Big Win" icon={Trophy} className="home-wins" autoScroll={highlights.length > 1}>
+      {highlights.map(win => <article className="home-win" key={win.id} data-win-id={win.id}>
         <WinImage game={win.gameName} cards={cards}/>
         <div><span>{win.gameName}</span>
           <strong>{win.multiplier ? win.multiplier + '×' : '₹' + rupees.format(win.amount!)}</strong>

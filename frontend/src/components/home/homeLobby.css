@@ -137,6 +137,21 @@
 }
 .home-win span { display: block; color: #cdcce1; font-size: 13px; overflow-wrap: anywhere; }
 .home-win strong { font-size: 19px; color: #ffe096; overflow-wrap: anywhere; }
+.home-wins .home-feed-cycle { display: flex; gap: var(--home-gap); }
+.home-wins .home-feed-cycle > * { flex: none; scroll-snap-align: start; }
+@media (prefers-reduced-motion: no-preference) {
+  .home-wins .home-track[data-live-feed=true] {
+    scroll-snap-type: none;
+    scroll-behavior: auto;
+    overflow-anchor: none;
+  }
+  .home-wins .home-feed-cycle { min-width: 100%; }
+  .home-wins .home-feed-cycle .home-win { animation: home-win-enter .35s ease-out both; }
+  @keyframes home-win-enter { from { opacity: 0; } to { opacity: 1; } }
+}
+@media (prefers-reduced-motion: reduce) {
+  .home-wins .home-feed-cycle[aria-hidden=true] { display: none; }
+}
 .home-activity { overflow: hidden; }
 .home-activity table { width: 100%; table-layout: fixed; text-align: left; font-size: clamp(12px, 2vw, 15px); }
 .home-activity :is(td,th) { padding: 10px clamp(6px, 1.75vw, 20px); overflow-wrap: anywhere; }
