@@ -3,6 +3,7 @@ import { List } from 'lucide-react';
 import { GameItem } from '../../types';
 import { LotteryHistoryItem, LotteryPeriod } from '../../services/lotteryService';
 import { useCountdown } from './useLotteryRound';
+import { useLotteryCountdownSound } from './useLotteryCountdownSound';
 import { DICE_PIPS, DIGITS, EMPTY_3, EMPTY_5, Family, ResultPayload, gameDurationLabel, pad2, shortGameName } from './lotteryTypes';
 
 /* ───────────── game picker & round ───────────── */
@@ -281,58 +282,7 @@ export const RoundSection = memo(function RoundSection({ period, loading, family
   const secondsLeft = useCountdown(period?.periodEnd, period?.issueNumber, period?.serverTimeOffset);
   const urgent = secondsLeft >= 1 && secondsLeft <= 5;
   const rolling = useDrawMotion(family === 'WinGo' ? null : period, urgent, payload);
-  const periodDeadline = (period?.periodEnd ?? 0) - (period?.serverTimeOffset ?? 0);
-  const deadline = useRef(periodDeadline);
-  const gameType = period?.gameType;
-  const issueNumber = period?.issueNumber;
-  const countdownSound = useRef<HTMLAudioElement | null>(null);
-
-  useEffect(() => {
-    deadline.current = periodDeadline;
-  }, [periodDeadline]);
-
-  useEffect(() => {
-    const sound = new Audio('/sounds/countdown.mp3');
-    sound.preload = 'auto';
-    countdownSound.current = sound;
-    return () => {
-      sound.pause();
-      countdownSound.current = null;
-    };
-  }, []);
-
-  useEffect(() => {
-    const sound = countdownSound.current;
-    if (!sound || !urgent || !issueNumber || !gameType || !/^(wingo|k3|5d)_/.test(gameType)) return;
-
-    sound.currentTime = 0;
-    let starting = false;
-    const play = () => {
-      const remaining = (deadline.current - Date.now()) / 1000;
-      if (document.visibilityState !== 'visible' || remaining <= 0 || remaining > 5
-        || starting || !sound.paused || sound.ended) return;
-
-      // Join the five-second countdown at its current position if opened late.
-      sound.currentTime = 5 - remaining;
-      starting = true;
-      void sound.play().catch(() => undefined).finally(() => { starting = false; });
-    };
-    const visibilityChanged = () => {
-      if (document.visibilityState === 'visible') play();
-      else sound.pause();
-    };
-    play();
-    // Browsers may require a user gesture before allowing audible playback.
-    document.addEventListener('pointerdown', play);
-    document.addEventListener('keydown', play);
-    document.addEventListener('visibilitychange', visibilityChanged);
-    return () => {
-      sound.pause();
-      document.removeEventListener('pointerdown', play);
-      document.removeEventListener('keydown', play);
-      document.removeEventListener('visibilitychange', visibilityChanged);
-    };
-  }, [urgent, gameType, issueNumber]);
+  useLotteryCountdownSound(period, secondsLeft);
 
   return (
     <>
