@@ -36,6 +36,7 @@ def get_account_info(
 
     data = {
         "userId": user.id,
+        "user_id": str(user.user_id),
         "mobile": user.mobile,
         "email": user.email,
         "nickName": user.nickname or f"Player_{user.id}",

@@ -222,6 +222,7 @@ class AuthService:
             acn="TOKEN_NAME",
             acv=token,
             userId=user.id,
+            user_id=str(user.user_id),
             role=user.role,
             aid=str(user.agent_id) if user.agent_id else None,
             paid=str(user.parent_agent_id) if user.parent_agent_id else None,
@@ -248,9 +249,14 @@ class AuthService:
         inviter_id = None
         if req.referrer:
             try:
-                inviter_id = session.execute(select(User.id).where(User.id == int(req.referrer))).scalar_one_or_none()
+                public_id = uuid.UUID(req.referrer)
             except (ValueError, TypeError):
-                inviter_id = None
+                try:
+                    inviter_id = session.execute(select(User.id).where(User.id == int(req.referrer))).scalar_one_or_none()
+                except (ValueError, TypeError):
+                    inviter_id = None
+            else:
+                inviter_id = session.execute(select(User.id).where(User.user_id == public_id)).scalar_one_or_none()
 
         user = User(
             mobile=phone,
@@ -276,7 +282,7 @@ class AuthService:
             session.rollback()
             raise AppException(status=409, message="An account with this mobile number already exists. Please sign in.", message_code="ERR_ACCOUNT_EXISTS") from None
 
-        return {"userId": user.id, "mobile": phone}
+        return {"userId": user.id, "user_id": str(user.user_id), "mobile": phone}
 
     @classmethod
     def phone_login(cls, session: Session, req: PhoneLoginRequest, client_ip: str = "127.0.0.1") -> AuthResponseData:

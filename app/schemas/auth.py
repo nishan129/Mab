@@ -67,6 +67,7 @@ class AuthResponseData(BaseModel):
     acn: str = "TOKEN_NAME"
     acv: str
     userId: int
+    user_id: str
     role: str = "PLAYER"
     aid: Optional[str] = None
     paid: Optional[str] = None

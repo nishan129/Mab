@@ -1,6 +1,7 @@
 from datetime import datetime
 from typing import List, Dict, Any, Optional
 import secrets
+from uuid import UUID
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy import select, func, or_
 from sqlalchemy.exc import IntegrityError
@@ -152,6 +153,11 @@ class AdminService:
                 clauses = [User.mobile.ilike(f"%{term}%"), User.nickname.ilike(f"%{term}%")]
                 if term.isdigit():
                     clauses.append(User.id == int(term))
+                else:
+                    try:
+                        clauses.append(User.user_id == UUID(term))
+                    except ValueError:
+                        pass
                 filters.append(or_(*clauses))
         if status and status.upper() in {"ACTIVE", "RESTRICTED", "BANNED"}:
             filters.append(User.status == status.upper())
@@ -171,6 +177,7 @@ class AdminService:
             {
                 "id": u.id,
                 "userId": u.id,
+                "user_id": str(u.user_id),
                 "mobile": u.mobile,
                 "email": u.email,
                 "nickname": u.nickname,
@@ -196,14 +203,15 @@ class AdminService:
         return {"users": user_list, "totalCount": total_count, "page": page, "pageSize": page_size}
 
     @classmethod
-    def get_user_detail(cls, session: Session, user_id: int) -> Dict[str, Any]:
-        user = session.execute(select(User).options(selectinload(User.wallet), selectinload(User.vip_progress)).where(User.id == user_id)).scalars().first()
+    def get_user_detail(cls, session: Session, user_id: int | UUID) -> Dict[str, Any]:
+        identifier = User.user_id if isinstance(user_id, UUID) else User.id
+        user = session.execute(select(User).options(selectinload(User.wallet), selectinload(User.vip_progress)).where(identifier == user_id)).scalars().first()
         if not user:
             raise BadRequestException("User not found")
         wallet = user.wallet
-        transactions = cls.list_transactions(session, user_id=user_id, page=1, page_size=25)["transactions"]
+        transactions = cls.list_transactions(session, user_id=user.id, page=1, page_size=25)["transactions"]
         return {
-            "userId": user.id, "mobile": user.mobile, "email": user.email, "nickname": user.nickname,
+            "userId": user.id, "user_id": str(user.user_id), "mobile": user.mobile, "email": user.email, "nickname": user.nickname,
             "role": user.role, "status": user.status, "channel": user.channel,
             "createdAt": user.created_at.isoformat() if user.created_at else None,
             "wallet": {"cashBalance": float(wallet.cash_balance), "bonusBalance": float(wallet.bonus_balance),

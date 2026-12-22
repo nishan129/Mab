@@ -37,6 +37,7 @@ class ClaimItemRequest(BaseModel):
 
 class UserInfoResponse(BaseModel):
     userId: int
+    user_id: str
     mobile: Optional[str] = None
     email: Optional[str] = None
     nickName: Optional[str] = None

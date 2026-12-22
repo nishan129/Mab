@@ -1,13 +1,16 @@
 from datetime import datetime
-from sqlalchemy import Column, Integer, BigInteger, String, Boolean, DateTime, ForeignKey, Index
+from sqlalchemy import Column, Integer, BigInteger, String, Boolean, DateTime, ForeignKey, Index, UniqueConstraint, Uuid
 from sqlalchemy.orm import relationship
 from app.database import Base
+from app.core.user_ids import new_user_id
 
 
 class User(Base):
     __tablename__ = "users"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Uuid(as_uuid=True), nullable=False, default=new_user_id)
+    __table_args__ = (UniqueConstraint("user_id", name="uq_users_user_id"),)
     mobile = Column(String(20), unique=True, index=True, nullable=True)
     email = Column(String(255), nullable=True)
     nickname = Column(String(50), nullable=True)

@@ -1,4 +1,5 @@
 from starlette.testclient import TestClient
+from uuid import UUID
 
 
 def test_phone_registration_and_login(client: TestClient):
@@ -13,6 +14,8 @@ def test_phone_registration_and_login(client: TestClient):
     assert reg_res.json()["status"] == 200
     data = reg_res.json()
     assert data["data"]["userId"] is not None
+    public_id = data["data"]["user_id"]
+    assert UUID(public_id).version == 7
     assert data["data"]["mobile"] == "919876543210"
 
     res = client.post("/api/account/phone/login", json=reg_payload)
@@ -27,12 +30,16 @@ def test_phone_registration_and_login(client: TestClient):
     login_data = login_res.json()
     assert login_data["status"] == 200
     assert login_data["data"]["mobile"] == "919876543210"
+    assert login_data["data"]["user_id"] == public_id
+    assert login_data["data"]["userId"] == data["data"]["userId"]
 
     info_res = client.post("/api/account/info", headers={"Token": token})
     assert info_res.status_code == 200
     info_data = info_res.json()
     assert info_data["status"] == 200
     assert info_data["data"]["mobile"] == "919876543210"
+    assert info_data["data"]["user_id"] == public_id
+    assert info_data["data"]["userId"] == data["data"]["userId"]
     assert info_data["data"]["info"]["balance"] == 0.0
 
     bad_res = client.post("/api/account/phone/login", json={
@@ -52,11 +59,13 @@ def test_guest_mode_login(client: TestClient):
     data = res.json()
     assert data["status"] == 200
     assert data["data"]["userId"] is not None
+    assert UUID(data["data"]["user_id"]).version == 7
     assert data["data"]["acv"] is not None
 
     token = data["data"]["acv"]
     info_res = client.post("/api/account/info", headers={"Token": token})
     assert info_res.json()["status"] == 200
+    assert info_res.json()["data"]["user_id"] == data["data"]["user_id"]
 
 
 def test_sms_otp_flow(client: TestClient):

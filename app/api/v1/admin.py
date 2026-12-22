@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import select
 from decimal import Decimal
 from datetime import datetime, timezone
+from uuid import UUID
 
 from app.database import get_db
 from app.models.user import User
@@ -91,7 +92,7 @@ def list_users(
 
 
 @router.get("/users/{user_id}")
-def get_user(user_id: int, current_admin: User = Depends(get_current_admin), db: Session = Depends(get_db)):
+def get_user(user_id: int | UUID, current_admin: User = Depends(get_current_admin), db: Session = Depends(get_db)):
     return success_response(data=AdminService.get_user_detail(db, user_id))
 
 
