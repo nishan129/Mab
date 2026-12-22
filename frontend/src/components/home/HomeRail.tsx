@@ -7,10 +7,14 @@ interface RailProps {
   children: ReactNode;
   className?: string;
   expandable?: boolean;
+  autoScroll?: boolean;
 }
 
-export function HomeRail({ title, icon: Icon, children, className = '', expandable }: RailProps) {
+const AUTO_SCROLL_INTERVAL_MS = 3500;
+
+export function HomeRail({ title, icon: Icon, children, className = '', expandable, autoScroll }: RailProps) {
   const track = useRef<HTMLDivElement>(null);
+  const lastInteraction = useRef(0);
   const [expanded, setExpanded] = useState(false);
   const [edges, setEdges] = useState({ left: false, right: false });
   useEffect(() => {
@@ -31,8 +35,31 @@ export function HomeRail({ title, icon: Icon, children, className = '', expandab
     };
   }, [children, expanded]);
 
+  useEffect(() => {
+    if (!autoScroll || expanded) return;
+    const row = track.current!;
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const markInteraction = () => { lastInteraction.current = Date.now(); };
+    const interactionEvents = ['pointerdown', 'touchend', 'wheel'] as const;
+    interactionEvents.forEach(event => row.addEventListener(event, markInteraction, { passive: true }));
+
+    const timer = window.setInterval(() => {
+      if (document.hidden || reducedMotion.matches || Date.now() - lastInteraction.current < AUTO_SCROLL_INTERVAL_MS) return;
+      const maxScroll = row.scrollWidth - row.clientWidth;
+      if (maxScroll <= 1) return;
+      const next = row.scrollLeft >= maxScroll - 1 ? 0 : Math.min(maxScroll, row.scrollLeft + row.clientWidth * 0.86);
+      row.scrollTo({ left: next, behavior: 'smooth' });
+    }, AUTO_SCROLL_INTERVAL_MS);
+
+    return () => {
+      window.clearInterval(timer);
+      interactionEvents.forEach(event => row.removeEventListener(event, markInteraction));
+    };
+  }, [autoScroll, expanded]);
+
   function scroll(direction: number) {
     const row = track.current!;
+    lastInteraction.current = Date.now();
     row.scrollBy({ left: direction * row.clientWidth * 0.86 });
   }
 

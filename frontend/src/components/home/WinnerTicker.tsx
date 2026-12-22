@@ -35,7 +35,7 @@ export function RecentBigWin({ wins, cards }: ResultsProps) {
 
   const highlights = isAuthenticated && cashouts.length ? cashouts : biggestWins(wins);
   return <section className="cx-ui home-section">
-    <HomeRail title="Recent Big Win" icon={Trophy} className="home-wins">
+    <HomeRail title="Recent Big Win" icon={Trophy} className="home-wins" autoScroll>
       {highlights.map(win => <article className="home-win" key={win.id}>
         <WinImage game={win.gameName} cards={cards}/>
         <div><span>{win.gameName}</span>

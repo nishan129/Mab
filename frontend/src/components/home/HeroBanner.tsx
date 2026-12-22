@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { ChevronLeft, ChevronRight, Zap, Gift, Trophy, Play } from 'lucide-react';
 import Image from 'next/image';
@@ -19,14 +19,26 @@ const cricketSlide = {
 };
 
 const allSlides = ['Aviator', 'Welcome offer', cricketSlide.title];
+const slidesWithoutAviator = allSlides.slice(1);
+const BANNER_INTERVAL_MS = 5000;
 
 export function HeroBanner({ games }: { games: GameItem[] }) {
   const [selected, setSelected] = useState<string>();
   const aviator = games.find(game => game.gameId.toLowerCase() === 'aviator');
   const path = aviator && gamePath(aviator);
-  const slides = path ? allSlides : allSlides.slice(1);
+  const slides = path ? allSlides : slidesWithoutAviator;
   const current = selected && slides.includes(selected) ? selected : slides[0];
   const next = (direction: number) => setSelected(slides[(slides.indexOf(current) + direction + slides.length) % slides.length]);
+
+  useEffect(() => {
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const timer = window.setInterval(() => {
+      if (document.hidden || reducedMotion.matches) return;
+      setSelected(slides[(slides.indexOf(current) + 1) % slides.length]);
+    }, BANNER_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [current, slides]);
+
   const controls = <>
     <div className="cx-slides">
       <button onClick={() => next(-1)} aria-label="Previous slide"><ChevronLeft/></button>
