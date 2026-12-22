@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronLeft, ChevronRight, Zap, Gift, Trophy, Play, Wrench } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Zap, Gift, Trophy, Play } from 'lucide-react';
 import heroImg from '../../assets/hero.png';
 
 import type { GameItem } from '../../types';
@@ -17,38 +17,38 @@ const cricketSlide = {
     icon: Trophy,
 };
 
-const slides = ['Aviator', 'Welcome offer', cricketSlide.title];
+const allSlides = ['Aviator', 'Welcome offer', cricketSlide.title];
 
-export function HeroBanner({ games, loading, failed }: { games: GameItem[]; loading: boolean; failed: boolean }) {
-  const [current, setCurrent] = useState(0);
+export function HeroBanner({ games }: { games: GameItem[] }) {
+  const [selected, setSelected] = useState<string>();
   const aviator = games.find(game => game.gameId.toLowerCase() === 'aviator');
   const path = aviator && gamePath(aviator);
-  const next = (direction: number) => setCurrent((current + direction + slides.length) % slides.length);
+  const slides = path ? allSlides : allSlides.slice(1);
+  const current = selected && slides.includes(selected) ? selected : slides[0];
+  const next = (direction: number) => setSelected(slides[(slides.indexOf(current) + direction + slides.length) % slides.length]);
   const controls = <>
     <div className="cx-slides">
       <button onClick={() => next(-1)} aria-label="Previous slide"><ChevronLeft/></button>
       <button onClick={() => next(1)} aria-label="Next slide"><ChevronRight/></button>
     </div>
     <div className="cx-dots">
-      {slides.map((title, index) => <button key={title} aria-current={index === current}
-        aria-label={'Show ' + title} onClick={() => setCurrent(index)} />)}
+      {slides.map((title) => <button key={title} aria-current={title === current}
+        aria-label={'Show ' + title} onClick={() => setSelected(title)} />)}
     </div>
   </>;
 
-  if (current === 0) return <section className="cx-hero" aria-label="Featured game">
+  if (current === 'Aviator' && path) return <section className="cx-hero" aria-label="Featured game">
     <img src="/images/lobby/hero.webp" width="1920" height="640" fetchPriority="high" alt=""/>
     <div className="cx-hero-copy">
       <span><Zap size={15} fill="currentColor"/> Featured game</span>
       <h1>Aviator</h1>
       <p>Cash out before the plane flies away.</p>
-      {path ? <Link to={path} className="cx-btn cx-primary"><Play size={17} fill="currentColor"/>Play Now</Link>
-        : loading || failed ? <Link to="/games" className="cx-btn cx-primary">Explore Games</Link>
-        : <button className="cx-btn" disabled><Wrench size={16}/>MAINTENANCE</button>}
+      <Link to={path} className="cx-btn cx-primary"><Play size={17} fill="currentColor"/>Play Now</Link>
     </div>
     {controls}
   </section>;
 
-  if (current === 1) return <section className="cx-hero cx-offer" aria-label="Welcome offer">
+  if (current === 'Welcome offer') return <section className="cx-hero cx-offer" aria-label="Welcome offer">
     <img src="/images/lobby/welcome.webp" width="1920" height="640" alt=""/>
     <div className="cx-hero-copy">
       <span><Gift size={16}/>Welcome offer</span>

@@ -1,11 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, ChevronRight, Crown, Trophy } from 'lucide-react';
-import { WinnerTicker } from '../components/home/WinnerTicker';
-import { HeroBanner } from '../components/home/HeroBanner';
+import { HomeLobby } from '../components/home/HomeLobby';
 import { FantasyCard } from '../components/home/FantasyCard';
 import { useLobby } from '../components/games/useLobby';
-import { GameGrid } from '../components/games/GameGrid';
 import { CricketMatchCard } from '../components/cricket/CricketMatchCard';
 import { CricketBettingModal } from '../components/cricket/CricketBettingModal';
 import { gameService } from '../services/gameService';
@@ -109,11 +107,7 @@ export const HomePage: React.FC = () => {
   return (
     <div className="cx-home">
       <div className="relative mx-auto min-w-0 max-w-7xl space-y-7 px-3 pt-3 sm:space-y-10 sm:px-6 sm:pt-5 lg:px-8">
-        <div className="cx-ui cx-discover">
-          <HeroBanner {...catalog} />
-          <GameGrid {...catalog} home games={catalog.games.map(game => hotIds.has(game.gameId) ? { ...game, isHot: true } : game)} />
-        </div>
-        <WinnerTicker />
+        <HomeLobby {...catalog} games={catalog.games.map(game => hotIds.has(game.gameId) ? { ...game, isHot: true } : game)}>
 
         {/* Cricket Arena */}
         <section aria-label="Cricket Arena" className="space-y-4">
@@ -184,6 +178,7 @@ export const HomePage: React.FC = () => {
             </Link>
           </div>
         </section>
+        </HomeLobby>
       </div>
 
       {activeMatchBetting && (
