@@ -50,7 +50,7 @@ export const RegisterPage: React.FC = () => {
         
         {/* Header */}
         <div className="text-center space-y-1">
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-[#D9AC52] via-[#D9AC52] to-[#bf913a] mx-auto flex items-center justify-center font-black text-xl text-black shadow-lg shadow-[#D9AC52]/25 mb-3">
+          <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-amber-300 to-amber-500 mx-auto flex items-center justify-center font-black text-xl text-black shadow-lg shadow-amber-500/25 mb-3">
             CX
           </div>
           <h2 className="text-2xl font-black text-white tracking-wide">Create Player Account</h2>

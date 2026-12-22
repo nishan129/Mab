@@ -1,9 +1,7 @@
 import React, { lazy, Suspense, useEffect, useState } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
-import { Navbar } from './components/layout/Navbar';
-import { Footer } from './components/layout/Footer';
-import { BottomNav } from './components/layout/BottomNav';
+import { SiteFrame } from './components/layout/SiteFrame';
 import { ProtectedRoute } from './components/layout/ProtectedRoute';
 
 // Pages
@@ -22,8 +20,9 @@ import { HistoryPage } from './pages/HistoryPage';
 import { VipClubPage } from './pages/VipClubPage';
 import { ResponsibleGamblingPage } from './pages/ResponsibleGamblingPage';
 import { AccountIssuePage } from './pages/AccountIssuePage';
-import { AdminPage } from './pages/AdminPage';
 import { ShieldAlert, CheckCircle2 } from 'lucide-react';
+
+const AdminPage = lazy(() => import('./pages/AdminPage').then(module => ({ default: module.AdminPage })));
 
 const RoadCrossingPage = lazy(() => import('./pages/RoadCrossingPage').then(module => ({ default: module.RoadCrossingPage })));
 
@@ -146,15 +145,8 @@ function App() {
       <Router>
         <ScrollToTop />
         <HashNavigator />
-        <AgeGateBanner />
         <UserNoticeToast />
-
-        <div className="flex flex-col min-h-screen bg-[var(--casino-bg)] text-gray-100 selection:bg-amber-500 selection:text-black">
-          {/* Top Sticky Navbar */}
-          <Navbar />
-
-          {/* Main View Router */}
-          <main className="flex-grow">
+        <SiteFrame ageGate={<AgeGateBanner />}>
             <Routes>
               {/* Public Cricket Arena & Lobby */}
               <Route path="/" element={<HomePage />} />
@@ -274,7 +266,7 @@ function App() {
                 path="/admin"
                 element={
                   <ProtectedRoute adminOnly={true}>
-                    <AdminPage />
+                    <Suspense fallback={<div role="status" className="grid min-h-64 place-items-center">Loading admin console…</div>}><AdminPage /></Suspense>
                   </ProtectedRoute>
                 }
               />
@@ -282,14 +274,7 @@ function App() {
               {/* Catch-all redirect to Home */}
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
-          </main>
-
-          {/* Footer & Badges */}
-          <Footer />
-
-          {/* Bottom Persistent Navigation Bar (Mobile) */}
-          <BottomNav />
-        </div>
+        </SiteFrame>
       </Router>
     </AuthProvider>
   );

@@ -88,17 +88,16 @@ export const WinnerTicker: React.FC = () => {
     wins.map((win) => ({ win, filler: copy > 0 })),
   ).flat();
 
+  if (!wins.length) return null;
+
   return (
-    <section aria-label="Real-time live wins" className="w-full max-w-full overflow-hidden border-y border-[var(--casino-border)] bg-[var(--casino-surface)] py-1.5 shadow-inner">
+    <section aria-label="Real-time live wins" className="cx-wins w-full max-w-full overflow-hidden border-y border-[var(--casino-border)] bg-[var(--casino-surface)] py-1.5 shadow-inner">
       <div className="mx-auto flex h-8 min-w-0 max-w-7xl items-center gap-2 px-3 sm:gap-3 sm:px-4">
         <div className="flex h-6 shrink-0 items-center gap-1 rounded-full border border-amber-300/20 bg-amber-400/10 px-2 text-[9px] font-black tracking-wide text-amber-300 sm:text-[10px]">
           <Trophy className="h-3 w-3" />
           <span>LIVE WINS</span>
         </div>
 
-        {wins.length === 0 ? (
-          <p className="truncate text-[10px] leading-none text-slate-400" aria-live="polite">No recent settled wins.</p>
-        ) : (
           <div className="min-w-0 flex-1 overflow-hidden" aria-live="polite" aria-relevant="additions text">
             <div className="live-wins-track flex w-max">
               {[0, 1].map((copy) => (
@@ -116,7 +115,6 @@ export const WinnerTicker: React.FC = () => {
               ))}
             </div>
           </div>
-        )}
       </div>
       <style>{`@keyframes live-wins-scroll { from { transform: translateX(0); } to { transform: translateX(-50%); } } .live-wins-track { animation: live-wins-scroll ${Math.max(18, wins.length * 3)}s linear infinite; }`}</style>
     </section>

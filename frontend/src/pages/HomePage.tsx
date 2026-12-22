@@ -1,17 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, ChevronRight, Crown, Flame, Sparkles, Trophy } from 'lucide-react';
+import { ArrowRight, ChevronRight, Crown, Trophy } from 'lucide-react';
 import { WinnerTicker } from '../components/home/WinnerTicker';
 import { HeroBanner } from '../components/home/HeroBanner';
 import { FantasyCard } from '../components/home/FantasyCard';
-import { LotteryShowcase } from '../components/home/LotteryShowcase';
+import { useLobby } from '../components/games/useLobby';
 import { GameGrid } from '../components/games/GameGrid';
 import { CricketMatchCard } from '../components/cricket/CricketMatchCard';
 import { CricketBettingModal } from '../components/cricket/CricketBettingModal';
-import { gameService, HomeGroupConfig } from '../services/gameService';
+import { gameService } from '../services/gameService';
 import { fantasyService } from '../services/fantasyService';
 import { cricketService } from '../services/cricketService';
-import { FantasyMatchCard, GameItem, CricketMatch } from '../types';
+import { FantasyMatchCard, CricketMatch } from '../types';
 import { wsService } from '../services/websocketService';
 
 type Market = 'TOSS_WINNER' | 'MATCH_WINNER';
@@ -43,10 +43,10 @@ const SectionHeader: React.FC<{
 );
 
 export const HomePage: React.FC = () => {
-  const [groupedConfig, setGroupedConfig] = useState<HomeGroupConfig[]>([]);
+  const catalog = useLobby();
+  const [hotIds, setHotIds] = useState(new Set<string>());
   const [fantasyCards, setFantasyCards] = useState<FantasyMatchCard[]>([]);
   const [cricketMatches, setCricketMatches] = useState<CricketMatch[]>([]);
-  const [allGames, setAllGames] = useState<GameItem[]>([]);
 
   const [activeMatchBetting, setActiveMatchBetting] = useState<{
     match: CricketMatch;
@@ -57,15 +57,16 @@ export const HomePage: React.FC = () => {
 
   const loadData = async () => {
     try {
-      const [groups, lobby, gamesRes, cricRes] = await Promise.allSettled([
+      const [groups, lobby, cricRes] = await Promise.allSettled([
         gameService.getHomeGroupConfig(),
         fantasyService.getPublicLobby(),
-        gameService.getGameList(),
         cricketService.getMatches(),
       ]);
-      if (groups.status === 'fulfilled' && groups.value) setGroupedConfig(groups.value);
+      if (groups.status === 'fulfilled' && Array.isArray(groups.value)) {
+        const hot = groups.value.find(group => group.groupId === 'hot');
+        setHotIds(new Set(hot?.games.map(game => game.gameId)));
+      }
       if (lobby.status === 'fulfilled' && lobby.value) setFantasyCards(lobby.value);
-      if (gamesRes.status === 'fulfilled' && gamesRes.value?.games) setAllGames(gamesRes.value.games);
       if (cricRes.status === 'fulfilled' && cricRes.value?.matches) setCricketMatches(cricRes.value.matches);
     } catch (e) {
       console.error('Home data load error:', e);
@@ -106,16 +107,13 @@ export const HomePage: React.FC = () => {
   const featuredCricketGames = cricketMatches.slice(0, 2);
 
   return (
-    <div className="relative min-h-screen overflow-x-hidden bg-[var(--casino-bg)] pb-28 text-stone-100">
-      <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-80 bg-[radial-gradient(ellipse_at_top,rgba(245,196,81,.13),transparent_65%)]" />
-
-      <WinnerTicker />
-
+    <div className="cx-home">
       <div className="relative mx-auto min-w-0 max-w-7xl space-y-7 px-3 pt-3 sm:space-y-10 sm:px-6 sm:pt-5 lg:px-8">
-        <HeroBanner />
-
-        {/* Lottery / fast rounds */}
-        <LotteryShowcase />
+        <div className="cx-ui cx-discover">
+          <HeroBanner {...catalog} />
+          <GameGrid {...catalog} home games={catalog.games.map(game => hotIds.has(game.gameId) ? { ...game, isHot: true } : game)} />
+        </div>
+        <WinnerTicker />
 
         {/* Cricket Arena */}
         <section aria-label="Cricket Arena" className="space-y-4">
@@ -155,26 +153,6 @@ export const HomePage: React.FC = () => {
           </Link>
         </section>
 
-        {/* Casino & slots */}
-        {groupedConfig.length > 0 ? (
-          groupedConfig.map((grp) => (
-            <section key={grp.groupId} className="space-y-4">
-              <SectionHeader
-                icon={
-                  grp.groupId === 'hot' ? <Flame size={16} className="fill-current" /> :
-                  grp.groupId === 'crash' ? <Sparkles size={16} /> :
-                  <Crown size={16} />
-                }
-                title={grp.title}
-                to="/games"
-              />
-              <GameGrid games={grp.games} showFilters={false} title="" />
-            </section>
-          ))
-        ) : (
-          <GameGrid games={allGames} title="All games" showFilters />
-        )}
-
         {/* Fantasy */}
         {fantasyCards.length > 0 && (
           <section className="space-y-4">
@@ -193,7 +171,7 @@ export const HomePage: React.FC = () => {
         )}
 
         {/* VIP */}
-        <section className="relative overflow-hidden rounded-3xl border border-[#D9AC52]/25 bg-gradient-to-br from-[#3a2f17] via-[#241f14] to-[#171613] p-5 shadow-2xl sm:p-8">
+        <section className="cx-vip relative overflow-hidden rounded-3xl p-5 sm:p-8">
           <div aria-hidden className="pointer-events-none absolute -right-10 -top-10 h-48 w-48 rounded-full bg-[#D9AC52]/20 blur-3xl" />
           <div className="relative flex flex-col items-center justify-between gap-5 text-center sm:flex-row sm:text-left">
             <div className="space-y-2">
@@ -201,7 +179,7 @@ export const HomePage: React.FC = () => {
               <h3 className="text-xl font-black text-white sm:text-3xl">Daily cashback on every bet</h3>
               <p className="max-w-xl text-xs text-stone-300 sm:text-sm">Climb 10 VIP tiers for zero-fee withdrawals, a weekly cricket salary and a personal account manager.</p>
             </div>
-            <Link to="/vip" className="w-full whitespace-nowrap rounded-2xl bg-gradient-to-b from-[#ffe497] to-[#d9a23b] px-7 py-3.5 text-center text-sm font-black text-[#3d2a08] shadow-[0_10px_28px_rgba(245,196,81,.3)] transition active:scale-95 sm:w-auto">
+            <Link to="/vip" className="cx-btn cx-primary shrink-0">
               Join VIP club
             </Link>
           </div>

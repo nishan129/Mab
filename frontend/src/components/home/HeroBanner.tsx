@@ -1,23 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronRight, Zap, Gift, Trophy, Sparkles } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Zap, Gift, Trophy, Play, Wrench } from 'lucide-react';
 import heroImg from '../../assets/hero.png';
 
-interface Slide {
-  id: number;
-  title: string;
-  tagline: string;
-  badge: string;
-  ctaText: string;
-  ctaLink: string;
-  bgGradient: string;
-  glowColor: string;
-  icon: any;
-}
+import type { GameItem } from '../../types';
+import { gamePath } from '../games/lobbyCatalog';
 
-const SLIDES: Slide[] = [
-  {
-    id: 1,
+const cricketSlide = {
     title: 'Live Cricket Arena: Toss & Match Winner',
     tagline: 'Predict real-time 50:50 Coin Toss wagers and Match Winner odds with instant UPI settlements.',
     badge: 'LIVE CRICKET ARENA',
@@ -26,44 +15,52 @@ const SLIDES: Slide[] = [
     bgGradient: 'from-[#0b1b36] via-[#0e1628] to-[#070b14]',
     glowColor: '#D9AC52',
     icon: Trophy,
-  },
-  {
-    id: 2,
-    title: '100% First Deposit Match Bonus',
-    tagline: 'Instant zero-fee recharge + ₹1,000 extra welcome package on your first deposit.',
-    badge: 'LIMITED TIME WELCOME OFFER',
-    ctaText: 'Claim Welcome Bonus',
-    ctaLink: '/deposit',
-    bgGradient: 'from-[#0a2624] via-[#0c1a24] to-[#070b14]',
-    glowColor: '#bf913a',
-    icon: Gift,
-  },
-  {
-    id: 3,
-    title: 'Crash Aviator 100x Multipliers',
-    tagline: 'Cash out before the jet flies away! Certified provably fair RNG gaming.',
-    badge: 'TOP TRENDING CRASH GAME',
-    ctaText: 'Launch Game',
-    ctaLink: '/games',
-    bgGradient: 'from-[#1c1236] via-[#121629] to-[#070b14]',
-    glowColor: '#D9AC52',
-    icon: Zap,
-  },
-];
+};
 
-export const HeroBanner: React.FC = () => {
-  const [currentSlide, setCurrentSlide] = useState(0);
+const slides = ['Aviator', 'Welcome offer', cricketSlide.title];
 
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setCurrentSlide((prev) => (prev + 1) % SLIDES.length);
-    }, 6000);
-    return () => clearInterval(timer);
-  }, []);
+export function HeroBanner({ games, loading, failed }: { games: GameItem[]; loading: boolean; failed: boolean }) {
+  const [current, setCurrent] = useState(0);
+  const aviator = games.find(game => game.gameId.toLowerCase() === 'aviator');
+  const path = aviator && gamePath(aviator);
+  const next = (direction: number) => setCurrent((current + direction + slides.length) % slides.length);
+  const controls = <>
+    <div className="cx-slides">
+      <button onClick={() => next(-1)} aria-label="Previous slide"><ChevronLeft/></button>
+      <button onClick={() => next(1)} aria-label="Next slide"><ChevronRight/></button>
+    </div>
+    <div className="cx-dots">
+      {slides.map((title, index) => <button key={title} aria-current={index === current}
+        aria-label={'Show ' + title} onClick={() => setCurrent(index)} />)}
+    </div>
+  </>;
 
-  const slide = SLIDES[currentSlide];
+  if (current === 0) return <section className="cx-hero" aria-label="Featured game">
+    <img src="/images/lobby/hero.webp" width="1920" height="640" fetchPriority="high" alt=""/>
+    <div className="cx-hero-copy">
+      <span><Zap size={15} fill="currentColor"/> Featured game</span>
+      <h1>Aviator</h1>
+      <p>Cash out before the plane flies away.</p>
+      {path ? <Link to={path} className="cx-btn cx-primary"><Play size={17} fill="currentColor"/>Play Now</Link>
+        : loading || failed ? <Link to="/games" className="cx-btn cx-primary">Explore Games</Link>
+        : <button className="cx-btn" disabled><Wrench size={16}/>MAINTENANCE</button>}
+    </div>
+    {controls}
+  </section>;
+
+  if (current === 1) return <section className="cx-hero cx-offer" aria-label="Welcome offer">
+    <img src="/images/lobby/welcome.webp" width="1920" height="640" alt=""/>
+    <div className="cx-hero-copy">
+      <span><Gift size={16}/>Welcome offer</span>
+      <h1>100% Match</h1>
+      <p>First deposit bonus with a ₹1,000 welcome package.</p>
+      <Link to="/deposit" className="cx-btn cx-primary">Claim Bonus <ChevronRight size={18}/></Link>
+    </div>
+    {controls}
+  </section>;
+
+  const slide = cricketSlide;
   const IconComponent = slide.icon;
-
   return (
     <div className="relative rounded-3xl overflow-hidden border border-[var(--casino-border)] bg-[var(--casino-surface)] shadow-2xl">
       <div className={`relative min-h-[200px] sm:min-h-[250px] md:min-h-[280px] flex flex-col justify-between p-5 sm:p-8 md:p-10 bg-gradient-to-r ${slide.bgGradient} transition-all duration-700`}>
@@ -109,24 +106,9 @@ export const HeroBanner: React.FC = () => {
             </Link>
           </div>
         </div>
-
-        {/* Dot Indicators */}
-        <div className="relative z-10 flex items-center gap-1.5 pt-4">
-          {SLIDES.map((s, idx) => (
-            <button
-              key={s.id}
-              onClick={() => setCurrentSlide(idx)}
-              className={`h-1.5 rounded-full transition-all ${
-                currentSlide === idx
-                  ? 'w-6 bg-[#D9AC52]'
-                  : 'w-2 bg-gray-600 hover:bg-gray-400'
-              }`}
-              aria-label={`Go to slide ${idx + 1}`}
-            />
-          ))}
-        </div>
-
+        <div className="h-10" />
+        {controls}
       </div>
     </div>
   );
-};
+}

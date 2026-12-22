@@ -213,7 +213,7 @@ export const DepositPage: React.FC = () => {
                     min={selectedPayChannel?.min ?? 100}
                     max={selectedPayChannel?.max ?? 50000}
                     step="0.01"
-                    placeholder="Or enter custom amount (e.g. 1500)"
+                    placeholder="Custom amount"
                     value={customAmount}
                     onChange={handleCustomChange}
                     className="w-full bg-[var(--casino-surface)] border border-[var(--casino-border)] rounded-2xl pl-8 pr-4 py-2.5 text-sm text-white font-bold focus:outline-none focus:border-amber-500"

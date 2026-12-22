@@ -23,20 +23,7 @@ type LoginRouteState = {
   phone?: string;
 };
 
-/**
- * Every button on this page shares this one class string.
- * The golden background is fixed: hover, focus, active, loading and disabled
- * only change shadow / position / focus ring, never the fill.
- */
-const GOLD_BTN =
-  'inline-flex items-center justify-center gap-2 font-black text-slate-950 ' +
-  'bg-gradient-to-r from-amber-300 via-amber-400 to-amber-300 ' +
-  'shadow-lg shadow-amber-500/20 transition-all duration-200 ' +
-  'hover:-translate-y-0.5 hover:shadow-xl hover:shadow-amber-500/30 ' +
-  'active:translate-y-0 active:scale-[.99] ' +
-  'focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-200 ' +
-  'focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--casino-raised)] ' +
-  'disabled:cursor-not-allowed disabled:hover:translate-y-0 disabled:active:scale-100';
+const AUTH_BUTTON = 'inline-flex items-center justify-center gap-2 font-bold text-white bg-amber-500 rounded-xl transition-colors disabled:opacity-50';
 
 const INPUT =
   'w-full bg-[var(--casino-surface)] border border-[var(--casino-border)] rounded-xl ' +
@@ -222,13 +209,13 @@ export const LoginPage: React.FC = () => {
                       role="tab"
                       aria-selected={selected}
                       onClick={() => { setActiveTab(id); setErrorMsg(null); }}
-                      className={`${GOLD_BTN} rounded-xl py-2.5 text-xs sm:text-sm ${
-                        selected ? 'ring-2 ring-inset ring-slate-950/70' : ''
+                      className={`${AUTH_BUTTON} rounded-xl py-2.5 text-xs sm:text-sm ${
+                        selected ? 'cx-primary' : 'bg-transparent text-gray-400'
                       }`}
                     >
                       <span
                         aria-hidden
-                        className={`h-1.5 w-1.5 rounded-full bg-slate-950 transition-opacity ${
+                        className={`h-1.5 w-1.5 rounded-full bg-white transition-opacity ${
                           selected ? 'opacity-100' : 'opacity-0'
                         }`}
                       />
@@ -297,7 +284,7 @@ export const LoginPage: React.FC = () => {
                         onClick={() => setShowPassword((v) => !v)}
                         aria-label={showPassword ? 'Hide password' : 'Show password'}
                         aria-pressed={showPassword}
-                        className={`${GOLD_BTN} absolute right-2 top-1/2 h-8 w-8 -translate-y-1/2 rounded-lg hover:-translate-y-1/2 active:-translate-y-1/2`}
+                        className={`${AUTH_BUTTON} absolute right-1 top-1/2 h-11 w-11 bg-transparent -translate-y-1/2 rounded-lg hover:-translate-y-1/2 active:-translate-y-1/2`}
                       >
                         {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                       </button>
@@ -307,7 +294,7 @@ export const LoginPage: React.FC = () => {
                   <button
                     type="submit"
                     disabled={isLoading}
-                    className={`${GOLD_BTN} w-full rounded-2xl py-3.5 text-sm`}
+                    className={`${AUTH_BUTTON} cx-primary w-full rounded-2xl py-3.5 text-sm`}
                   >
                     {isLoading ? (
                       <>
@@ -337,7 +324,7 @@ export const LoginPage: React.FC = () => {
                     type="button"
                     onClick={handleGuestLogin}
                     disabled={isLoading}
-                    className={`${GOLD_BTN} w-full rounded-2xl py-3.5 text-sm`}
+                    className={`${AUTH_BUTTON} cx-primary w-full rounded-2xl py-3.5 text-sm`}
                   >
                     {isLoading ? (
                       <>

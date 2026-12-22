@@ -101,11 +101,12 @@ body, #root { min-height: 100vh; }
 #root { width: 100%; min-width: 320px; }
 img, svg, video, canvas { max-width: 100%; }
 img { display: block; }
-button, input, select, textarea { font: inherit; }
-button { cursor: pointer; border: 0; background: none; color: inherit; padding: 0; touch-action: manipulation; }
+:is(button, input, select, textarea):where(:not(.cx-controls *, .cx-age *)) { font: inherit; }
+button { cursor: pointer; touch-action: manipulation; }
+button:where(:not(.cx-controls *, .cx-age *)) { border: 0; background: none; color: inherit; padding: 0; }
 button:disabled { cursor: not-allowed; }
 button, a { -webkit-tap-highlight-color: transparent; }
-a { color: inherit; }
+a:where(:not(.cx-controls *, .cx-age *)) { color: inherit; }
 main, section, article, header, footer, nav, form { min-width: 0; }
 ::selection { background: rgba(233, 185, 73, .3); color: white; }
 :focus-visible { outline: 2px solid var(--casino-gold-light); outline-offset: 3px; }
@@ -544,15 +545,15 @@ footer { overflow: hidden; }
 
 /* ═════════════ Shared Golden Active Button System ═════════════ */
 button, a[role="button"] { transition-property: color, background-color, border-color, box-shadow, transform, filter; transition-duration: .18s; }
-button:not(:disabled):active, a[role="button"]:active { background: var(--casino-gold) !important; border-color: var(--casino-gold) !important; color: #101713 !important; box-shadow: 0 0 0 3px rgba(217, 172, 82, .2), 0 5px 18px rgba(217, 172, 82, .24); }
-button[aria-selected="true"], button[aria-pressed="true"], button.selected, button.active, a.active {
+button:not(:disabled):active:where(:not(.cx-ui *)), a[role="button"]:active:where(:not(.cx-ui *)) { background: var(--casino-gold) !important; border-color: var(--casino-gold) !important; color: #101713 !important; box-shadow: 0 0 0 3px rgba(217, 172, 82, .2), 0 5px 18px rgba(217, 172, 82, .24); }
+:is(button[aria-selected="true"], button[aria-pressed="true"], button.selected, button.active, a.active):where(:not(.cx-ui *)) {
   background: linear-gradient(145deg, #E7C477, #D9AC52) !important;
   border-color: #E7C477 !important;
   color: #101713 !important;
   box-shadow: 0 4px 16px rgba(217, 172, 82, .2);
 }
-button[aria-selected="true"] *, button[aria-pressed="true"] *, button.selected *, button.active *, a.active * { color: #101713 !important; }
-button:not(:disabled):hover, a[role="button"]:hover { border-color: rgba(217, 172, 82, .58); }
+:is(button[aria-selected="true"], button[aria-pressed="true"], button.selected, button.active, a.active):where(:not(.cx-ui *)) * { color: #101713 !important; }
+button:not(:disabled):hover:where(:not(.cx-ui *)), a[role="button"]:hover { border-color: rgba(217, 172, 82, .58); }
 .lt-ball-btn[aria-pressed="true"] > span { border-color: #E7C477 !important; background: linear-gradient(145deg, #E7C477, #D9AC52) !important; color: #101713 !important; text-shadow: none; }
 .lt-sheet { border-color: rgba(217, 172, 82, .42); background: linear-gradient(155deg, #1b2920, #151F19 76%); }
 .lt-chip.selected { border-color: #E7C477; background: linear-gradient(145deg, #E7C477, #D9AC52); color: #101713; box-shadow: 0 4px 14px rgba(217, 172, 82, .24); }

@@ -62,7 +62,7 @@ export const DashboardPage: React.FC = () => {
         
         {/* Profile Card Header */}
         <div className="bg-[var(--casino-raised)] border border-[var(--casino-border)] rounded-3xl p-6 sm:p-8 shadow-xl flex flex-col sm:flex-row items-center justify-between gap-6">
-          <div className="flex items-center gap-5">
+          <div className="flex min-w-0 flex-col sm:flex-row items-center gap-4 text-center sm:text-left">
             <div className="relative">
               <div className="w-20 h-20 rounded-full bg-gradient-to-tr from-amber-600 to-amber-600 flex items-center justify-center font-black text-2xl text-white shadow-xl">
                 {user?.nickName ? user.nickName.charAt(0).toUpperCase() : 'P'}
@@ -73,8 +73,8 @@ export const DashboardPage: React.FC = () => {
               </div>
             </div>
 
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
+            <div className="min-w-0 space-y-1">
+              <div className="flex justify-center sm:justify-start items-center gap-2">
                 {isEditingName ? (
                   <div className="flex items-center gap-2">
                     <input
@@ -98,7 +98,7 @@ export const DashboardPage: React.FC = () => {
                         setNickNameInput(user?.nickName || '');
                         setIsEditingName(true);
                       }}
-                      className="text-gray-400 hover:text-amber-400 p-1"
+                      aria-label="Edit display name" className="text-gray-400 hover:text-amber-400 p-2"
                     >
                       <Edit3 className="w-4 h-4" />
                     </button>
@@ -109,7 +109,7 @@ export const DashboardPage: React.FC = () => {
               <p className="text-xs text-gray-400 font-medium">
                 Mobile: +91 {user?.mobile ? user.mobile.replace(/(\d{3})\d{4}(\d{3})/, '$1****$2') : 'Verified'} • ID: #{user?.userId || '1001'}
               </p>
-              <div className="flex items-center gap-2 pt-1">
+              <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-1">
                 <span className="text-[11px] font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
                   Verified 18+ Account
                 </span>
@@ -120,10 +120,10 @@ export const DashboardPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center justify-center gap-2">
             <Link
               to="/deposit"
-              className="px-5 py-2.5 rounded-2xl bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-400 text-black font-extrabold text-xs shadow-lg shadow-amber-500/20 flex items-center gap-1.5 transition-all"
+              className="px-2.5 sm:px-5 py-2.5 rounded-2xl bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-400 text-black font-extrabold text-xs shadow-lg shadow-amber-500/20 flex items-center gap-1.5 transition-all"
             >
               <PlusCircle className="w-4 h-4 stroke-[2.5]" />
               <span>Deposit Funds</span>
@@ -131,7 +131,7 @@ export const DashboardPage: React.FC = () => {
 
             <Link
               to="/withdraw"
-              className="px-5 py-2.5 rounded-2xl bg-[var(--casino-raised)] hover:bg-[var(--casino-raised)] text-white font-extrabold text-xs border border-[var(--casino-border)] flex items-center gap-1.5 transition-all"
+              className="px-2.5 sm:px-5 py-2.5 rounded-2xl bg-[var(--casino-raised)] hover:bg-[var(--casino-raised)] text-white font-extrabold text-xs border border-[var(--casino-border)] flex items-center gap-1.5 transition-all"
             >
               <ArrowUpRight className="w-4 h-4" />
               <span>Withdraw</span>

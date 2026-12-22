@@ -1,4 +1,4 @@
-import { GameItem } from '../types';
+import type { GameItem } from '../types';
 
 const priority = (game: GameItem) => {
   const id = game.gameId.toLowerCase();

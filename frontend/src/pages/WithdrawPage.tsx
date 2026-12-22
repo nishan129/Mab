@@ -286,7 +286,7 @@ export const WithdrawPage: React.FC = () => {
               </div>
 
               {/* Quick preset buttons */}
-              <div className="flex items-center gap-2 pt-1">
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 pt-1">
                 {[500, 1000, 2000, 5000, 10000].map((amt) => (
                   <button
                     key={amt}

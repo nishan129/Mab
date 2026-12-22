@@ -1,198 +1,158 @@
-import React, { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Flame, Sparkles, Play, Search, X } from 'lucide-react';
-import { GameItem } from '../../types';
-import { useAuth } from '../../context/AuthContext';
-import { GameArenaModal } from './GameArenaModal';
-import { LotteryCard } from './LotteryCard';
-import { orderLotteryGames } from '../../utils/lotteryGameOrder';
+import { useMemo, useRef, useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  ChevronRight, CircleDot, Dices, Flame, Gamepad2, Heart, LayoutGrid, LockKeyhole,
+  Play, Rocket, RotateCw, Search, Spade, Timer, Wrench, X, type LucideIcon,
+} from 'lucide-react';
+import type { GameItem } from '../../types';
+import { gamePath, lobbyCards, type LobbyCard } from './lobbyCatalog';
+import './lobby.css';
 
-interface GameGridProps {
-  games: GameItem[];
-  title?: string;
-  showFilters?: boolean;
+const categories: Record<string, [string, LucideIcon]> = {
+  ALL: ['All Games', LayoutGrid], HOT: ['Hot', Flame], LOTTERY: ['Lottery', Dices],
+  CRASH: ['Crash', Rocket], TABLE: ['Table', Spade], SLOT: ['Slots', CircleDot],
+  LIVE: ['Live', Play], SAVED: ['Favorites', Heart],
+};
+const categoryInfo = (key: string): [string, LucideIcon] =>
+  categories[key] ?? [key.slice(0,1) + key.slice(1).toLowerCase(), Gamepad2];
+
+const savedKey = 'cricx.lobby.favorites';
+function readSaved(): string[] {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(savedKey) || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch { return []; }
 }
 
-const CAT_ICON: Record<string, string> = { ALL: '🎮', HOT: '🔥', LOTTERY: '🎟️', CRASH: '🚀', SLOT: '🎰', LIVE: '♠️', TABLE: '🃏' };
+function RoundPicker({ card, close }: { card: LobbyCard; close: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  return <dialog ref={ref} className="cx-picker" aria-label={card.name + ' rounds'}
+    onCancel={close} onClick={event => { if (event.target === ref.current) close(); }}>
+    <div>
+      <header><Timer/> <h2>{card.name}</h2><button aria-label="Close" onClick={close}><X/></button></header>
+      <p>Choose a round duration</p>
+      {card.entries.map(game => {
+        const to = gamePath(game);
+        return to ? <Link to={to} key={game.gameId}>
+          {game.gameName}<Play size={16} fill="currentColor"/>
+        </Link> : <div key={game.gameId}>{game.gameName} · MAINTENANCE</div>;
+      })}
+    </div>
+  </dialog>;
+}
 
-const getGameImage = (game: GameItem) => {
-  const name = game.gameName.toLowerCase();
-  const id = game.gameId.toLowerCase();
-  if (id === 'mini_roulette') return '/images/games/mini-roulette.svg';
-  if (id === 'road_crossing') return '/images/games/road-crossing.svg';
-  if (id.startsWith('wingo_') || name.includes('win go')) return '/images/games/wingo.png';
-  if (id.startsWith('5d_') || name.startsWith('5d ')) return '/images/games/5d.png';
-  if (id.startsWith('k3_') || name.startsWith('k3 ')) return '/images/games/k3.png';
-  if (name.includes('aviator') || id.includes('aviator')) return '/images/games/Aviator.webp';
-  if (name.includes('7up') || name.includes('7 up') || id.includes('7up')) return '/images/games/7down.webp';
-  return game.iconUrl || null;
-};
+function GameTile({ card, saved, toggle, choose, pending, expanded }: {
+  card: LobbyCard; saved: boolean; toggle: () => void; choose: () => void; pending: boolean; expanded: boolean;
+}) {
+  const [brokenImage, setBrokenImage] = useState<string>();
+  const game = card.entries.find(gamePath);
+  const path = game && gamePath(game);
+  const free = game?.playMode === 'FREE_PLAY';
+  const lottery = card.category === 'LOTTERY';
+  const hot = card.entries.some(entry => entry.isHot);
+  const badge = free ? 'FREE PLAY' : hot ? 'HOT' : game?.isNew ? 'NEW' : '';
+  const details = game && !free ? game.provider + ' · ' + game.rtp + '% RTP · ₹' + game.minBet + ' – ₹' + game.maxBet : undefined;
+  const contents = <>
+    <span className="cx-art">
+      {card.image && card.image !== brokenImage ? <img alt="" src={card.image} onError={() => setBrokenImage(card.image)}
+        loading="lazy" decoding="async" width="512" height="512"/> : <Gamepad2 size={60}/>}
+      {path && badge && <span className={'cx-badge ' + (hot ? 'is-hot' : '')}>
+        {hot && <Flame size={12} fill="currentColor"/>}{badge}
+      </span>}
+      {!path && <span className="cx-maint"><Wrench size={14}/>{pending ? 'CHECKING' : 'MAINTENANCE'}</span>}
+    </span>
+    <span className="cx-caption">
+      <span><strong>{card.name}</strong><small>{free && !expanded ? 'Free play · No stakes' : categoryInfo(card.category)[0]}</small></span>
+      <span className="cx-play">{path ? <Play size={15} fill="currentColor"/> : <LockKeyhole size={15}/>}</span>
+    </span>
+    {expanded && game && <span className="cx-limits">
+      {free ? 'Free play · No stakes' : <><span>₹{game.minBet} – ₹{game.maxBet}</span><span>{game.rtp}% RTP</span></>}
+    </span>}
+  </>;
+  return <article className="cx-tile" data-disabled={!path}>
+    {!path ? <button className="cx-cover" disabled>{contents}</button> :
+      lottery && card.entries.length > 1 ?
+        <button className="cx-cover" onClick={choose} title={details} aria-haspopup="dialog">{contents}</button> :
+        <Link className="cx-cover" to={path} title={details}>{contents}</Link>}
+    {path && <button className="cx-heart" aria-label={'Favorite ' + card.name} aria-pressed={saved} onClick={toggle}>
+      <Heart size={17} fill={saved ? 'currentColor' : 'none'} />
+    </button>}
+  </article>;
+}
 
-const PosterImage: React.FC<{ src: string | null; alt: string; fallback: string }> = ({ src, alt, fallback }) => {
-  const [failed, setFailed] = useState(false);
-  if (!src || failed) {
-    return <div className="grid h-full w-full place-items-center text-5xl" aria-hidden>{fallback}</div>;
-  }
-  return (
-    <img
-      src={src} alt={alt} loading="lazy" decoding="async" draggable={false}
-      onError={() => setFailed(true)}
-      className="h-full w-full select-none object-cover object-center transition-transform duration-500 ease-out group-hover:scale-105"
-    />
-  );
-};
-
-export const GameGrid: React.FC<GameGridProps> = ({ games, title = 'All games', showFilters = true }) => {
-  const { isAuthenticated } = useAuth();
-  const navigate = useNavigate();
+interface Props {
+  games: GameItem[];
+  home?: boolean;
+  loading: boolean;
+  failed: boolean;
+  retry: () => void;
+}
+export function GameGrid({ games, home, loading, failed, retry }: Props) {
   const [category, setCategory] = useState('ALL');
   const [provider, setProvider] = useState('ALL');
   const [query, setQuery] = useState('');
-  const [activeGame, setActiveGame] = useState<GameItem | null>(null);
-  const availableGames = useMemo(() => games.filter((g) => !/^(moto_|motorace_)/i.test(g.gameId)), [games]);
-
-  const categories = useMemo(
-    () => ['ALL', 'HOT', ...Array.from(new Set(availableGames.map((g) => g.category.toUpperCase()).filter((c) => c !== 'HOT')))],
-    [availableGames]
-  );
-  const providers = useMemo(() => ['ALL', ...Array.from(new Set(availableGames.map((g) => g.provider.toUpperCase())))], [availableGames]);
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const matching = availableGames.filter((g) => {
-      const okCat = category === 'ALL' || (category === 'HOT' ? g.isHot : g.category.toUpperCase() === category);
-      const okProv = provider === 'ALL' || g.provider.toUpperCase() === provider;
-      const okSearch = !q || g.gameName.toLowerCase().includes(q) || g.provider.toLowerCase().includes(q);
-      return okCat && okProv && okSearch;
-    });
-    return category === 'LOTTERY' ? orderLotteryGames(matching) : matching;
-  }, [availableGames, category, provider, query]);
-
-  const reset = () => { setCategory('ALL'); setProvider('ALL'); setQuery(''); };
-
-  const handlePlay = (game: GameItem) => {
-    if (!isAuthenticated) return navigate('/login');
-    if (game.category.toUpperCase() === 'LOTTERY' && game.provider.toUpperCase() === 'INTERNAL') {
-      return navigate(`/lottery?game=${encodeURIComponent(game.gameId)}`);
-    }
-    if (game.gameId.toLowerCase() === 'mini_roulette') return navigate('/mini-roulette');
-    if (game.gameId.toLowerCase() === 'road_crossing') return navigate('/road-crossing');
-    if (game.gameId.toLowerCase() === 'aviator') return navigate('/aviator');
-    setActiveGame(game);
+  const [saved, setSaved] = useState(readSaved);
+  const [picker, setPicker] = useState<string>();
+  const cards = useMemo(() => lobbyCards(games), [games]);
+  const providers = [...new Set(games.map(game => game.provider.toUpperCase()))];
+  const filters = [...new Set(['ALL', 'HOT', ...cards.map(card => card.category), 'SAVED'])];
+  const search = query.toLowerCase().replace(/\s/g, '');
+  const filtered = cards.filter(card => {
+    if (category === 'HOT' && !card.entries.some(g => g.isHot)) return false;
+    if (category === 'SAVED' && !saved.includes(card.key)) return false;
+    if (!['ALL','HOT','SAVED'].includes(category) && card.category !== category) return false;
+    if (provider !== 'ALL' && !card.entries.some(g => g.provider.toUpperCase() === provider)) return false;
+    return [card.name, card.category, ...card.entries.flatMap(g => [g.gameName, g.provider])]
+      .some(value => value.toLowerCase().replace(/\s/g,'').includes(search));
+  });
+  const featured = home && category === 'ALL' && !search && provider === 'ALL';
+  const visible = featured ? filtered.slice(0, 6) : filtered;
+  const selected = cards.find(card => card.key === picker);
+  const toggle = (key: string) => {
+    const next = saved.includes(key) ? saved.filter(item => item !== key) : [...saved, key];
+    setSaved(next);
+    try { localStorage.setItem(savedKey, JSON.stringify(next)); } catch { /* In-memory favorites still work. */ }
   };
 
-  return (
-    <div className="space-y-4">
-      {/* Sticky filter bar */}
-      <div className={showFilters ? 'sticky top-0 z-30 -mx-3 space-y-3 border-b border-[var(--casino-border)] bg-[var(--casino-surface)]/90 px-3 pb-3 pt-2 backdrop-blur-xl sm:mx-0 sm:rounded-2xl sm:border sm:px-4 sm:pt-3' : ''}>
-        <div className="flex items-center gap-2">
-          <h2 className="mr-auto flex items-center gap-2 text-lg font-black text-white sm:text-xl">
-            {title}
-            <span className="rounded-full bg-[#00B86B]/10 px-2 py-0.5 text-[11px] font-black text-[#00B86B]">{filtered.length}</span>
-          </h2>
-          {showFilters && (
-            <>
-              <div className="relative w-40 sm:w-64">
-                <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-stone-500" />
-                <input
-                  type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search games"
-                  aria-label="Search games"
-                  className="h-10 w-full rounded-xl border border-[var(--casino-border)] bg-white/[.05] pl-9 pr-8 text-xs font-medium text-white placeholder-stone-500 outline-none transition focus:border-[#D9AC52]/60 focus:bg-white/[.08]"
-                />
-                {query && <button aria-label="Clear search" onClick={() => setQuery('')} className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1 text-stone-400 hover:text-white"><X size={13} /></button>}
-              </div>
-              <select
-                aria-label="Provider" value={provider} onChange={(e) => setProvider(e.target.value)}
-                className="hidden h-10 rounded-xl border border-[var(--casino-border)] bg-[var(--casino-surface)] px-3 text-xs font-bold text-stone-200 outline-none focus:border-[#D9AC52]/60 sm:block"
-              >
-                {providers.map((p) => <option key={p} value={p}>{p === 'ALL' ? 'All providers' : p}</option>)}
-              </select>
-            </>
-          )}
-        </div>
-
-        {showFilters && (
-          <>
-            <div role="tablist" aria-label="Game categories" className="-mx-3 flex gap-2 overflow-x-auto px-3 [scrollbar-width:none] sm:mx-0 sm:px-0 [&::-webkit-scrollbar]:hidden">
-              {categories.map((cat) => {
-                const on = category === cat;
-                return (
-                  <button key={cat} role="tab" aria-selected={on} onClick={() => setCategory(cat)}
-                    className={`flex h-10 shrink-0 items-center gap-1.5 rounded-full px-4 text-xs font-black capitalize transition active:scale-95 ${on ? 'bg-gradient-to-b from-[#ffe497] to-[#d9a23b] text-[#3d2a08] shadow-[0_6px_18px_rgba(245,196,81,.25)]' : 'border border-[var(--casino-border)] bg-white/[.04] text-stone-300 hover:bg-white/[.09]'}`}>
-                    <span aria-hidden>{CAT_ICON[cat] || '🎲'}</span>{cat.toLowerCase()}
-                  </button>
-                );
-              })}
-            </div>
-            <select
-              aria-label="Provider" value={provider} onChange={(e) => setProvider(e.target.value)}
-              className="h-10 w-full rounded-xl border border-[var(--casino-border)] bg-[var(--casino-surface)] px-3 text-xs font-bold text-stone-200 outline-none focus:border-[#D9AC52]/60 sm:hidden"
-            >
-              {providers.map((p) => <option key={p} value={p}>{p === 'ALL' ? 'All providers' : p}</option>)}
-            </select>
-          </>
-        )}
+  return <section className="cx-grid" aria-label="Game lobby">
+    <div className="cx-tools">
+      <div className="cx-filters" role="group" aria-label="Game categories">
+        {filters.map(key => {
+          const [name, Icon] = categoryInfo(key);
+          return <button key={key} aria-pressed={category === key} onClick={() => setCategory(key)}>
+            <Icon size={18}/>{home && key === 'ALL' ? 'Lobby' : name}
+          </button>;
+        })}
       </div>
-
-      {filtered.length === 0 ? (
-        <div className="rounded-3xl border border-[var(--casino-border)] bg-white/[.03] p-12 text-center">
-          <p className="text-4xl" aria-hidden>🎰</p>
-          <p className="mt-3 font-black text-white">No games match</p>
-          <p className="mt-1 text-xs text-stone-400">Try a different search or clear your filters.</p>
-          <button onClick={reset} className="mt-4 rounded-xl border border-[#D9AC52]/40 px-4 py-2 text-xs font-black text-[#D9AC52] hover:bg-[#D9AC52]/10">Clear filters</button>
-        </div>
-      ) : (
-        <div className={`grid gap-2.5 sm:gap-4 ${category === 'LOTTERY' ? 'grid-cols-3 sm:grid-cols-4 lg:grid-cols-6' : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6'}`}>
-          {filtered.map((game) => {
-            const img = getGameImage(game);
-            if (/^(wingo_|5d_|k3_)/i.test(game.gameId)) {
-              return <LotteryCard key={game.gameId} name={game.gameName} image={img} onClick={() => handlePlay(game)} selected={activeGame?.gameId === game.gameId} />;
-            }
-            return (
-              <button
-                type="button" key={game.gameId} onClick={() => handlePlay(game)} aria-pressed={activeGame?.gameId === game.gameId}
-                className={`group relative flex w-full flex-col overflow-hidden rounded-2xl border bg-[var(--casino-surface)] text-left shadow-lg shadow-black/30 transition duration-200 hover:-translate-y-1 hover:shadow-[0_12px_30px_rgba(217,172,82,.12)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9AC52] active:scale-[.97] ${activeGame?.gameId === game.gameId ? 'border-[#D9AC52] ring-2 ring-[#D9AC52]/50' : 'border-[var(--casino-border)] hover:border-[#D9AC52]/50'}`}
-              >
-                <div className="relative aspect-[4/5] overflow-hidden bg-[var(--casino-surface)]">
-                  <PosterImage
-                    src={img} alt={game.gameName}
-                    fallback={game.category === 'CRASH' ? '🚀' : game.category === 'SLOT' ? '🎰' : game.category === 'LIVE' || game.category === 'TABLE' ? '♠️' : game.category === 'LOTTERY' ? '🎟️' : '🎲'}
-                  />
-                  {/* edge fade so badges stay readable on any artwork */}
-                  <div aria-hidden className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/45 via-transparent to-black/35" />
-                  <div aria-hidden className="pointer-events-none absolute inset-0 rounded-t-2xl ring-1 ring-inset ring-white/10" />
-
-                  <div className="absolute left-2 top-2 z-10 flex gap-1">
-                    {game.isHot && <span className="flex items-center gap-0.5 rounded-full bg-gradient-to-r from-rose-600 to-orange-500 px-2 py-0.5 text-[9px] font-black text-white shadow"><Flame size={10} className="fill-white" />HOT</span>}
-                    {game.isNew && <span className="flex items-center gap-0.5 rounded-full bg-[#00B86B] px-2 py-0.5 text-[9px] font-black text-black shadow"><Sparkles size={10} />NEW</span>}
-                  </div>
-                  <span className="absolute right-2 top-2 z-10 rounded-full bg-black/60 px-2 py-0.5 text-[9px] font-black text-[#00B86B] backdrop-blur">{game.playMode === 'FREE_PLAY' ? 'FREE PLAY' : `${game.rtp}% RTP`}</span>
-
-                  {/* Desktop hover play; always-visible bottom fade for name legibility */}
-                  <div className="absolute inset-0 z-20 hidden items-center justify-center bg-black/55 opacity-0 transition-opacity group-hover:opacity-100 sm:flex">
-                    <span className="grid h-12 w-12 scale-75 place-items-center rounded-full bg-gradient-to-b from-[#ffe497] to-[#d9a23b] text-[#3d2a08] shadow-xl transition-transform group-hover:scale-100"><Play size={20} className="ml-0.5 fill-current" /></span>
-                  </div>
-                </div>
-
-                <div className="space-y-2 p-3">
-                  <div className="min-w-0">
-                    <h3 className="truncate text-[13px] font-black leading-tight text-white group-hover:text-[#D9AC52]">{game.gameName}</h3>
-                    <p className="truncate text-[10px] font-semibold text-stone-500">{game.provider}</p>
-                  </div>
-                  <div className="flex items-center justify-between rounded-lg bg-black/25 px-2 py-1.5 text-[10px] font-bold">
-                    {game.playMode === 'FREE_PLAY' ? <span className="text-stone-300">Arcade · No stakes</span> : <>
-                      <span className="text-stone-400">Min ₹{game.minBet}</span>
-                      <span className="text-[#D9AC52]">Max ₹{game.maxBet}</span>
-                    </>}
-                  </div>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {activeGame && <GameArenaModal game={activeGame} onClose={() => setActiveGame(null)} />}
+      <div className="cx-search">
+        <label><Search size={19}/><input type="search" placeholder="Search games" value={query}
+          aria-label="Search games" onChange={e => setQuery(e.target.value)}/></label>
+        {providers.length > 1 && <select aria-label="Provider" value={provider} onChange={e => setProvider(e.target.value)}>
+          <option value="ALL">All providers</option>
+          {providers.map(name => <option key={name}>{name}</option>)}
+        </select>}
+      </div>
     </div>
-  );
-};
+    <header className="cx-grid-heading">
+      <h2><Gamepad2 size={25}/>{featured ? 'Featured Games' : category === 'ALL' ? 'All Games' : categoryInfo(category)[0]}</h2>
+      {home && <Link to="/games">View all <ChevronRight size={16}/></Link>}
+    </header>
+    {failed && <div className="cx-error" role="alert">Game availability couldn’t be verified.
+      <button onClick={retry}><RotateCw size={16}/>Retry</button>
+    </div>}
+    <div className="cx-tiles" aria-busy={loading}>
+      {visible.map(card => <GameTile key={card.key} card={card} saved={saved.includes(card.key)}
+        pending={loading} expanded={!home} choose={() => setPicker(card.key)} toggle={() => toggle(card.key)} />)}
+    </div>
+    {!visible.length && <div className="cx-empty" role="status">
+      {category === 'SAVED' && !saved.length ? 'Tap the heart on a game to save it here.' : 'No games match these filters.'}
+      <button className="cx-btn" onClick={() => { setCategory('ALL'); setProvider('ALL'); setQuery(''); }}>Show all games</button>
+    </div>}
+    {selected && <RoundPicker card={selected} close={() => setPicker(undefined)}/>}
+  </section>;
+}
