@@ -127,7 +127,7 @@ async function getMatches(category?: string): Promise<Listing<CricketFixture>> {
       return null;
     }),
   ]);
-  const existing = new Map(local?.matches.map(match => [match.id, match]));
+  const existing = new Map<string, CricketMatch>(local?.matches.map(match => [match.id, match]));
   const matches = provider.matches.map(row => {
     const stored = existing.get(row.localId);
     const match = stored?.home.name === row.home.name && stored.away.name === row.away.name ? stored : undefined;

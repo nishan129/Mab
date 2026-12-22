@@ -1,24 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import React from 'react';
-import { createServer } from 'vite';
 
-let vite, Panel, Slip, Card, Page, exchangeAmounts, quoteUsable, cricketService, wsService, api, exchangeErrorMessage;
+let Panel, Slip, Card, Page, exchangeAmounts, quoteUsable, cricketService, wsService, api, exchangeErrorMessage;
 test.before(async () => {
-  vite = await createServer({
-    root: fileURLToPath(new URL('../../../', import.meta.url)), configFile: false, envFile: false,
-    server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error',
-  });
   ({ CricketExchangePanel: Panel, CricketExchangeBetSlip: Slip } =
-    await vite.ssrLoadModule('/src/components/cricket/CricketExchangePanel.tsx'));
-  ({ CricketMatchCard: Card } = await vite.ssrLoadModule('/src/components/cricket/CricketMatchCard.tsx'));
-  ({ CricketPage: Page } = await vite.ssrLoadModule('/src/pages/CricketPage.tsx'));
-  ({ cricketService, exchangeErrorMessage, exchangeAmounts, quoteUsable } = await vite.ssrLoadModule('/src/services/cricketService.ts'));
-  ({ wsService } = await vite.ssrLoadModule('/src/services/websocketService.ts'));
-  ({ api } = await vite.ssrLoadModule('/src/services/api.ts'));
+    await import('./CricketExchangePanel.tsx'));
+  ({ CricketMatchCard: Card } = await import('./CricketMatchCard.tsx'));
+  ({ CricketPage: Page } = await import('../../screens/CricketPage.tsx'));
+  ({ cricketService, exchangeErrorMessage, exchangeAmounts, quoteUsable } = await import('../../services/cricketService.ts'));
+  ({ wsService } = await import('../../services/websocketService.ts'));
+  ({ api } = await import('../../services/api.ts'));
 });
-test.after(async () => { await vite?.close(); });
 
 const until = () => new Date(Date.now() + 60_000).toISOString();
 const market = (type = 'TOSS', status = 'OPEN', back = '1.77', lay = '1.80') => ({

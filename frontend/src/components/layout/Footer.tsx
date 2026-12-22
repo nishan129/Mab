@@ -1,5 +1,5 @@
 import React from 'react';
-import { Link } from 'react-router-dom';
+import Link from 'next/link';
 import { ShieldAlert, Lock, CheckCircle2, Award } from 'lucide-react';
 
 export const Footer: React.FC = () => {
@@ -47,9 +47,9 @@ export const Footer: React.FC = () => {
         {/* Footer Links & Copyright */}
         <div className="flex flex-col sm:flex-row items-center justify-between gap-4 pt-4 text-[12px]">
           <div className="flex flex-wrap items-center justify-center gap-4 text-gray-300">
-            <Link to="/responsible-gambling" className="hover:text-emerald-400 transition-colors">Responsible Gaming Policy</Link>
+            <Link href="/responsible-gambling" className="hover:text-emerald-400 transition-colors">Responsible Gaming Policy</Link>
             <span>•</span>
-            <Link to="/responsible-gambling" className="hover:text-emerald-400 transition-colors">Deposit Limits & Cool-off</Link>
+            <Link href="/responsible-gambling" className="hover:text-emerald-400 transition-colors">Deposit Limits & Cool-off</Link>
             <span>•</span>
             <a href="#terms" className="hover:text-gray-100 transition-colors">Terms of Service</a>
             <span>•</span>

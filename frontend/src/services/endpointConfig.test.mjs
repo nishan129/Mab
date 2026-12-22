@@ -1,35 +1,33 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createServer } from 'vite';
 
 const ticket = 'one + two&x=/?#';
 const api = 'https://api.example.test';
 const gateway = 'wss://gateway.example.test';
 
-// Load the actual Vite module with isolated build settings, without opening a socket.
+// Load the same endpoint module under isolated public Next.js build settings.
+let sequence = 0;
 async function loadEndpoints(t, apiUrl, wsUrl, withRewrite) {
-  const rewrites = withRewrite
-    ? [{ source: '/api/:path*', destination: 'https://legacy.example.test/api/:path*' }]
-    : [];
-  const vite = await createServer({
-    configFile: false,
-    envDir: false,
-    server: { middlewareMode: true, hmr: false, watch: null },
-    optimizeDeps: { noDiscovery: true },
-    define: {
-      'import.meta.env.VITE_API_URL': JSON.stringify(apiUrl) ?? 'undefined',
-      'import.meta.env.VITE_WS_URL': JSON.stringify(wsUrl) ?? 'undefined',
-      'window.location.origin': JSON.stringify('http://localhost:3000'),
-    },
-    plugins: [{
-      name: 'test-api-rewrite',
-      load(id) {
-        if (id.endsWith('/vercel.json')) return JSON.stringify({ rewrites });
-      },
-    }],
+  const variables = {
+    NEXT_PUBLIC_API_URL: apiUrl,
+    NEXT_PUBLIC_WS_URL: wsUrl,
+    NEXT_PUBLIC_API_PROXY_ORIGIN: withRewrite ? 'https://legacy.example.test' : '',
+  };
+  const previous = Object.fromEntries(Object.keys(variables).map(key => [key, process.env[key]]));
+  const previousWindow = globalThis.window;
+  for (const [key, value] of Object.entries(variables)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  globalThis.window = { location: { origin: 'http://localhost:3000' } };
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    globalThis.window = previousWindow;
   });
-  t.after(() => vite.close());
-  return vite.ssrLoadModule('/src/services/endpointConfig.ts');
+  return import(`./endpointConfig.ts?test=${++sequence}`);
 }
 
 for (const withRewrite of [true, false]) {

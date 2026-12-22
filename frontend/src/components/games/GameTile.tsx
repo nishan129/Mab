@@ -1,5 +1,5 @@
 import { useRef, useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import Link from 'next/link';
 import { Flame, Gamepad2, Heart, LockKeyhole, Play, Timer, Wrench, X } from 'lucide-react';
 import { gamePath, type LobbyCard } from './lobbyCatalog';
 
@@ -17,7 +17,7 @@ export function RoundPicker({ card, close }: { card: LobbyCard; close: () => voi
       <p>Choose a round duration</p>
       {card.entries.map(game => {
         const to = gamePath(game);
-        return to ? <Link to={to} key={game.gameId}>
+        return to ? <Link href={to} key={game.gameId}>
           {game.gameName}<Play size={16} fill="currentColor"/>
         </Link> : <div key={game.gameId}>{game.gameName} · MAINTENANCE</div>;
       })}
@@ -57,7 +57,7 @@ export function GameTile({ card, categoryName, saved, toggle, choose, pending, e
     {!path ? <button className="cx-cover" disabled>{contents}</button> :
       lottery && card.entries.length > 1 ?
         <button className="cx-cover" onClick={choose} title={details} aria-haspopup="dialog">{contents}</button> :
-        <Link className="cx-cover" to={path} title={details}>{contents}</Link>}
+        <Link className="cx-cover" href={path} title={details}>{contents}</Link>}
     {path && <button className="cx-heart" aria-label={'Favorite ' + card.name} aria-pressed={saved} onClick={toggle}>
       <Heart size={17} fill={saved ? 'currentColor' : 'none'} />
     </button>}

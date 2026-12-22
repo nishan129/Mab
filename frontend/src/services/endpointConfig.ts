@@ -1,11 +1,7 @@
-import vercelConfig from '../../vercel.json';
-
 /** Public endpoint configuration shared by REST and WebSocket clients. */
-const apiOrigin = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
-const gatewayOrigin = (import.meta.env.VITE_WS_URL || '').trim();
-const legacyApiRewrite = (vercelConfig.rewrites as Array<{ source: string; destination: string }> | undefined)
-  ?.find((rewrite) => rewrite.source === '/api/:path*');
-const legacyApiOrigin = legacyApiRewrite ? new URL(legacyApiRewrite.destination).origin : '';
+const apiOrigin = (process.env.NEXT_PUBLIC_API_URL || '').trim().replace(/\/+$/, '');
+const gatewayOrigin = (process.env.NEXT_PUBLIC_WS_URL || '').trim();
+const proxyOrigin = (process.env.NEXT_PUBLIC_API_PROXY_ORIGIN ?? 'https://mab-7lc3.onrender.com').trim();
 
 export function resolveApiUrl(endpoint: string): string {
   if (/^https?:\/\//i.test(endpoint)) return endpoint;
@@ -15,7 +11,7 @@ export function resolveApiUrl(endpoint: string): string {
 export function resolveWebSocketUrl(path: '/ws' | '/ws/aviator', ticket: string): string {
   // The dedicated gateway serves only /ws. The API owns /ws/aviator.
   const gateway = path === '/ws' ? gatewayOrigin : '';
-  const endpoint = new URL(gateway || apiOrigin || legacyApiOrigin || window.location.origin);
+  const endpoint = new URL(gateway || apiOrigin || proxyOrigin || window.location.origin);
   endpoint.protocol = endpoint.protocol === 'https:' || endpoint.protocol === 'wss:' ? 'wss:' : 'ws:';
   endpoint.pathname = path;
   endpoint.search = new URLSearchParams({ ticket }).toString();

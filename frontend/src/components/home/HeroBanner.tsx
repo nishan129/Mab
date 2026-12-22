@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Link } from 'react-router-dom';
+import Link from 'next/link';
 import { ChevronLeft, ChevronRight, Zap, Gift, Trophy, Play } from 'lucide-react';
+import Image from 'next/image';
 import heroImg from '../../assets/hero.png';
 
 import type { GameItem } from '../../types';
@@ -38,23 +39,23 @@ export function HeroBanner({ games }: { games: GameItem[] }) {
   </>;
 
   if (current === 'Aviator' && path) return <section className="cx-hero" aria-label="Featured game">
-    <img src="/images/lobby/hero.webp" width="1920" height="640" fetchPriority="high" alt=""/>
+    <Image src="/images/lobby/hero.webp" width={1920} height={640} sizes="(max-width: 768px) 100vw, 1280px" loading="eager" fetchPriority="high" alt=""/>
     <div className="cx-hero-copy">
       <span><Zap size={15} fill="currentColor"/> Featured game</span>
       <h1>Aviator</h1>
       <p>Cash out before the plane flies away.</p>
-      <Link to={path} className="cx-btn cx-primary"><Play size={17} fill="currentColor"/>Play Now</Link>
+      <Link href={path} className="cx-btn cx-primary"><Play size={17} fill="currentColor"/>Play Now</Link>
     </div>
     {controls}
   </section>;
 
   if (current === 'Welcome offer') return <section className="cx-hero cx-offer" aria-label="Welcome offer">
-    <img src="/images/lobby/welcome.webp" width="1920" height="640" alt=""/>
+    <Image src="/images/lobby/welcome.webp" width={1920} height={640} sizes="(max-width: 768px) 100vw, 1280px" loading="eager" fetchPriority="high" alt=""/>
     <div className="cx-hero-copy">
       <span><Gift size={16}/>Welcome offer</span>
       <h1>100% Match</h1>
       <p>First deposit bonus with a ₹1,000 welcome package.</p>
-      <Link to="/deposit" className="cx-btn cx-primary">Claim Bonus <ChevronRight size={18}/></Link>
+      <Link href="/deposit" className="cx-btn cx-primary">Claim Bonus <ChevronRight size={18}/></Link>
     </div>
     {controls}
   </section>;
@@ -73,7 +74,7 @@ export function HeroBanner({ games }: { games: GameItem[] }) {
 
         {/* Background Visual Graphic on Desktop */}
         <div className="absolute right-0 top-0 bottom-0 w-2/5 opacity-15 pointer-events-none hidden md:block overflow-hidden">
-          <img src={heroImg} alt="Hero Art" className="object-cover w-full h-full mix-blend-screen" />
+          <Image src={heroImg} alt="Hero Art" fill sizes="40vw" className="object-cover mix-blend-screen" />
         </div>
 
         {/* Content */}
@@ -98,7 +99,7 @@ export function HeroBanner({ games }: { games: GameItem[] }) {
           {/* Action CTA */}
           <div className="pt-2">
             <Link
-              to={slide.ctaLink}
+              href={slide.ctaLink}
               className="inline-flex items-center gap-2 px-5 sm:px-6 py-2.5 rounded-2xl bg-gradient-to-r from-[#D9AC52] via-[#D9AC52] to-[#bf913a] hover:opacity-95 text-black font-black text-xs sm:text-sm shadow-xl shadow-[#D9AC52]/20 transform active:scale-95 transition-all"
             >
               <span>{slide.ctaText}</span>

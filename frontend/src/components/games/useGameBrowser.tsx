@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { GameTile, RoundPicker } from './GameTile';
 import {
   CircleDot, Dices, Flame, Gamepad2, Heart, LayoutGrid,
@@ -35,7 +35,8 @@ export function useGameBrowser({ games, home, loading, failed, retry }: GameBrow
   const [category, setCategory] = useState('ALL');
   const [provider, setProvider] = useState('ALL');
   const [query, setQuery] = useState('');
-  const [saved, setSaved] = useState(readSaved);
+  const [saved, setSaved] = useState<string[]>([]);
+  useEffect(() => setSaved(readSaved()), []);
   const [picker, setPicker] = useState<string>();
   const listings = home ? cards.flatMap(card => card.entries) : games;
   const providers = [...new Set(listings.map(game => game.provider.toUpperCase()))];

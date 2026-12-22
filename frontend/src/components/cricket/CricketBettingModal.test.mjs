@@ -1,17 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import React from 'react';
-import { createServer } from 'vite';
 
 test('exchange modal applies the reconnect snapshot and ignores an older book event', async (t) => {
-  const vite = await createServer({
-    root: fileURLToPath(new URL('../../../', import.meta.url)), configFile: false, envFile: false,
-    server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error',
-  });
-  t.after(() => vite.close());
-  const { CricketBettingModal } = await vite.ssrLoadModule('/src/components/cricket/CricketBettingModal.tsx');
-  const { cricketService } = await vite.ssrLoadModule('/src/services/cricketService.ts');
+  const { CricketBettingModal } = await import('./CricketBettingModal.tsx');
+  const { cricketService } = await import('../../services/cricketService.ts');
   const book = version => ({ matchId: 'fixture', marketType: 'MATCH_WINNER', version,
     status: 'OPEN', back: [], lay: [] });
   t.mock.method(cricketService, 'getExchangeBook', async () => book(1));

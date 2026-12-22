@@ -1,7 +1,7 @@
 import React from 'react';
-import { NavLink } from 'react-router-dom';
+import { ActiveLink } from './ActiveLink';
 import { Home, Gamepad2, Plus, User, Trophy } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import Link from 'next/link';
 import { useAuth } from '../../context/AuthContext';
 
 export const BottomNav: React.FC = () => {
@@ -12,8 +12,8 @@ export const BottomNav: React.FC = () => {
       <div className="flex items-center justify-around max-w-md mx-auto">
         
         {/* 1. Home */}
-        <NavLink
-          to="/"
+        <ActiveLink
+          href="/"
           end
           className={({ isActive }) =>
             `flex flex-col items-center justify-center py-1 px-2.5 rounded-xl transition-all ${
@@ -29,11 +29,11 @@ export const BottomNav: React.FC = () => {
               </span>
             </>
           )}
-        </NavLink>
+        </ActiveLink>
 
         {/* 2. Cricket Arena */}
-        <NavLink
-          to="/cricket"
+        <ActiveLink
+          href="/cricket"
           className={({ isActive }) =>
             `flex flex-col items-center justify-center py-1 px-2.5 rounded-xl transition-all ${
               isActive ? 'text-[#bf913a]' : 'text-gray-400 hover:text-gray-200'
@@ -51,11 +51,11 @@ export const BottomNav: React.FC = () => {
               </span>
             </>
           )}
-        </NavLink>
+        </ActiveLink>
 
         {/* 3. Center Deposit Quick Action */}
                       <Link
-                      to={isAuthenticated ? '/deposit' : '/login'}
+                      href={isAuthenticated ? '/deposit' : '/login'}
                       className="-mt-5 flex flex-col items-center justify-center rounded-2xl outline-none focus:outline-none focus-visible:outline-none [-webkit-tap-highlight-color:transparent]"
                     >
                       <div className="h-12 w-12 rounded-2xl overflow-hidden border-[3px] border-[var(--casino-border)] bg-gradient-to-tr from-[#D9AC52] via-[#D9AC52] to-[#bf913a] text-black flex items-center justify-center shadow-[inset_0_2px_5px_rgba(255,255,255,0.3),inset_0_-3px_6px_rgba(120,80,15,0.2)] transform active:scale-95 transition-all">
@@ -67,8 +67,8 @@ export const BottomNav: React.FC = () => {
                       </span>
                     </Link>
         {/* 4. Casino Games */}
-        <NavLink
-          to="/games"
+        <ActiveLink
+          href="/games"
           className={({ isActive }) =>
             `flex flex-col items-center justify-center py-1 px-2.5 rounded-xl transition-all ${
               isActive ? 'text-[#D9AC52]' : 'text-gray-400 hover:text-gray-200'
@@ -83,11 +83,11 @@ export const BottomNav: React.FC = () => {
               </span>
             </>
           )}
-        </NavLink>
+        </ActiveLink>
 
         {/* 5. Account / Profile */}
-        <NavLink
-          to={isAuthenticated ? '/dashboard' : '/login'}
+        <ActiveLink
+          href={isAuthenticated ? '/dashboard' : '/login'}
           className={({ isActive }) =>
             `flex flex-col items-center justify-center py-1 px-2.5 rounded-xl transition-all ${
               isActive ? 'text-[#D9AC52]' : 'text-gray-400 hover:text-gray-200'
@@ -102,7 +102,7 @@ export const BottomNav: React.FC = () => {
               </span>
             </>
           )}
-        </NavLink>
+        </ActiveLink>
 
       </div>
     </nav>

@@ -1,3 +1,5 @@
+'use client';
+
 import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback, useRef } from 'react';
 import { User, WalletSnapshot } from '../types';
 import { authService } from '../services/authService';
@@ -20,17 +22,22 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const [token, setToken] = useState<string | null>(null);
-  const [user, setUser] = useState<User | null>(() => {
-    const saved = localStorage.getItem('7e_user');
-    return saved ? JSON.parse(saved) : null;
-  });
-  const [wallet, setWallet] = useState<WalletSnapshot | null>(() => {
-    const saved = localStorage.getItem('7e_user');
-    return saved ? JSON.parse(saved).info : null;
-  });
+  const [user, setUser] = useState<User | null>(null);
+  const [wallet, setWallet] = useState<WalletSnapshot | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const miniRouletteWalletGate = useRef(false);
   const deferredAccountRefresh = useRef(false);
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem('7e_user');
+      if (saved) {
+        const account: User = JSON.parse(saved);
+        setUser(account);
+        setWallet(account.info);
+      }
+    } catch { /* The server session remains the source of account information. */ }
+  }, []);
 
   const refreshAccount = useCallback(async () => {
     if (miniRouletteWalletGate.current) {

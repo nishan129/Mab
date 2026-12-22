@@ -1,5 +1,9 @@
+'use client';
+
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
+import Link from 'next/link';
+import { ActiveLink } from './ActiveLink';
+import { usePathname, useRouter } from 'next/navigation';
 import {
   CirclePlus, Crown, Gamepad2, History, House, LogOut, Menu, Plus, ShieldCheck,
   SlidersHorizontal, Trophy, UserRound, Wallet, X,
@@ -26,7 +30,7 @@ const account = [
 ];
 
 export function Brand() {
-  return <Link to="/" className="cx-brand" aria-label="CricX home">
+  return <Link href="/" className="cx-brand" aria-label="CricX home">
     CRIC<svg viewBox="0 0 42 36" aria-hidden="true">
       <path fill="#ab83ff" d="M6 4h12l5 9-6 6zM22 24l7-7 8 15H25z"/>
       <path fill="#8450ff" d="M0 35 30 1h12L12 35z"/>
@@ -36,7 +40,7 @@ export function Brand() {
 
 function Navigation() {
   const { isAuthenticated, isAdmin, wallet, user, logout } = useAuth();
-  const navigate = useNavigate();
+  const router = useRouter();
   const [open, setOpen] = useState(false);
   const menu = useRef<HTMLDivElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
@@ -62,17 +66,17 @@ function Navigation() {
       <Brand />
       <nav aria-label="Main" className="cx-links">
         {navigation.map(({ to, label, icon: Icon }) =>
-          <NavLink className="cx-link" to={to} key={to}><Icon size={18}/>{label}</NavLink>)}
+          <ActiveLink className="cx-link" href={to} key={to}><Icon size={18}/>{label}</ActiveLink>)}
       </nav>
       <div className="cx-actions">
         {isAuthenticated ? <>
-          <Link className="cx-balance" to="/wallet" aria-label="Wallet balance">
+          <Link className="cx-balance" href="/wallet" aria-label="Wallet balance">
             <Wallet size={17}/>₹{(wallet?.balance ?? 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}
           </Link>
-          <Link className="cx-btn cx-primary cx-deposit" to="/deposit" aria-label="Deposit"><Plus size={18}/><span>Deposit</span></Link>
+          <Link className="cx-btn cx-primary cx-deposit" href="/deposit" aria-label="Deposit"><Plus size={18}/><span>Deposit</span></Link>
         </> : <>
-          <Link className="cx-btn" to="/login">Log In</Link>
-          <Link className="cx-btn cx-primary" to="/register">Register</Link>
+          <Link className="cx-btn" href="/login">Log In</Link>
+          <Link className="cx-btn cx-primary" href="/register">Register</Link>
         </>}
         <div ref={menu} className={isAuthenticated ? 'cx-menu' : 'cx-menu cx-guest'}>
           <button ref={toggle} className="cx-toggle" aria-expanded={open} aria-label="Toggle navigation menu" onClick={() => setOpen(!open)}>
@@ -84,9 +88,9 @@ function Navigation() {
               <p>Cash ₹{wallet?.cash?.toFixed(2)} · Bonus ₹{wallet?.bonus?.toFixed(2)}</p>
             </div>}
             {[...navigation, ...account].map(({ to, label, icon: Icon }) =>
-              <Link to={to} key={to}><Icon size={18}/>{label}</Link>)}
-            {isAdmin && <Link to="/admin"><SlidersHorizontal size={18}/>Admin console</Link>}
-            {isAuthenticated && <button onClick={async () => { await logout(); navigate('/login'); }}><LogOut size={18}/>Log out</button>}
+              <Link href={to} key={to}><Icon size={18}/>{label}</Link>)}
+            {isAdmin && <Link href="/admin"><SlidersHorizontal size={18}/>Admin console</Link>}
+            {isAuthenticated && <button onClick={async () => { await logout(); router.push('/login'); }}><LogOut size={18}/>Log out</button>}
           </nav>}
         </div>
       </div>
@@ -101,9 +105,9 @@ function MobileNav() {
       navigation[0], { ...navigation[2], label: 'Cricket' },
       { to: '/deposit', label: 'Deposit', icon: CirclePlus },
       navigation[1], { ...account[0], label: 'Account', to: isAuthenticated ? '/dashboard' : '/login' },
-    ].map(({ to, label, icon: Icon }) => <NavLink key={label} to={to} className="cx-mobile-link">
+    ].map(({ to, label, icon: Icon }) => <ActiveLink key={label} href={to} className="cx-mobile-link">
       <Icon size={21}/>{label}
-    </NavLink>)}
+    </ActiveLink>)}
   </nav>;
 }
 
@@ -112,8 +116,8 @@ function SiteFooter() {
     <div className="cx-wrap">
       <div className="cx-foot-links">
         <Brand />
-        <Link to="/games">Games</Link><Link to="/vip">VIP Club</Link>
-        <Link to="/responsible-gambling">Responsible gaming & limits</Link>
+        <Link href="/games">Games</Link><Link href="/vip">VIP Club</Link>
+        <Link href="/responsible-gambling">Responsible gaming & limits</Link>
         <a href="#terms">Terms of Service</a><a href="#privacy">Privacy Policy</a>
         <a href="#provably-fair">RNG Certification</a>
       </div>
@@ -126,7 +130,7 @@ function SiteFooter() {
 }
 
 export function SiteFrame({ children, ageGate }: { children: ReactNode; ageGate: ReactNode }) {
-  const { pathname } = useLocation();
+  const pathname = usePathname();
   const route = pathname.toLowerCase().replace(/\/+$/, '') || '/';
   // Keep the original shell and inherited tokens on every protected game surface.
   if (['/cricket','/lottery','/aviator','/mini-roulette','/road-crossing'].includes(route)) {

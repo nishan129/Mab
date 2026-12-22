@@ -1,6 +1,6 @@
 import { useMemo, type ReactNode } from 'react';
 import { ChevronRight, CircleDot, Flame, Gamepad2, Radio, Rocket, Spade, Wrench } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import Link from 'next/link';
 import { useGameBrowser } from '../games/useGameBrowser';
 import type { useLobby } from '../games/useLobby';
 import { HeroBanner } from './HeroBanner';
@@ -50,7 +50,7 @@ export function HomeLobby({ children, ...catalog }: ReturnType<typeof useLobby> 
         {ready && active.length > 0 && <>
           <header className="home-title">
             <h2>{featured ? <><Flame aria-hidden fill="currentColor"/>Trending Games</> : <><Gamepad2 aria-hidden/>{title}</>}</h2>
-            <Link to="/games">View all <ChevronRight size={16}/></Link>
+            <Link href="/games">View all <ChevronRight size={16}/></Link>
           </header>
           {featured && trending.length >= 5
             ? <div className="home-trending" data-count={trending.length}>{trending.map(({ card, favoriteKey }) => tile(card, favoriteKey))}</div>

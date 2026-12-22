@@ -1,32 +1,48 @@
-# React + TypeScript + Vite
+# CRICX frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+The frontend uses Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS 4, Lucide React and Framer Motion. It runs independently from the existing API and WebSocket services.
 
-Currently, two official plugins are available:
+## Run locally
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+Use Node.js 22 or later (Node.js 22.15+ for the test runner).
 
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```sh
+npm ci
+npm run dev
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+The development server runs at `http://localhost:3000`.
+
+Copy `.env.example` to `.env.local` to configure the frontend. For an existing local backend on port 8000, set `NEXT_PUBLIC_API_URL=http://localhost:8000`. The frontend also accepts the previous `VITE_API_URL` and `VITE_WS_URL` build variables as fallbacks for existing deployment settings.
+
+- `NEXT_PUBLIC_API_URL` sets the REST API origin and the default WebSocket origin. Leave it empty for same-origin REST requests through Next.js rewrites.
+- `NEXT_PUBLIC_WS_URL` optionally sets the dedicated `/ws` gateway. `/ws/aviator` uses the API origin.
+- `NEXT_PUBLIC_API_PROXY_ORIGIN` overrides the existing deployed API origin when using the same-origin proxy.
+- `NEXT_PUBLIC_SITE_URL` sets the public frontend origin for canonical URLs and the sitemap. Vercel's production hostname is used if this is unset.
+
+Use origins without path segments, and rebuild after changing public production variables. Authentication continues to use the existing API session cookies. Configure the existing API to allow the frontend origin if you use a direct cross-origin API URL.
+
+## Production and verification
+
+```sh
+npm run typecheck
+npm run lint
+npm test
+npm run build
+npm start
+```
+
+Next.js emits the production application into `.next/`. Deploy the `frontend` directory with the Next.js framework preset on Vercel, or run `npm start` behind a reverse proxy. The existing Vercel lottery cron and REST rewrite destinations are retained.
+
+With the production frontend running at `http://127.0.0.1:3000`, run `npm run test:browser` to verify routes, responsive navigation, image loading, registration, and authentication redirects using isolated browser API fixtures. Set `FRONTEND_TEST_ORIGIN` for another local port and `ROAD_TEST_CHROME` for a custom Chrome executable. The browser smoke test does not require the backend or a real account.
+
+The older repository-level Road Crossing browser harness serves `dist/index.html` with a Python test server. It needs a separate harness migration to run against a Next.js server. The frontend's existing Road Crossing browser test and game component/service tests remain in the project.
+
+## Structure
+
+- `src/app/` contains file-based routes, legacy URL entries, route metadata, the root layout, and application providers.
+- `src/screens/` contains the existing page components and game-specific hooks/styles.
+- `src/components/`, `src/context/`, `src/services/`, and `src/types/` retain the shared UI, auth, game, wallet, and real-time integration code.
+- `public/` contains the existing images, fonts, icons and audio.
+
+Protected screens wait for the existing cookie-session validation before rendering. The admin route also checks the authenticated user's role. Public pages are prerendered when possible and live content continues to load through the existing API services after hydration.
