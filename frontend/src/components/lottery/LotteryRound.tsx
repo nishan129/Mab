@@ -279,10 +279,10 @@ function useDrawMotion(period: LotteryPeriod | null, urgent: boolean, payload: R
 
 /** Owns the 1 Hz countdown so only this subtree re-renders each tick, not the whole page. */
 export const RoundSection = memo(function RoundSection({ period, loading, family, payload, onShowRules }: RoundSectionProps) {
-  const secondsLeft = useCountdown(period?.periodEnd, period?.issueNumber, period?.serverTimeOffset);
+  const playCountdownTick = useLotteryCountdownSound(period);
+  const secondsLeft = useCountdown(period?.periodEnd, period?.issueNumber, period?.serverTimeOffset, playCountdownTick);
   const urgent = secondsLeft >= 1 && secondsLeft <= 5;
   const rolling = useDrawMotion(family === 'WinGo' ? null : period, urgent, payload);
-  useLotteryCountdownSound(period, secondsLeft);
 
   return (
     <>

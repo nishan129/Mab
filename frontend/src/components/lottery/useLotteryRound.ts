@@ -8,15 +8,19 @@ import { PollingBackoff } from '../../services/pollingBackoff';
 /* ───────────── hooks ───────────── */
 
 /** Counts down from a server value using a wall-clock deadline, so it stays accurate if Android throttles timers. */
-export function useCountdown(periodEnd: number | undefined, issueNumber: string | undefined, serverTimeOffset?: number) {
+export function useCountdown(periodEnd: number | undefined, issueNumber: string | undefined, serverTimeOffset?: number, onTick?: (seconds: number) => void) {
   const [seconds, setSeconds] = useState(0);
 
   useEffect(() => {
-    const tick = () => setSeconds(secondsUntil(periodEnd ?? Date.now(), Date.now(), serverTimeOffset));
+    const tick = () => {
+      const remaining = secondsUntil(periodEnd ?? Date.now(), Date.now(), serverTimeOffset);
+      setSeconds(remaining);
+      onTick?.(remaining);
+    };
     tick();
     const id = window.setInterval(() => { if (isVisible()) tick(); }, 250);
     return () => window.clearInterval(id);
-  }, [periodEnd, issueNumber, serverTimeOffset]);
+  }, [periodEnd, issueNumber, serverTimeOffset, onTick]);
 
   return seconds;
 }
