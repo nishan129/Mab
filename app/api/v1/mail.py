@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from sqlalchemy import select, func
 
+from app.core.rate_limits import account_budget
 from app.database import get_db
 from app.models.user import User
 from app.models.wallet import WalletEntryType
@@ -74,7 +75,7 @@ def get_unread_count(
     return success_response(data={"unreadCount": count})
 
 
-@router.post("/api/account/claimMailReward")
+@router.post("/api/account/claimMailReward", dependencies=[account_budget("reward")])
 def claim_mail_reward(
     req: ClaimMailRewardRequest,
     current_user: User = Depends(get_current_user),
@@ -102,7 +103,7 @@ def claim_mail_reward(
     return success_response(data={"rewardAmount": float(amount)}, message=f"Claimed ₹{amount:.2f} bonus reward!")
 
 
-@router.post("/api/col/item")
+@router.post("/api/col/item", dependencies=[account_budget("reward")])
 def claim_bag_item(
     req: ClaimItemRequest,
     current_user: User = Depends(get_current_user),

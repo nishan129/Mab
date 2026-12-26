@@ -1,4 +1,4 @@
-"""Shared password validation for the bcrypt-backed credential flow."""
+"""Shared password validation, including the legacy bcrypt input boundary."""
 import re
 
 COMMON_PASSWORDS = {

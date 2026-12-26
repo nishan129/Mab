@@ -2,9 +2,16 @@ import os
 import pytest
 import secrets
 import time
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+from threading import Lock
 from decimal import Decimal
 from cryptography.hazmat.primitives import hashes
+from cryptography import x509
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 from cryptography.hazmat.primitives.twofactor.totp import TOTP
+from jose import jwt
 from typing import Generator
 from starlette.testclient import TestClient
 from sqlalchemy import create_engine
@@ -63,6 +70,8 @@ from app.models.payment import PaymentMethod
 from app.models.user import User, UserCredential
 from app.models.auth_state import AdminAuthenticator
 from app.services.admin_mfa import encrypt_seed
+from app.services import request_limits
+from app.services import firebase_phone
 from app.models.wallet import Wallet, WalletEntryType
 from app.models.aviator_redis import AviatorEngineEpoch
 from app.services.wallet_ledger_service import WalletLedgerService
@@ -73,6 +82,71 @@ TestSessionLocal = sessionmaker(
     autocommit=False,
     autoflush=False
 )
+
+
+@pytest.fixture(autouse=True)
+def request_budget_store(monkeypatch):
+    """Isolate normal tests from shared Redis budgets. Integration cases use Redis."""
+    class LocalBudgetStore:
+        def __init__(self):
+            self.state = {}
+            self.lock = Lock()
+
+        def eval(self, _script, n, *args):
+            keys = args[:n]
+            window = args[n]
+            budgets = args[n + 1:]
+            now = time.monotonic()
+            with self.lock:
+                for key in keys:
+                    if key in self.state and self.state[key][1] <= now:
+                        del self.state[key]
+                retry = max((self.state[key][1] - now for key, limit in zip(keys, budgets)
+                             if key in self.state and self.state[key][0] >= limit), default=0)
+                if retry:
+                    return max(1, int(retry))
+                for key in keys:
+                    count, end = self.state.get(key, (0, now + window))
+                    self.state[key] = count + 1, end
+                return 0
+
+    store = LocalBudgetStore()
+    monkeypatch.setattr(request_limits, "_client", lambda: store)
+
+
+@pytest.fixture(scope="session")
+def firebase_signing_key():
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "SAT Firebase fixture")])
+    now = datetime.now(timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(days=1))
+            .not_valid_after(now + timedelta(days=1)).sign(key, hashes.SHA256()))
+    return key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()), cert.public_bytes(Encoding.PEM).decode()
+
+
+@pytest.fixture
+def firebase_signup(monkeypatch, firebase_signing_key):
+    key, cert = firebase_signing_key
+    project = "sat-local-test-fixture"
+    monkeypatch.setattr(firebase_phone.settings, "FIREBASE_PROJECT_ID", project)
+    monkeypatch.setattr(firebase_phone, "_certificates", lambda: {"fixture": cert})
+
+    def payload(fields, *, claims=None, kid="fixture"):
+        phone = fields["phone"]
+        phone = f"+91{phone}" if len(phone) == 10 and phone.isdigit() else f"+{phone.lstrip('+')}"
+        now = int(time.time())
+        token_claims = {
+            "iss": f"https://securetoken.google.com/{project}", "aud": project,
+            "sub": "fixture-" + phone[1:], "iat": now, "exp": now + 600, "auth_time": now - 1,
+            "phone_number": phone, "firebase": {"sign_in_provider": "phone"},
+        }
+        token_claims.update(claims or {})
+        return {**fields, "phone": phone,
+                "signupUserId": fields.get("signupUserId", "test-" + uuid4().hex[:12]),
+                "firebaseIdToken": jwt.encode(token_claims, key, algorithm="RS256", headers={"kid": kid})}
+
+    return payload
 
 
 @pytest.fixture(scope="session")

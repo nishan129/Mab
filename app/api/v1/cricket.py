@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
 from decimal import Decimal
 
+from app.core.rate_limits import account_budget
 from app.database import get_db
 from app.models.user import User
 from app.schemas.common import success_response
@@ -67,7 +68,7 @@ async def decimal_bet_body(request: Request, payload: ExchangeWagerRequest) -> E
     return payload.model_copy(update={"stake": raw["stake"], "odds": raw["odds"]})
 
 
-@exchange_routes.post("/bets")
+@exchange_routes.post("/bets", dependencies=[account_budget("bet")])
 def submit_exchange_bet(payload: ExchangeWagerRequest = Depends(decimal_bet_body), key: str = Header(alias="Idempotency-Key"),
                         user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     from app.services.aviator_games import _check_rate_limit
@@ -85,13 +86,13 @@ def exchange_history(matchId: str | None = None, cursor: UUID | None = None, lim
     return success_response(exchange.my_bets(db, user.id, matchId, cursor, limit))
 
 
-@exchange_routes.post("/markets/{market_id}/settle")
+@exchange_routes.post("/markets/{market_id}/settle", dependencies=[account_budget("admin-finance")])
 def finalize_exchange_market(market_id: int, payload: ExchangeSettlementRequest, admin: User = Depends(require_admin("cricket.settle")),
                              db: Session = Depends(get_db)):
     return success_response(exchange.settle_market(db, market_id, payload.winningSelectionId, admin.id))
 
 
-@exchange_routes.post("/markets/{market_id}/void")
+@exchange_routes.post("/markets/{market_id}/void", dependencies=[account_budget("admin-finance")])
 def void_exchange_market(market_id: int, payload: ExchangeVoidRequest, admin: User = Depends(require_admin("cricket.settle")),
                          db: Session = Depends(get_db)):
     return success_response(exchange.void_market(db, market_id, payload.reason, admin.id))
@@ -152,7 +153,7 @@ def get_demo_cricket_match(db: Session = Depends(get_db)):
     return success_response(data=CricketDemoService.get_match(db))
 
 
-@router.post("/demo/bets")
+@router.post("/demo/bets", dependencies=[account_budget("bet")])
 def place_demo_cricket_bet(
     req: CricketDemoBetRequest,
     current_user: User = Depends(get_current_user),
@@ -211,7 +212,7 @@ def get_cricket_fantasy_data(match_id: str, db: Session = Depends(get_db)):
     return success_response(data=CricketService.get_fantasy_data(session=db, match_id=match_id))
 
 
-@router.post("/bet")
+@router.post("/bet", dependencies=[account_budget("bet")])
 def place_cricket_bet(
     req: CricketBetRequest,
     request: Request,

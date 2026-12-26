@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import { cleanMobileInput, toInternationalMobile } from '../utils/mobileNumber';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '../context/AuthContext';
@@ -47,7 +48,8 @@ export const LoginPage: React.FC = () => {
       if (registeredPhone === null) return;
       sessionStorage.removeItem('cricx.registration.phone');
       setRegistered(true);
-      setPhone(registeredPhone.startsWith('91') && registeredPhone.length === 12 ? registeredPhone.slice(2) : registeredPhone);
+      const digits = registeredPhone.replace(/\D/g, '');
+      setPhone(digits.startsWith('91') && digits.length === 12 ? digits.slice(2) : digits.length > 10 ? `+${digits}` : digits);
     } catch { /* The login form remains available when storage is disabled. */ }
   }, []);
   const [password, setPassword] = useState('');
@@ -61,7 +63,7 @@ export const LoginPage: React.FC = () => {
 
   const handlePasswordLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!phone.trim() || !password) {
+    if (!toInternationalMobile(phone) || !password) {
       setErrorMsg('Enter your mobile number and password.');
       return;
     }
@@ -262,20 +264,16 @@ export const LoginPage: React.FC = () => {
                     <div className="relative">
                       <div className="pointer-events-none absolute left-3.5 top-1/2 flex -translate-y-1/2 items-center gap-1.5 border-r border-[var(--casino-border)] pr-3 text-xs font-bold text-gray-400">
                         <Phone className="h-3.5 w-3.5" />
-                        <span>+91</span>
+                        {!phone.startsWith('+') && <span>+91</span>}
                       </div>
                       <input
                         id="login-phone"
                         type="tel"
-                        inputMode="numeric"
                         autoComplete="username"
                         placeholder="9876543210"
                         value={phone}
-                        onChange={(e) => {
-                          const digits = e.target.value.replace(/\D/g, '');
-                          setPhone(digits.startsWith('91') && digits.length === 12 ? digits.slice(2) : digits.slice(0, 10));
-                        }}
-                        className={`${INPUT} pl-[5.25rem] pr-4`}
+                        onChange={e => setPhone(cleanMobileInput(e.target.value))}
+                        className={`${INPUT} ${phone.startsWith('+') ? 'pl-12' : 'pl-[5.25rem]'} pr-4`}
                         required
                       />
                     </div>

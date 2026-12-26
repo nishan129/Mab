@@ -7,13 +7,12 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from fastapi import Depends, HTTPException
 from jose import jwt
 from starlette.concurrency import run_in_threadpool
-from app.core.security import SOCKET_TICKET_PURPOSE, decode_credential, decode_token
+from app.core.security import SOCKET_TICKET_PURPOSE, credential_is_revoked, decode_credential, decode_token
 from app.core.dependencies import get_current_user
 from app.core.websocket_manager import ws_manager
 from app.database import SessionLocal
 from app.config import settings
 from app.models.user import User
-from app.models.auth_state import RefreshToken
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy import select
 from app.schemas.common import success_response
@@ -47,6 +46,7 @@ async def issue_generic_ws_ticket(user: User = Depends(get_current_user)):
         "aud": GENERIC_WS_AUDIENCE,
         "purpose": SOCKET_TICKET_PURPOSE,
         "family_id": user.auth_family_id,
+        "session_exp": user.auth_session_exp,
         "iat": now,
         "exp": now + timedelta(seconds=GENERIC_WS_TICKET_TTL_SECONDS),
         "jti": jti,
@@ -80,9 +80,7 @@ async def consume_generic_ws_ticket(ticket: str, redis) -> int | None:
 
     def validate_user():
         with SessionLocal() as session:
-            family_id = payload.get("family_id")
-            if family_id and session.execute(select(RefreshToken.token_hash).where(
-                    RefreshToken.family_id == family_id, RefreshToken.revoked_at.is_not(None)).limit(1)).first():
+            if credential_is_revoked(ticket, payload, session):
                 return False
             user = session.execute(select(User).where(User.id == user_id)).scalars().first()
             return bool(user and user.status == "ACTIVE")
@@ -116,7 +114,11 @@ async def _serve(websocket: WebSocket, token: str | None, *, ticket: str | None 
         if user_id is None:
             await websocket.close(code=4401, reason="invalid_ticket")
             return
-        await _serve_authenticated(websocket, user_id)
+        claims = decode_generic_ws_ticket(ticket)
+        if claims is None:
+            await websocket.close(code=4401, reason="invalid_ticket")
+            return
+        await _serve_authenticated(websocket, user_id, claims.get("session_exp", claims["exp"]))
         return
     token = token or websocket.cookies.get(settings.AUTH_COOKIE_NAME)
     if not token:
@@ -180,15 +182,22 @@ async def _serve(websocket: WebSocket, token: str | None, *, ticket: str | None 
         ws_manager.disconnect(user_id, websocket)
 
 
-async def _serve_authenticated(websocket: WebSocket, user_id: int):
+async def _serve_authenticated(websocket: WebSocket, user_id: int, deadline: int):
     if not await ws_manager.connect(user_id, websocket):
         return
     last_activity = asyncio.get_running_loop().time()
     try:
         while True:
+            remaining = deadline - datetime.now(timezone.utc).timestamp()
+            if remaining <= 0:
+                await websocket.close(code=4401, reason="session_expired")
+                return
             try:
                 raw = await asyncio.wait_for(websocket.receive_text(),
-                    timeout=settings.WS_HEARTBEAT_INTERVAL_SECONDS)
+                    timeout=min(settings.WS_HEARTBEAT_INTERVAL_SECONDS, remaining))
+                if datetime.now(timezone.utc).timestamp() >= deadline:
+                    await websocket.close(code=4401, reason="session_expired")
+                    return
                 if len(raw.encode("utf-8")) > settings.WS_MAX_MESSAGE_BYTES:
                     await websocket.close(code=1009, reason="message_too_large")
                     return
@@ -205,6 +214,9 @@ async def _serve_authenticated(websocket: WebSocket, user_id: int):
                 elif isinstance(msg, dict) and msg.get("code") == "INIT":
                     await ws_manager.send_init_event(websocket)
             except asyncio.TimeoutError:
+                if datetime.now(timezone.utc).timestamp() >= deadline:
+                    await websocket.close(code=4401, reason="session_expired")
+                    return
                 if asyncio.get_running_loop().time() - last_activity >= settings.WS_IDLE_TIMEOUT_SECONDS:
                     await websocket.close(code=1001, reason="idle_timeout")
                     return

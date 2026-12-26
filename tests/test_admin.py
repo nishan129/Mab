@@ -2,9 +2,9 @@ import pytest
 from starlette.testclient import TestClient
 
 
-def test_admin_backoffice_operations(client: TestClient, admin_login_payload, admin_verification):
+def test_admin_backoffice_operations(client: TestClient, admin_login_payload, admin_verification, firebase_signup):
     # 1. Non-admin user login
-    client.post("/api/account/register", json={"phone": "919777888999", "pwd": "pwd123password", "age": 22})
+    client.post("/api/account/register", json=firebase_signup({"phone": "919777888999", "pwd": "pwd123password", "age": 22}))
     player_res = client.post("/api/account/phone/login", json={"phone": "919777888999", "pwd": "pwd123password"})
     player_token = player_res.json()["data"]["acv"]
 

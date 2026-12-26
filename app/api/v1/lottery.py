@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, Header, Query, HTTPException
 from typing import Optional
 from sqlalchemy.orm import Session
 
+from app.core.rate_limits import account_budget
 from app.database import get_db, engine
 from app.config import settings
 from app.models.user import User
@@ -83,7 +84,7 @@ async def get_current_period(
     return success_response(data=response)
 
 
-@router.post("/bet")
+@router.post("/bet", dependencies=[account_budget("bet")])
 async def place_lottery_bet(
     req: LotteryBetRequest,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key", max_length=128),
@@ -137,7 +138,7 @@ def get_changlong_streaks(db: Session = Depends(get_db)):
     return success_response(data=[s.model_dump() for s in streaks])
 
 
-@router.get("/my-bets")
+@router.get("/my-bets", dependencies=[account_budget("financial-read")])
 def get_my_lottery_bets(
     game_type: Optional[str] = Query(None, alias="gameType"),
     limit: int = Query(20, ge=1, le=50),

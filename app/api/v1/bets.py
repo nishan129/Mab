@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from sqlalchemy import select, union_all, literal, null
 
+from app.core.rate_limits import account_budget
 from app.database import get_db
 from app.models.user import User
 from app.models.payment import PaymentOrder, WithdrawalOrder, PayoutMethod
@@ -21,8 +22,8 @@ class FinancialOrdersRequest(BaseModel):
     pageSize: int = Field(default=20, ge=1, le=100)
 
 
-@router.post("/api/account/bets/hist")
-@router.post("/api/account/bets/hist2")
+@router.post("/api/account/bets/hist", dependencies=[account_budget("financial-read")])
+@router.post("/api/account/bets/hist2", dependencies=[account_budget("financial-read")])
 def get_bet_history(
     payload: Dict[str, Any] = Body(default={}),
     current_user: User = Depends(get_current_user),
@@ -50,7 +51,7 @@ def get_bet_history(
     return success_response(data=history)
 
 
-@router.post("/api/account/my/orders")
+@router.post("/api/account/my/orders", dependencies=[account_budget("financial-read")])
 def get_my_financial_orders(
     payload: FinancialOrdersRequest = Body(default=FinancialOrdersRequest()),
     current_user: User = Depends(get_current_user),
@@ -103,7 +104,7 @@ def get_my_financial_orders(
     return success_response(data={"orders": orders, "page": payload.page, "pageSize": page_size})
 
 
-@router.post("/api/account/show/order")
+@router.post("/api/account/show/order", dependencies=[account_budget("financial-read")])
 def show_order_detail(
     payload: Dict[str, Any] = Body(...),
     current_user: User = Depends(get_current_user),

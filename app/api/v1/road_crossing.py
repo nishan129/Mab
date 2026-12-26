@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
+from app.core.rate_limits import account_budget
 from app.config import settings
 from app.core.dependencies import require_admin, get_current_user
 from app.core.exceptions import AppException
@@ -113,7 +114,7 @@ def get_state(mode: RoadMode | None = None, user: User = Depends(get_current_use
     return success_response(game_state(db, user))
 
 
-@router.post("/free/commitments")
+@router.post("/free/commitments", dependencies=[account_budget("arcade")])
 def new_free_commitment(request: CommitmentRequest, idempotency_key: str = Header(..., alias="Idempotency-Key"),
                         user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _arcade_action(user, "commitment")
@@ -123,7 +124,7 @@ def new_free_commitment(request: CommitmentRequest, idempotency_key: str = Heade
         body=request.model_dump(), operation=lambda: arcade.commitment(db, user.id)))
 
 
-@router.post("/free/rounds/{round_id}/play")
+@router.post("/free/rounds/{round_id}/play", dependencies=[account_budget("arcade")])
 def play_free_round(round_id: str, request: FreePlayRequest, idempotency_key: str = Header(..., alias="Idempotency-Key"),
                     user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _arcade_action(user, "play")
@@ -132,7 +133,7 @@ def play_free_round(round_id: str, request: FreePlayRequest, idempotency_key: st
         body=body, operation=lambda: arcade.play(db, user.id, round_id, **body)))
 
 
-@router.post("/free/rounds/{round_id}/advance")
+@router.post("/free/rounds/{round_id}/advance", dependencies=[account_budget("arcade")])
 def advance_free_round(round_id: str, request: VersionRequest, idempotency_key: str = Header(..., alias="Idempotency-Key"),
                        user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _arcade_action(user, "advance")
@@ -140,7 +141,7 @@ def advance_free_round(round_id: str, request: VersionRequest, idempotency_key: 
         body=request.model_dump(), operation=lambda: arcade.advance(db, user.id, round_id, request.expected_version)))
 
 
-@router.post("/free/rounds/{round_id}/stop")
+@router.post("/free/rounds/{round_id}/stop", dependencies=[account_budget("arcade")])
 def stop_free_round(round_id: str, request: VersionRequest, idempotency_key: str = Header(..., alias="Idempotency-Key"),
                     user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _arcade_action(user, "stop")
@@ -148,7 +149,7 @@ def stop_free_round(round_id: str, request: VersionRequest, idempotency_key: str
         body=request.model_dump(), operation=lambda: arcade.stop(db, user.id, round_id, request.expected_version)))
 
 
-@router.post("/commitments")
+@router.post("/commitments", dependencies=[account_budget("bet")])
 def new_commitment(request: CommitmentRequest, idempotency_key: str = Header(..., alias="Idempotency-Key"),
                    user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _user(user, db)
@@ -158,7 +159,7 @@ def new_commitment(request: CommitmentRequest, idempotency_key: str = Header(...
     return success_response(result)
 
 
-@router.post("/rounds/{round_id}/play")
+@router.post("/rounds/{round_id}/play", dependencies=[account_budget("bet")])
 def play_round(round_id: str, request: PlayRequest, idempotency_key: str = Header(..., alias="Idempotency-Key"),
                user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _user(user, db)
@@ -168,7 +169,7 @@ def play_round(round_id: str, request: PlayRequest, idempotency_key: str = Heade
     return success_response(result)
 
 
-@router.post("/rounds/{round_id}/advance")
+@router.post("/rounds/{round_id}/advance", dependencies=[account_budget("bet")])
 def advance_round(round_id: str, request: VersionRequest, idempotency_key: str = Header(..., alias="Idempotency-Key"),
                   user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _user(user, db)
@@ -178,7 +179,7 @@ def advance_round(round_id: str, request: VersionRequest, idempotency_key: str =
     return success_response(result)
 
 
-@router.post("/rounds/{round_id}/cashout")
+@router.post("/rounds/{round_id}/cashout", dependencies=[account_budget("bet")])
 def cashout_round(round_id: str, request: VersionRequest, idempotency_key: str = Header(..., alias="Idempotency-Key"),
                   user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _user(user, db)
@@ -188,7 +189,7 @@ def cashout_round(round_id: str, request: VersionRequest, idempotency_key: str =
     return success_response(result)
 
 
-@router.post("/rounds/{round_id}/return")
+@router.post("/rounds/{round_id}/return", dependencies=[account_budget("bet")])
 def return_round_stake(round_id: str, request: VersionRequest, idempotency_key: str = Header(..., alias="Idempotency-Key"),
                        user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _user(user, db)
@@ -288,7 +289,7 @@ def admin_reviews(limit: int = Query(default=50, ge=1, le=100), user: User = Dep
         "walletHoldId": row.wallet_hold_id, "betId": row.bet_id} for row in rows]})
 
 
-@router.post("/admin/rounds/{round_id}/resolution-request")
+@router.post("/admin/rounds/{round_id}/resolution-request", dependencies=[account_budget("admin-finance")])
 def request_admin_resolution(round_id: str, request: ReasonRequest,
                              idempotency_key: str = Header(..., alias="Idempotency-Key"),
                              user: User = Depends(require_admin("road.resolve")), db: Session = Depends(get_db)):
@@ -309,6 +310,6 @@ def admin_resolutions(limit: int = Query(default=50, ge=1, le=100), user: User =
         "requestedBy": row.requested_by, "reason": row.reason, "createdAt": row.created_at.isoformat()} for row in rows]})
 
 
-@router.post("/admin/resolutions/{resolution_id}/approve")
+@router.post("/admin/resolutions/{resolution_id}/approve", dependencies=[account_budget("admin-finance")])
 def approve_admin_resolution(resolution_id: str, user: User = Depends(require_admin("road.resolve")), db: Session = Depends(get_db)):
     return success_response(approve_refund_resolution(db, resolution_id=resolution_id, admin_id=user.id))

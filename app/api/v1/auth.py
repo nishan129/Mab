@@ -3,20 +3,22 @@ import logging
 import httpx
 from fastapi import APIRouter, Depends, Request, Header, Response, HTTPException
 from fastapi.responses import JSONResponse
+from datetime import datetime, timezone
 from typing import Optional
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.schemas.common import success_response
-from app.schemas.auth import PhoneLoginRequest, PhoneRegisterRequest, SmsLoginRequest, SendSmsRequest, StepUpRequest
+from app.schemas.auth import PhoneLoginRequest, PhoneRegisterRequest, StepUpRequest
 from app.services.auth_service import AuthService
 from app.core.dependencies import get_current_user
 from app.models.user import User
 from app.config import settings
-from app.core.security import create_access_token
-from app.core.exceptions import UnauthorizedException, AppException
-from app.services.login_rate_limit import enforce_phone_login_limit, record_failed_phone_login
-from app.services.sms_verification import LOGIN_SCOPE, OTP_TTL_SECONDS, require_sms_enabled, send_code
+from app.core.security import create_access_token, decode_refresh_token, decode_token
+from app.core.exceptions import UnauthorizedException, AppException, BadRequestException
+from app.services.request_limits import client_ip, reserve
+from app.core.rate_limits import account_budget
+from app.services.firebase_phone import verify_signup_phone
 
 
 def _cookie_options(path: str) -> dict:
@@ -60,23 +62,25 @@ def _require_turnstile(token: str | None, *, required: bool = False) -> None:
 
 def _set_auth_cookie(response: Response, auth_data, request: Request, db: Session) -> dict:
     family_id = str(uuid.uuid4())
+    started = datetime.utcnow()
     token = create_access_token(auth_data.userId, role=auth_data.role, mobile=auth_data.mobile,
-                                family_id=family_id)
+                                family_id=family_id, not_after=AuthService.session_deadline(started))
     refresh_token = AuthService.issue_refresh_token(
         db, auth_data.userId, family_id,
         request.client.host if request.client else None,
         request.headers.get("user-agent"),
+        started_at=started,
     )
     response.set_cookie(
         key=settings.AUTH_COOKIE_NAME,
         value=token,
-        max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        max_age=_cookie_age(decode_token(token)),
         **_cookie_options("/"),
     )
     response.set_cookie(
         key=settings.REFRESH_COOKIE_NAME,
         value=refresh_token,
-        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
+        max_age=_cookie_age(decode_refresh_token(refresh_token)),
         **_cookie_options(f"{settings.API_V1_STR}/auth/refresh"),
     )
     data = auth_data.model_dump()
@@ -92,16 +96,10 @@ def phone_login(
     x_idempotency_key: Optional[str] = Header(None, alias="X-Idempotency-Key"),
     db: Session = Depends(get_db)
 ):
+    reserve("auth-entry", client_ip(request), None)
     _require_turnstile(req.turnstileToken)
-    client_ip = request.client.host if request.client else "127.0.0.1"
-    if req.loginType not in {"guest", "google"}:
-        enforce_phone_login_limit(AuthService._normalize_phone(req.phone or ""), client_ip)
-    try:
-        auth_data = AuthService.phone_login(db, req, client_ip=client_ip)
-    except AppException as exc:
-        if exc.message_code == "ERR_INVALID_CREDENTIALS":
-            record_failed_phone_login(AuthService._normalize_phone(req.phone or ""), client_ip)
-        raise
+    _auth_budget("login", request, None if req.loginType in {"guest", "google"} else req.phone)
+    auth_data = AuthService.phone_login(db, req, client_ip=client_ip(request))
     return success_response(data=_set_auth_cookie(response, auth_data, request, db))
 
 
@@ -111,35 +109,21 @@ def register(
     request: Request,
     db: Session = Depends(get_db),
 ):
+    reserve("auth-entry", client_ip(request), None)
     _require_turnstile(req.turnstileToken)
-    client_ip = request.client.host if request.client else "127.0.0.1"
-    result = AuthService.register_phone(db, req, client_ip=client_ip)
+    _auth_budget("register", request, req.phone)
+    verification = verify_signup_phone(req.firebaseIdToken.get_secret_value())
+    result = AuthService.register_phone(db, req, verification, client_ip=client_ip(request))
     return success_response(data=result, message="Registration complete. Sign in with your mobile number and password.")
 
 
-@router.post("/phone/sms/login")
-def sms_login(
-    req: SmsLoginRequest,
-    request: Request,
-    response: Response,
-    db: Session = Depends(get_db)
-):
-    require_sms_enabled()
-    _require_turnstile(req.turnstileToken, required=True)
-    client_ip = request.client.host if request.client else "unknown"
-    auth_data = AuthService.sms_login(db, req, client_ip=client_ip)
-    return success_response(data=_set_auth_cookie(response, auth_data, request, db))
-
-
-@router.post("/sendSMS")
-def send_sms(req: SendSmsRequest, request: Request, db: Session = Depends(get_db)):
-    require_sms_enabled()
-    _require_turnstile(req.turnstileToken, required=True)
-    if req.type not in {None, "login"}:
-        raise HTTPException(status_code=400, detail="Unsupported SMS verification purpose")
-    phone = AuthService._normalize_phone(req.phone)
-    send_code(db, phone, LOGIN_SCOPE, request.client.host if request.client else "unknown")
-    return success_response(data={"status": "SENT", "expiresIn": OTP_TTL_SECONDS})
+def _auth_budget(bucket: str, request: Request, phone: str | None) -> None:
+    try:
+        account = AuthService._normalize_phone(phone) if phone else None
+    except BadRequestException:
+        reserve(bucket, client_ip(request), None)
+        raise
+    reserve(bucket, client_ip(request), account)
 
 
 @router.post("/logout")
@@ -163,6 +147,8 @@ def logout(
 @session_router.post("/refresh")
 def refresh_session(request: Request, response: Response, db: Session = Depends(get_db)):
     raw_token = request.cookies.get(settings.REFRESH_COOKIE_NAME)
+    claims = decode_refresh_token(raw_token) if raw_token else None
+    reserve("refresh", client_ip(request), claims["sub"] if claims else None)
     try:
         if not raw_token:
             raise UnauthorizedException("Refresh token is missing")
@@ -179,15 +165,20 @@ def refresh_session(request: Request, response: Response, db: Session = Depends(
             **_cookie_options(f"{settings.API_V1_STR}/auth/refresh"))
         return failed
 
+    access_age = _cookie_age(decode_token(rotated["access_token"]))
     response.set_cookie(settings.AUTH_COOKIE_NAME, rotated["access_token"],
-        max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60, **_cookie_options("/"))
+        max_age=access_age, **_cookie_options("/"))
     response.set_cookie(settings.REFRESH_COOKIE_NAME, rotated["refresh_token"],
-        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
+        max_age=_cookie_age(decode_refresh_token(rotated["refresh_token"])),
         **_cookie_options(f"{settings.API_V1_STR}/auth/refresh"))
-    return success_response(data={"expiresIn": settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60})
+    return success_response(data={"expiresIn": access_age})
 
 
-@session_router.post("/step-up")
+def _cookie_age(claims: dict | None) -> int:
+    return max(0, claims["exp"] - int(datetime.now(timezone.utc).timestamp())) if claims else 0
+
+
+@session_router.post("/step-up", dependencies=[account_budget("step-up")])
 def step_up(request: Request, req: StepUpRequest, current_user: User = Depends(get_current_user),
             db: Session = Depends(get_db)):
     try:

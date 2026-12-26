@@ -7,9 +7,9 @@ from app.models.wallet import WalletLedger
 from app.services.wallet_ledger_service import WalletLedgerService
 
 
-def test_lottery_bets_apply_deposit_turnover(client, db_session, admin_login_payload, admin_verification):
+def test_lottery_bets_apply_deposit_turnover(client, db_session, admin_login_payload, admin_verification, firebase_signup):
     # Register a player and deposit funds.
-    client.post("/api/account/register", json={"phone": "919111222333", "pwd": "pwd123password", "age": 22})
+    client.post("/api/account/register", json=firebase_signup({"phone": "919111222333", "pwd": "pwd123password", "age": 22}))
     login_res = client.post("/api/account/phone/login", json={"phone": "919111222333", "pwd": "pwd123password"})
     token = login_res.json()["data"]["acv"]
     headers = {"Token": token}

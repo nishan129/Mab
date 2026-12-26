@@ -10,7 +10,7 @@ from app.config import settings
 
 _SENSITIVE_KEYS = {
     "authorization", "proxy_authorization", "cookie", "cookies", "set_cookie",
-    "headers", "access_token", "refresh_token", "token", "ticket", "secret",
+    "headers", "access_token", "refresh_token", "firebaseidtoken", "firebase_id_token", "token", "ticket", "secret",
     "password", "api_key", "x_api_key", "apikey", "secret_key", "client_secret",
     "private_key", "database_url", "redis_url", "sentry_dsn",
 }

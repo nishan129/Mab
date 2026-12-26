@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from uuid import UUID
 from starlette.concurrency import run_in_threadpool
 
+from app.core.rate_limits import account_budget
 from app.database import get_db
 from app.models.user import User
 from app.models.wallet import Wallet
@@ -51,28 +52,28 @@ def list_payment_methods(current_admin: User = Depends(require_admin("payments.r
     return success_response(data=AdminService.list_payment_methods(db))
 
 
-@router.post("/payment-methods")
+@router.post("/payment-methods", dependencies=[account_budget("admin-finance")])
 def create_payment_method(req: AdminPaymentMethodRequest,
                           current_admin: User = Depends(require_admin("payments.methods.write")), db: Session = Depends(get_db)):
     return success_response(data=AdminService.create_payment_method(db, current_admin.id, req),
                             message="Payment method created")
 
 
-@router.put("/payment-methods/{method_id}")
+@router.put("/payment-methods/{method_id}", dependencies=[account_budget("admin-finance")])
 def update_payment_method(method_id: int, req: AdminPaymentMethodRequest,
                           current_admin: User = Depends(require_admin("payments.methods.write")), db: Session = Depends(get_db)):
     return success_response(data=AdminService.update_payment_method(db, current_admin.id, method_id, req),
                             message="Payment method updated")
 
 
-@router.patch("/payment-methods/{method_id}/status")
+@router.patch("/payment-methods/{method_id}/status", dependencies=[account_budget("admin-finance")])
 def set_payment_method_status(method_id: int, req: AdminPaymentMethodStatusRequest,
                               current_admin: User = Depends(require_admin("payments.methods.write")), db: Session = Depends(get_db)):
     return success_response(data=AdminService.set_payment_method_status(db, current_admin.id, method_id, req.isActive),
                             message="Payment method status updated")
 
 
-@router.delete("/payment-methods/{method_id}")
+@router.delete("/payment-methods/{method_id}", dependencies=[account_budget("admin-finance")])
 def delete_payment_method(method_id: int,
                           current_admin: User = Depends(require_admin("payments.methods.write")), db: Session = Depends(get_db)):
     return success_response(data=AdminService.delete_payment_method(db, current_admin.id, method_id),
@@ -113,13 +114,13 @@ def list_transactions(
     return success_response(data=AdminService.list_transactions(db, user_id=userId, page=page, page_size=pageSize))
 
 
-@router.post("/wallet/adjust")
+@router.post("/wallet/adjust", dependencies=[account_budget("admin-finance")])
 def adjust_wallet(req: WalletAdjustmentRequest, current_admin: User = Depends(require_admin("wallet.adjust", verify=True)), db: Session = Depends(get_db)):
     result = AdminService.adjust_wallet(db, current_admin.id, req.userId, req.amount, req.reason, req.requestId)
     return success_response(data=result, message="Wallet adjustment recorded")
 
 
-@router.post("/users/status")
+@router.post("/users/status", dependencies=[account_budget("step-up")])
 def update_user_status(
     req: AdminUserUpdate,
     current_admin: User = Depends(require_admin("users.status", verify=True)),
@@ -138,7 +139,7 @@ def get_pending_deposits(
     return success_response(data=orders)
 
 
-@router.post("/deposits/verify-utr")
+@router.post("/deposits/verify-utr", dependencies=[account_budget("admin-finance")])
 async def verify_deposit_utr(
     req: VerifyUtrRequest,
     current_admin: User = Depends(require_admin("deposits.review", verify=True)),
@@ -205,7 +206,7 @@ def get_withdrawal_detail(order_id: str, current_admin: User = Depends(require_a
     return success_response(data=AdminService.get_withdrawal_detail(db, order_id))
 
 
-@router.post("/withdrawals/review")
+@router.post("/withdrawals/review", dependencies=[account_budget("admin-finance")])
 async def review_withdrawal(
     req: ReviewWithdrawalRequest,
     current_admin: User = Depends(require_admin("withdrawals.review", verify=True)),
@@ -246,21 +247,21 @@ def _persist_withdrawal_notice(db: Session, result: dict, title: str, message: s
     return balance_values
 
 
-@router.post("/withdrawals/{order_id}/approve")
+@router.post("/withdrawals/{order_id}/approve", dependencies=[account_budget("admin-finance")])
 async def approve_withdrawal(order_id: str, current_admin: User = Depends(require_admin("withdrawals.review", verify=True)), db: Session = Depends(get_db)):
     result = await run_in_threadpool(AdminService.review_withdrawal, db, current_admin.id, order_id, "APPROVE")
     await _notify_withdrawal_review(db, result)
     return success_response(data=result)
 
 
-@router.post("/withdrawals/{order_id}/reject")
+@router.post("/withdrawals/{order_id}/reject", dependencies=[account_budget("admin-finance")])
 async def reject_withdrawal(order_id: str, req: WithdrawalRejectRequest, current_admin: User = Depends(require_admin("withdrawals.review", verify=True)), db: Session = Depends(get_db)):
     result = await run_in_threadpool(AdminService.review_withdrawal, db, current_admin.id, order_id, "REJECT", req.reason)
     await _notify_withdrawal_review(db, result)
     return success_response(data=result)
 
 
-@router.post("/withdrawals/{order_id}/mark-paid")
+@router.post("/withdrawals/{order_id}/mark-paid", dependencies=[account_budget("admin-finance")])
 async def mark_withdrawal_paid(order_id: str, current_admin: User = Depends(require_admin("withdrawals.pay", verify=True)), db: Session = Depends(get_db)):
     result = await run_in_threadpool(AdminService.mark_withdrawal_paid, db, current_admin.id, order_id)
     message = f"Your withdrawal request of ₹{result['amount']:.2f} has been marked paid after transfer verification."
@@ -274,7 +275,7 @@ def _persist_admin_notice(db: Session, user_id: int, title: str, message: str) -
     db.commit()
 
 
-@router.post("/withdrawals/{order_id}/processing")
+@router.post("/withdrawals/{order_id}/processing", dependencies=[account_budget("admin-finance")])
 async def process_withdrawal(order_id: str, current_admin: User = Depends(require_admin("withdrawals.process", verify=True)), db: Session = Depends(get_db)):
     result = await run_in_threadpool(AdminService.mark_withdrawal_processing, db, current_admin.id, order_id)
     message = f"Your withdrawal request of ₹{result['amount']:.2f} is being processed for transfer."
@@ -283,7 +284,7 @@ async def process_withdrawal(order_id: str, current_admin: User = Depends(requir
     return success_response(data=result)
 
 
-@router.post("/withdrawals/{order_id}/failed")
+@router.post("/withdrawals/{order_id}/failed", dependencies=[account_budget("admin-finance")])
 async def fail_withdrawal(order_id: str, req: WithdrawalFailureRequest, current_admin: User = Depends(require_admin("withdrawals.review", verify=True)), db: Session = Depends(get_db)):
     result = await run_in_threadpool(AdminService.fail_withdrawal, db, current_admin.id, order_id, req.reason)
     message = f"Your withdrawal transfer of ₹{result['amount']:.2f} failed. Reason: {result['rejectionReason']}. The amount has been refunded to your wallet."

@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
+from app.core.rate_limits import account_budget
 from app.database import get_db
 from app.models.user import User
 from app.schemas.common import success_response
@@ -39,7 +40,7 @@ def get_vip_rewards(
     })
 
 
-@router.post("/col/vip/reward")
+@router.post("/col/vip/reward", dependencies=[account_budget("reward")])
 def claim_vip_reward(
     req: ClaimVipRewardRequest,
     current_user: User = Depends(get_current_user),
@@ -58,6 +59,6 @@ def get_moneypot_info(current_user: User = Depends(get_current_user)):
     })
 
 
-@router.post("/moneyPot/claim")
+@router.post("/moneyPot/claim", dependencies=[account_budget("reward")])
 def claim_moneypot(current_user: User = Depends(get_current_user)):
     return success_response(data={"claimed": 450.00}, message="MoneyPot claimed successfully")

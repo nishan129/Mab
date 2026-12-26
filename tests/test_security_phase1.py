@@ -73,41 +73,6 @@ def test_sms_and_rewards_are_disabled_by_default(client, db_session, monkeypatch
     assert db_session.scalar(select(func.count()).select_from(DailyRewardClaim)) == 0
 
 
-def test_sms_requires_turnstile_and_consumes_a_hashed_code_once(client, db_session, sms):
-    provider, challenge = sms
-    phone = "12025550110"
-    create_player(db_session, phone)
-    send = "/api/account/sendSMS"
-    login = "/api/account/phone/sms/login"
-    assert client.post(send, json={"phone": phone}).json()["messageCode"] == "ERR_TURNSTILE_REQUIRED"
-    assert client.post(send, json={"phone": phone, "turnstileToken": challenge}).json()["status"] == 200
-    code = provider.code
-    row = db_session.get(SmsVerificationChallenge, (phone, sms_verification.LOGIN_SCOPE))
-    assert row is not None and len(row.code_hash) == 64 and len(code) == 8
-    assert not secrets.compare_digest(row.code_hash, code)
-    assert client.post(login, json={"phone": phone, "code": code}).json()["messageCode"] == "ERR_TURNSTILE_REQUIRED"
-    payload = {"phone": phone, "code": code, "turnstileToken": challenge}
-    assert client.post(login, json=payload).json()["status"] == 200
-    assert client.post(login, json=payload).status_code == 400
-
-
-def test_expiry_and_resend_cannot_reset_phone_attempts(client, db_session, sms, monkeypatch):
-    provider, challenge = sms
-    phone = "12025550110"
-    create_player(db_session, phone)
-    body = {"phone": phone, "turnstileToken": challenge}
-    monkeypatch.setattr(sms_verification, "ATTEMPT_LIMITS", (1, 30))
-    assert client.post("/api/account/sendSMS", json=body).status_code == 200
-    row = db_session.get(SmsVerificationChallenge, (phone, sms_verification.LOGIN_SCOPE))
-    row.expires_at = datetime.utcnow() - timedelta(seconds=1)
-    db_session.commit()
-    expired = {**body, "code": provider.code}
-    assert client.post("/api/account/phone/sms/login", json=expired).status_code == 400
-    assert client.post("/api/account/sendSMS", json=body).status_code == 200
-    fresh = {**body, "code": provider.code}
-    assert client.post("/api/account/phone/sms/login", json=fresh).status_code == 429
-
-
 def test_sms_send_and_verify_share_limits_across_phones_or_ips(db_session, sms, monkeypatch):
     monkeypatch.setattr(sms_verification, "SEND_LIMITS", (1, 1))
     monkeypatch.setattr(sms_verification, "ATTEMPT_LIMITS", (1, 1))
@@ -126,65 +91,6 @@ def test_sms_send_and_verify_share_limits_across_phones_or_ips(db_session, sms, 
         with pytest.raises(HTTPException) as limited:
             sms_verification.consume_code(db_session, tested_phone, login, None, tested_ip)
         assert limited.value.status_code == 429
-
-
-def test_sms_delivery_failure_invalidates_challenge(client, db_session, sms, monkeypatch):
-    provider, challenge = sms
-    phone = "12025550110"
-
-    def delivery_failed(*_args):
-        raise httpx.ConnectError("Simulated outage")
-
-    monkeypatch.setattr(provider, "send_verification_code", delivery_failed)
-    response = client.post("/api/account/sendSMS", json={"phone": phone, "turnstileToken": challenge})
-    assert response.status_code == 503
-    assert db_session.get(SmsVerificationChallenge, (phone, sms_verification.LOGIN_SCOPE)) is None
-
-
-def test_phone_binding_is_purpose_and_account_scoped(client, db_session, sms):
-    provider, challenge = sms
-    first = create_player(db_session, guest=True)
-    second = create_player(db_session, guest=True)
-    headers = {"Token": create_access_token(first)}
-    other_headers = {"Token": create_access_token(second)}
-    body = {"phone": "12025550110", "turnstileToken": challenge}
-    send = "/api/account/bind/phone/send"
-    bind = "/api/account/bind/phone"
-    login = "/api/account/phone/sms/login"
-    assert client.post(send, headers=headers, json=body).json()["status"] == 200
-    verify = {**body, "code": provider.code}
-    assert client.post(login, json=verify).status_code == 400
-    assert client.post(bind, headers=other_headers, json=verify).status_code == 400
-    assert client.post(bind, headers=headers, json=verify).json()["status"] == 200
-    assert client.post(bind, headers=headers, json=verify).status_code == 400
-    assert db_session.get(User, first).mobile == "12025550110"
-    assert db_session.get(User, second).mobile is None
-    assert not db_session.scalar(select(UserCredential.id).where(UserCredential.user_id == first))
-
-
-def test_phone_binding_conflict_rolls_back_otp_consumption(client, db_session, sms):
-    provider, challenge = sms
-    phone = "12025550110"
-    owner = create_player(db_session, phone)
-    guest = create_player(db_session, guest=True)
-    headers = {"Token": create_access_token(guest)}
-    body = {"phone": phone, "turnstileToken": challenge}
-    assert client.post("/api/account/bind/phone/send", headers=headers, json=body).json()["status"] == 200
-    response = client.post("/api/account/bind/phone", headers=headers, json={**body, "code": provider.code})
-    assert response.status_code == 409
-    assert db_session.get(SmsVerificationChallenge, (phone, sms_verification.binding_scope(guest))) is not None
-    assert db_session.get(User, owner).mobile == phone
-    assert db_session.get(User, guest).mobile is None
-
-
-def test_sms_login_does_not_issue_admin_session(client, db_session, sms, admin_login_payload):
-    provider, challenge = sms
-    phone = admin_login_payload["phone"]
-    body = {"phone": phone, "turnstileToken": challenge}
-    assert client.post("/api/account/sendSMS", json=body).json()["status"] == 200
-    response = client.post("/api/account/phone/sms/login", json={**body, "code": provider.code})
-    assert response.json()["messageCode"] == "ERR_SMS_LOGIN_UNAVAILABLE"
-    assert settings.AUTH_COOKIE_NAME not in response.cookies
 
 
 def test_concurrent_otp_consumption_accepts_only_one_request(db_session, sms):

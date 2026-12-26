@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timedelta, timezone
 
 from jose import jwt
@@ -121,9 +122,26 @@ def test_valid_ticket_reaches_gateway_socket(monkeypatch):
             raise WebSocketDisconnect(code=1000)
 
     socket = Socket()
-    _drive_immediate(endpoint.dedicated_gateway_endpoint(socket, "short-lived-ticket"))
+    _drive_immediate(endpoint.dedicated_gateway_endpoint(socket, _ticket()))
     assert socket_state["accepted"]
     assert sent and sent[0]["code"] == "INIT"
+
+
+def test_authenticated_gateway_closes_at_absolute_deadline(monkeypatch):
+    async def connect(_user_id, _websocket):
+        return True
+    monkeypatch.setattr(ws_manager, "connect", connect)
+    monkeypatch.setattr(ws_manager, "disconnect", lambda *_: None)
+
+    class Socket:
+        async def close(self, code, reason):
+            self.closed = (code, reason)
+
+    socket = Socket()
+    async def serve():
+        await endpoint._serve_authenticated(socket, 1, 0)
+    asyncio.run(serve())
+    assert socket.closed == (4401, "session_expired")
 
 
 def test_gateway_rejects_wrong_origin(monkeypatch):

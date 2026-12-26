@@ -68,6 +68,7 @@ def get_current_user(
     # Used by logout and password change to revoke this login's refresh family.
     user.auth_family_id = payload.get("family_id")
     user.auth_role = payload.get("role")
+    user.auth_session_exp = payload.get("session_exp", payload["exp"])
 
     # Check Responsible Gambling Self-Exclusion
     compliance_guard.check_self_exclusion(db, user.id)

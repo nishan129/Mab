@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.models.auth_state import SmsRateBucket, SmsVerificationChallenge
+from app.services.request_limits import reserve
 
 
 OTP_TTL_SECONDS = 300
@@ -76,8 +77,9 @@ def _digest(*parts: str) -> str:
 def _reserve_rate_budget(
     db: Session, operation: str, phone: str, ip: str, limits: tuple[int, int],
 ) -> None:
+    reserve(f"otp-{operation}", ip, phone, policy=(RATE_WINDOW_SECONDS, *limits))
     # Shared across instances and independent of the challenge. Resends never change
-    # the verification counters. Commit the reservation even if verification fails.
+    # the verification counters. Retain these counters across Redis resets and rollout.
     now = datetime.utcnow()
     expires_at = now + timedelta(seconds=RATE_WINDOW_SECONDS)
     for dimension, value, maximum in (("phone", phone, limits[0]), ("ip", ip, limits[1])):

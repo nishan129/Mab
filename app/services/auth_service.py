@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Optional, Dict, Any
 from sqlalchemy.orm import Session, selectinload
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.models.user import User, UserCredential
@@ -17,7 +17,6 @@ from app.models.vip import VipLevel, UserVipProgress
 from app.schemas.auth import (
     PhoneLoginRequest,
     PhoneRegisterRequest,
-    SmsLoginRequest,
     AuthResponseData,
     WalletSnapshot,
     VipInfo
@@ -32,24 +31,28 @@ from app.core.exceptions import (
 )
 from app.core.compliance_guard import compliance_guard
 from app.config import settings
-from app.services.sms_verification import LOGIN_SCOPE, consume_code
+from app.services.firebase_phone import VerifiedSignupPhone
 
 logger = logging.getLogger(__name__)
 
 class AuthService:
+    @staticmethod
+    def session_deadline(started_at: datetime) -> datetime:
+        return started_at + timedelta(days=settings.AUTH_ABSOLUTE_SESSION_DAYS)
+
     @staticmethod
     def _token_hash(token: str) -> str:
         return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
     @classmethod
     def issue_refresh_token(cls, session: Session, user_id: int, family_id: str,
-                            ip: Optional[str], user_agent: Optional[str]) -> str:
-        now = datetime.utcnow()
-        expires_at = now + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
+                            ip: Optional[str], user_agent: Optional[str], *, started_at: datetime | None = None) -> str:
+        now = started_at or datetime.utcnow()
+        expires_at = min(now + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS), cls.session_deadline(now))
         token = create_refresh_token(user_id, issued_at=now, expires_at=expires_at)
         session.add(RefreshToken(
             token_hash=cls._token_hash(token), user_id=user_id, family_id=family_id,
-            expires_at=expires_at,
+            expires_at=expires_at, session_started_at=now,
             ip=ip, user_agent=(user_agent or "")[:512] or None,
         ))
         session.commit()
@@ -74,10 +77,14 @@ class AuthService:
             cls.revoke_refresh_family(session, family_id)
             session.commit()
             raise UnauthorizedException("Refresh token reuse detected; please sign in again")
-        if row.expires_at <= now:
+        started_at = session.scalar(select(func.min(RefreshToken.session_started_at)).where(
+            RefreshToken.family_id == row.family_id, RefreshToken.user_id == row.user_id,
+        ))
+        deadline = cls.session_deadline(started_at)
+        if min(row.expires_at, deadline) <= now:
             raise UnauthorizedException("Refresh token has expired")
 
-        expires_at = now + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
+        expires_at = min(now + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS), deadline)
         replacement = create_refresh_token(row.user_id, issued_at=now, expires_at=expires_at)
         replacement_hash = cls._token_hash(replacement)
         changed = session.execute(update(RefreshToken).where(
@@ -103,11 +110,12 @@ class AuthService:
             raise UnauthorizedException("Account cannot refresh this session")
         session.add(RefreshToken(
             token_hash=replacement_hash, user_id=row.user_id, family_id=row.family_id,
-            expires_at=expires_at,
+            expires_at=expires_at, session_started_at=started_at,
             ip=ip, user_agent=(user_agent or "")[:512] or None,
         ))
         session.commit()
-        access = create_access_token(user.id, role=user.role, mobile=user.mobile, family_id=row.family_id)
+        access = create_access_token(user.id, role=user.role, mobile=user.mobile, family_id=row.family_id,
+                                     not_after=deadline)
         return {"refresh_token": replacement, "access_token": access}
 
     @staticmethod
@@ -163,7 +171,7 @@ class AuthService:
     @staticmethod
     def _normalize_phone(value: str) -> str:
         digits = re.sub(r"\D", "", value or "")
-        if len(digits) == 10:
+        if len(digits) == 10 and not (value or "").strip().startswith("+"):
             digits = f"{settings.DEFAULT_COUNTRY_CODE}{digits}"
         if not digits.isascii() or not (10 <= len(digits) <= 15):
             raise BadRequestException("Enter a valid mobile number")
@@ -231,14 +239,21 @@ class AuthService:
         )
 
     @classmethod
-    def register_phone(cls, session: Session, req: PhoneRegisterRequest, client_ip: str = "127.0.0.1") -> Dict[str, Any]:
-        phone = cls._normalize_phone(req.phone)
-        submitted_phone = re.sub(r"\D", "", req.phone)
+    def register_phone(cls, session: Session, req: PhoneRegisterRequest, verification: VerifiedSignupPhone,
+                       client_ip: str = "127.0.0.1") -> Dict[str, Any]:
+        phone = verification.phone
+        if req.phone != f"+{phone}":
+            raise BadRequestException("Verify the same mobile number you entered.")
         compliance_guard.verify_age(datetime.utcnow().year - req.age)
 
-        existing = session.execute(select(User.id).where(User.mobile.in_({phone, submitted_phone}))).first()
-        if existing:
+        aliases = {phone, f"+{phone}"}
+        prefix = settings.DEFAULT_COUNTRY_CODE
+        if phone.startswith(prefix) and len(phone) == len(prefix) + 10:
+            aliases.add(phone[len(prefix):])
+        if session.scalar(select(User.id).where(User.mobile.in_(aliases)).limit(1)) is not None:
             raise AppException(status=409, message="An account with this mobile number already exists. Please sign in.", message_code="ERR_ACCOUNT_EXISTS")
+        if session.scalar(select(User.id).where(User.signup_user_id == req.signupUserId)) is not None:
+            raise AppException(status=409, message="That user ID is already taken.", message_code="ERR_SIGNUP_USER_ID_EXISTS")
 
         inviter_id = None
         if req.referrer:
@@ -254,6 +269,7 @@ class AuthService:
 
         user = User(
             mobile=phone,
+            signup_user_id=req.signupUserId,
             nickname=f"Player_{phone[-4:]}",
             channel=req.referrer or "7e",
             agent_id=inviter_id,
@@ -269,14 +285,25 @@ class AuthService:
                 identifier=phone,
                 credential_hash=get_password_hash(req.pwd),
             ))
+            session.add(UserCredential(
+                user_id=user.id,
+                identity_type="FIREBASE_PHONE",
+                identifier=verification.identity,
+            ))
             session.add(Wallet(user_id=user.id))
             cls._get_or_create_vip(session, user.id)
             session.commit()
-        except IntegrityError:
+        except IntegrityError as exc:
             session.rollback()
+            constraint = getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
+            if constraint == "uq_users_signup_user_id":
+                raise AppException(status=409, message="That user ID is already taken.",
+                                   message_code="ERR_SIGNUP_USER_ID_EXISTS") from None
+            if constraint not in {"ix_users_mobile", "users_mobile_key", "uk_identity_type_identifier"}:
+                raise
             raise AppException(status=409, message="An account with this mobile number already exists. Please sign in.", message_code="ERR_ACCOUNT_EXISTS") from None
 
-        return {"userId": user.id, "user_id": str(user.user_id), "mobile": phone}
+        return {"userId": user.id, "user_id": str(user.user_id), "signupUserId": user.signup_user_id, "mobile": phone}
 
     @classmethod
     def phone_login(cls, session: Session, req: PhoneLoginRequest, client_ip: str = "127.0.0.1") -> AuthResponseData:
@@ -363,6 +390,15 @@ class AuthService:
         logger.info("auth.login phase=password_verify duration_ms=%.1f", (time.perf_counter() - phase_started) * 1000)
         if not password_valid:
             raise invalid_credentials
+        if cred.credential_hash.startswith(("$2a$", "$2b$", "$2y$")):
+            # A compare-and-update avoids overwriting a password changed during verification.
+            previous = cred.credential_hash
+            changed = session.execute(update(UserCredential).where(
+                UserCredential.id == cred.id, UserCredential.credential_hash == previous,
+            ).values(credential_hash=get_password_hash(req.pwd)))
+            if changed.rowcount != 1:
+                session.rollback()
+                raise invalid_credentials
 
         user.last_login_at = datetime.utcnow()
         user.last_login_ip = client_ip
@@ -372,23 +408,6 @@ class AuthService:
         if not user.wallet:
             user.wallet = Wallet(user_id=user.id)
             session.commit()
-
-        token = create_access_token(user.id, role=user.role, mobile=user.mobile)
-        return cls._build_auth_response(user, user.wallet, user.vip_progress, token, is_reg=False)
-
-    @classmethod
-    def sms_login(cls, session: Session, req: SmsLoginRequest, client_ip: str = "127.0.0.1") -> AuthResponseData:
-        phone = cls._normalize_phone(req.phone)
-        consume_code(session, phone, LOGIN_SCOPE, req.code, client_ip)
-        stmt = select(User).options(selectinload(User.wallet), selectinload(User.vip_progress)).where(User.mobile == phone)
-        user = session.execute(stmt).scalars().first()
-        if not user or user.status != "ACTIVE" or user.role != "PLAYER" or user.is_guest:
-            session.commit()
-            raise AppException(status=403, message="SMS sign-in is unavailable for this account",
-                               message_code="ERR_SMS_LOGIN_UNAVAILABLE")
-        user.last_login_at = datetime.utcnow()
-        user.last_login_ip = client_ip
-        session.commit()
 
         token = create_access_token(user.id, role=user.role, mobile=user.mobile)
         return cls._build_auth_response(user, user.wallet, user.vip_progress, token, is_reg=False)

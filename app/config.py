@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 30
+    AUTH_ABSOLUTE_SESSION_DAYS: int = Field(default=30, ge=1, le=365)
+    FIREBASE_PROJECT_ID: str | None = Field(default=None, min_length=1, max_length=100)
     STEP_UP_TOKEN_EXPIRE_MINUTES: int = 5
     SMS_OTP_ENABLED: bool = False
     SMS_OTP_PROVIDER_URL: str | None = None

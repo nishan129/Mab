@@ -1,7 +1,7 @@
 from app.config import settings
 
 
-def test_fantasy_cricket_lobby_and_contests(client, db_session, monkeypatch):
+def test_fantasy_cricket_lobby_and_contests(client, db_session, monkeypatch, firebase_signup):
     # 1. Fetch public cricket lobby
     lobby_res = client.get("/api/merchant/v3/lobby/public?currencyCode=INR")
     assert lobby_res.status_code == 200
@@ -21,7 +21,7 @@ def test_fantasy_cricket_lobby_and_contests(client, db_session, monkeypatch):
     assert cached_res.status_code == 304
 
     # 3. Join contest with a user
-    client.post("/api/account/register", json={"phone": "919333444555", "pwd": "pwd123password", "age": 22})
+    client.post("/api/account/register", json=firebase_signup({"phone": "919333444555", "pwd": "pwd123password", "age": 22}))
     reg_res = client.post("/api/account/phone/login", json={"phone": "919333444555", "pwd": "pwd123password"})
     token = reg_res.json()["data"]["acv"]
     from sqlalchemy import select

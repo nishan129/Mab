@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.rate_limits import account_budget
 from app.config import settings
 from app.core.dependencies import get_current_user, require_admin
 from app.core.exceptions import AppException
@@ -113,7 +114,7 @@ def game_state(user: User = Depends(get_current_user), db: Session = Depends(get
         "history": [round_view(row) for row in history]})
 
 
-@router.post("/commitments")
+@router.post("/commitments", dependencies=[account_budget("bet")])
 def issue_commitment(*, idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128),
                      user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _eligible(user, db)
@@ -128,7 +129,7 @@ def active_round(user: User = Depends(get_current_user), db: Session = Depends(g
     return success_response({"round": round_view(row) if row else None})
 
 
-@router.post("/spins")
+@router.post("/spins", dependencies=[account_budget("bet")])
 def spin(request: SpinRequest, idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128),
          user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _eligible(user, db)
@@ -157,7 +158,7 @@ def get_proof(round_id: str, user: User = Depends(get_current_user), db: Session
     return success_response(row.rng_receipt)
 
 
-@router.post("/admin/rounds/{round_id}/refund")
+@router.post("/admin/rounds/{round_id}/refund", dependencies=[account_budget("admin-finance")])
 def refund_round(round_id: str, request: RefundRequest,
                  idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128),
                  user: User = Depends(require_admin("roulette.refund")), db: Session = Depends(get_db)):

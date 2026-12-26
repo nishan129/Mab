@@ -4,6 +4,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from app.config import settings
 
 logger = logging.getLogger("api_errors")
 
@@ -63,7 +64,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     errors = exc.errors()
     # Admin verification is submitted alongside the action. Malformed JSON can
     # place the whole request in a validation error, including both factors.
-    if request.url.path.startswith("/api/admin/"):
+    if request.url.path.startswith("/api/admin/") or request.url.path == f"{settings.API_V1_STR}/account/register":
         errors = [{key: item[key] for key in ("type", "loc", "msg") if key in item} for item in errors]
     first_error = errors[0] if errors else {}
     msg = f"{first_error.get('loc', ['parameter'])[-1]}: {first_error.get('msg', 'validation error')}"

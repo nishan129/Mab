@@ -1,5 +1,6 @@
+import re
 from typing import Optional, Dict, Any
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator
 from app.core.password_policy import validate_new_password, validate_password_length
 
 
@@ -29,11 +30,25 @@ class PhoneLoginRequest(BaseModel):
 
 
 class PhoneRegisterRequest(BaseModel):
-    phone: str
+    phone: str = Field(pattern=r"^\+[1-9][0-9]{9,14}$")
+    signupUserId: str = Field(min_length=3, max_length=30)
+    firebaseIdToken: SecretStr = Field(min_length=1, max_length=8192)
     pwd: str = Field(min_length=12, max_length=72)
     age: int = Field(default=21, ge=18, le=120)
     referrer: Optional[str] = None
     turnstileToken: Optional[str] = None
+
+    @field_validator("signupUserId", mode="before")
+    @classmethod
+    def normalize_signup_user_id(cls, value):
+        return value.strip().lower() if isinstance(value, str) else value
+
+    @field_validator("signupUserId")
+    @classmethod
+    def validate_signup_user_id(cls, value: str) -> str:
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{2,29}", value):
+            raise ValueError("Use 3–30 letters, numbers, dots, hyphens or underscores, starting with a letter or number")
+        return value
 
     @field_validator("pwd")
     @classmethod

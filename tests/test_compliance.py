@@ -24,8 +24,8 @@ def test_prohibited_jurisdiction_restriction(client):
     assert "restricted" in res.json()["message"].lower()
 
 
-def test_responsible_gambling_limits_and_exclusion(client):
-    client.post("/api/account/register", json={"phone": "919000555666", "pwd": "pwd123password", "age": 22})
+def test_responsible_gambling_limits_and_exclusion(client, firebase_signup):
+    client.post("/api/account/register", json=firebase_signup({"phone": "919000555666", "pwd": "pwd123password", "age": 22}))
     reg_res = client.post("/api/account/phone/login", json={"phone": "919000555666", "pwd": "pwd123password"})
     token = reg_res.json()["data"]["acv"]
     headers = {"Token": token}

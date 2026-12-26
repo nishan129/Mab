@@ -40,6 +40,8 @@ class RefreshToken(Base):
     user_id = Column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     family_id = Column(String(36), nullable=False, index=True)
     expires_at = Column(DateTime, nullable=False, index=True)
+    # The PostgreSQL migration also supplies a UTC fallback for older replicas.
+    session_started_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     used_at = Column(DateTime, nullable=True)
     revoked_at = Column(DateTime, nullable=True)
     replaced_by = Column(String(64), nullable=True)

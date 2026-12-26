@@ -8,6 +8,7 @@ from decimal import Decimal, InvalidOperation
 from sqlalchemy.orm import Session
 from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
+from app.core.rate_limits import account_budget, ip_budget
 from app.models.wallet import Wallet
 from app.models.payment import PaymentOrder, WithdrawalOrder, PayoutMethod
 from app.models.inventory import MailMessage
@@ -36,7 +37,7 @@ router = APIRouter(prefix="", tags=["Cashier & Payment Gateway"])
 logger = logging.getLogger("cashier_api")
 
 
-@router.post("/api/payments/stub/webhook", include_in_schema=False)
+@router.post("/api/payments/stub/webhook", include_in_schema=False, dependencies=[ip_budget("payment-webhook")])
 async def stub_payment_webhook(request: Request, x_gateway_signature: str = Header("", alias="X-Gateway-Signature"),
                               db: Session = Depends(get_db)):
     secret = settings.PAYMENT_WEBHOOK_SECRET.get_secret_value() if settings.PAYMENT_WEBHOOK_SECRET else ""
@@ -64,7 +65,7 @@ async def stub_payment_webhook(request: Request, x_gateway_signature: str = Head
     return success_response(data={"orderId": order_id, "status": "APPROVED"})
 
 
-@router.get("/api/wallet/balance")
+@router.get("/api/wallet/balance", dependencies=[account_budget("financial-read")])
 def wallet_balance(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     wallet = db.scalar(select(Wallet).where(Wallet.user_id == current_user.id)
                        .execution_options(populate_existing=True))
@@ -91,14 +92,14 @@ def _withdrawal_view(order: WithdrawalOrder, method: PayoutMethod | None) -> dic
         "refunded": order.status == "REJECTED"}
 
 
-@router.get("/api/withdrawals/history")
+@router.get("/api/withdrawals/history", dependencies=[account_budget("financial-read")])
 def withdrawal_history(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     rows = db.execute(select(WithdrawalOrder, PayoutMethod).join(PayoutMethod, WithdrawalOrder.payout_method_id == PayoutMethod.id)
         .where(WithdrawalOrder.user_id == current_user.id).order_by(WithdrawalOrder.created_at.desc()).limit(100)).all()
     return success_response(data={"withdrawals": [_withdrawal_view(order, method) for order, method in rows]})
 
 
-@router.get("/api/withdrawals/{withdrawal_id}")
+@router.get("/api/withdrawals/{withdrawal_id}", dependencies=[account_budget("financial-read")])
 def withdrawal_detail(withdrawal_id: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     row = db.execute(select(WithdrawalOrder, PayoutMethod).join(PayoutMethod, WithdrawalOrder.payout_method_id == PayoutMethod.id)
         .where(WithdrawalOrder.order_id == withdrawal_id, WithdrawalOrder.user_id == current_user.id)).first()
@@ -108,14 +109,14 @@ def withdrawal_detail(withdrawal_id: str, current_user: User = Depends(get_curre
     return success_response(data=_withdrawal_view(row[0], row[1]))
 
 
-@router.post("/api/pay/deposit/info2")
-@router.post("/api/pay/deposit/info3")
+@router.post("/api/pay/deposit/info2", dependencies=[ip_budget("financial-read")])
+@router.post("/api/pay/deposit/info3", dependencies=[ip_budget("financial-read")])
 def get_deposit_info(db: Session = Depends(get_db)):
     info = WalletService.get_deposit_info(db)
     return success_response(data=info.model_dump())
 
 
-@router.get("/api/pay/deposit/qr/{filename}", include_in_schema=False)
+@router.get("/api/pay/deposit/qr/{filename}", include_in_schema=False, dependencies=[ip_budget("financial-read")])
 def get_deposit_qr(filename: str):
     qr_file = next((path for path in available_qr_codes() if path.name == filename), None)
     if qr_file is None:
@@ -123,7 +124,7 @@ def get_deposit_qr(filename: str):
     return FileResponse(qr_file, media_type=mimetypes.guess_type(qr_file.name)[0] or "application/octet-stream")
 
 
-@router.post("/api/pay/scrNew/createscr")
+@router.post("/api/pay/scrNew/createscr", dependencies=[account_budget("payment")])
 def create_deposit_order(
     req: CreateScrRequest,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key", max_length=128),
@@ -141,7 +142,7 @@ def create_deposit_order(
         key=key, body=req.model_dump(), request_path="/api/pay/scrNew/createscr", operation=command)
 
 
-@router.post("/api/pay/add/utr")
+@router.post("/api/pay/add/utr", dependencies=[account_budget("payment")])
 async def add_utr(
     req: AddUtrRequest,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key", max_length=128),
@@ -169,7 +170,7 @@ async def add_utr(
     return response
 
 
-@router.post("/api/pay/withdrawal/info")
+@router.post("/api/pay/withdrawal/info", dependencies=[account_budget("financial-read")])
 def get_withdrawal_info(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -178,7 +179,7 @@ def get_withdrawal_info(
     return success_response(data=info.model_dump())
 
 
-@router.post("/api/account/add/withdrawal/payType")
+@router.post("/api/account/add/withdrawal/payType", dependencies=[account_budget("withdrawal")])
 def add_withdrawal_pay_type(
     req: AddPayoutMethodRequest,
     current_user: User = Depends(get_current_user),
@@ -188,7 +189,7 @@ def add_withdrawal_pay_type(
     return success_response(data=method.model_dump(), message="Payout method bound")
 
 
-@router.post("/api/bonus-console/withdrawalNew/deletePayType")
+@router.post("/api/bonus-console/withdrawalNew/deletePayType", dependencies=[account_budget("withdrawal")])
 def delete_withdrawal_pay_type(
     req: DeletePayoutMethodRequest,
     current_user: User = Depends(get_current_user),
@@ -198,8 +199,8 @@ def delete_withdrawal_pay_type(
     return success_response(message="Payout method removed")
 
 
-@router.post("/api/withdrawals")
-@router.post("/api/pay/withdrawal/apply/create")
+@router.post("/api/withdrawals", dependencies=[account_budget("withdrawal")])
+@router.post("/api/pay/withdrawal/apply/create", dependencies=[account_budget("withdrawal")])
 async def apply_withdrawal(
     request: Request,
     req: WithdrawalApplyRequest,
@@ -254,7 +255,7 @@ async def apply_withdrawal(
     return response
 
 
-@router.post("/api/pay/speedup")
+@router.post("/api/pay/speedup", dependencies=[account_budget("withdrawal")])
 def speedup_withdrawal(
     req: OrderActionRequest,
     current_user: User = Depends(get_current_user),
@@ -264,7 +265,7 @@ def speedup_withdrawal(
     return success_response(data=result)
 
 
-@router.post("/api/pay/slow/cancel")
+@router.post("/api/pay/slow/cancel", dependencies=[account_budget("withdrawal")])
 async def cancel_withdrawal(
     req: OrderActionRequest,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key", max_length=128),
@@ -293,7 +294,7 @@ async def cancel_withdrawal(
     return response
 
 
-@router.get("/api/pay/vault/info")
+@router.get("/api/pay/vault/info", dependencies=[account_budget("financial-read")])
 def get_vault_info(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -302,7 +303,7 @@ def get_vault_info(
     return success_response(data=info)
 
 
-@router.post("/api/pay/vault/transfer-in")
+@router.post("/api/pay/vault/transfer-in", dependencies=[account_budget("wallet")])
 def transfer_to_vault(
     amount: Decimal = Query(..., ge=1),
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
@@ -313,7 +314,7 @@ def transfer_to_vault(
     return success_response(data=res, message=res["message"])
 
 
-@router.post("/api/pay/vault/transfer-out")
+@router.post("/api/pay/vault/transfer-out", dependencies=[account_budget("wallet")])
 def transfer_from_vault(
     amount: Decimal = Query(..., ge=1),
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),

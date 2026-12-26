@@ -4,11 +4,13 @@ import { AuthData, User } from '../types';
 export const authService = {
   async registerPhone(params: {
     phone: string;
+    signupUserId: string;
+    firebaseIdToken: string;
     pwd: string;
     age: number;
     referrer?: string;
     turnstileToken?: string;
-  }): Promise<{ userId: number; mobile: string }> {
+  }): Promise<{ userId: number; signupUserId: string; mobile: string }> {
     return api.post('/api/account/register', params);
   },
 

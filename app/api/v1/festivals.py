@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
+from app.core.rate_limits import account_budget
 from app.database import get_db
 from app.models.user import User
 from app.schemas.common import success_response
@@ -19,7 +20,7 @@ async def get_diwali_info():
     })
 
 
-@router.post("/api/diwali/y2/dhanteras/claim")
+@router.post("/api/diwali/y2/dhanteras/claim", dependencies=[account_budget("reward")])
 async def claim_dhanteras_reward(current_user: User = Depends(get_current_user)):
     return success_response(data={"rewardAmount": 108.0}, message="Dhanteras Shagun reward claimed!")
 
@@ -34,7 +35,7 @@ async def get_ganesh_blessings_info():
     })
 
 
-@router.post("/api/ganesh/blessings/claim")
+@router.post("/api/ganesh/blessings/claim", dependencies=[account_budget("reward")])
 async def claim_ganesh_blessing(current_user: User = Depends(get_current_user)):
     return success_response(data={"rewardAmount": 51.0}, message="Ganesh Blessings reward credited!")
 

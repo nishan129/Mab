@@ -10,7 +10,11 @@ class User(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     user_id = Column(Uuid(as_uuid=True), nullable=False, default=new_user_id)
-    __table_args__ = (UniqueConstraint("user_id", name="uq_users_user_id"),)
+    signup_user_id = Column(String(30), nullable=True)
+    __table_args__ = (
+        UniqueConstraint("user_id", name="uq_users_user_id"),
+        UniqueConstraint("signup_user_id", name="uq_users_signup_user_id"),
+    )
     mobile = Column(String(20), unique=True, index=True, nullable=True)
     email = Column(String(255), nullable=True)
     nickname = Column(String(50), nullable=True)

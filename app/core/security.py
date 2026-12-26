@@ -1,10 +1,12 @@
 import bcrypt
 import hashlib
 import secrets
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from cryptography.exceptions import InvalidKey
+from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 from typing import Optional, Any, Union
 from jose import jwt, JWTError
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 from app.config import settings
 from app.models.auth_state import RevokedToken, RefreshToken
@@ -21,15 +23,20 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     if not hashed_password:
         return False
     try:
-        return bcrypt.checkpw(plain_password.encode("utf-8")[:72], hashed_password.encode("utf-8"))
-    except Exception:
+        password = plain_password.encode("utf-8")
+        if hashed_password.startswith("$argon2id$"):
+            Argon2id.verify_phc_encoded(password, hashed_password)
+            return True
+        if hashed_password.startswith(("$2a$", "$2b$", "$2y$")):
+            return bcrypt.checkpw(password[:72], hashed_password.encode("ascii"))
+    except (InvalidKey, ValueError, TypeError):
         return False
+    return False
 
 
 def get_password_hash(password: str) -> str:
-    # 10 rounds is standard, fast and secure
-    salt = bcrypt.gensalt(rounds=10)
-    return bcrypt.hashpw(password.encode("utf-8")[:72], salt).decode("utf-8")
+    return Argon2id(salt=secrets.token_bytes(16), length=32, iterations=2,
+                    lanes=1, memory_cost=19 * 1024).derive_phc_encoded(password.encode("utf-8"))
 
 
 def create_access_token(
@@ -38,11 +45,14 @@ def create_access_token(
     mobile: Optional[str] = None,
     expires_delta: Optional[timedelta] = None,
     family_id: Optional[str] = None,
+    not_after: Optional[datetime] = None,
 ) -> str:
     if expires_delta:
         expire = datetime.utcnow() + expires_delta
     else:
         expire = datetime.utcnow() + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+    if not_after is not None:
+        expire = min(expire, not_after)
     
     to_encode = {
         "sub": str(subject),
@@ -55,6 +65,8 @@ def create_access_token(
     }
     if family_id:
         to_encode["family_id"] = family_id
+    if not_after is not None:
+        to_encode["session_exp"] = int(not_after.replace(tzinfo=timezone.utc).timestamp())
     encoded_jwt = jwt.encode(to_encode, settings.SECRET_KEY.get_secret_value(), algorithm=settings.ALGORITHM)
     return encoded_jwt
 
@@ -80,6 +92,9 @@ def decode_credential(token: str, *, purpose: str, audience: str) -> Optional[di
         return None
     if payload.get("purpose") != purpose or payload["aud"] != audience:
         return None
+    deadline = payload.get("session_exp")
+    if deadline is not None and (type(deadline) is not int or deadline <= datetime.now(timezone.utc).timestamp()):
+        return None
     return payload
 
 
@@ -88,9 +103,10 @@ def credential_is_revoked(token: str, payload: dict, session: Session) -> bool:
     if session.get(RevokedToken, token_hash) is not None:
         return True
     family_id = payload.get("family_id")
+    cutoff = datetime.utcnow() - timedelta(days=settings.AUTH_ABSOLUTE_SESSION_DAYS)
     return bool(family_id and session.execute(select(RefreshToken.token_hash).where(
         RefreshToken.family_id == family_id,
-        RefreshToken.revoked_at.is_not(None),
+        or_(RefreshToken.revoked_at.is_not(None), RefreshToken.session_started_at <= cutoff),
     ).limit(1)).first())
 
 
