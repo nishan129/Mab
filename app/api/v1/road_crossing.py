@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.config import settings
-from app.core.dependencies import get_current_admin, get_current_user
+from app.core.dependencies import require_admin, get_current_user
 from app.core.exceptions import AppException
 from app.database import get_db
 from app.models.game import Game
@@ -248,7 +248,7 @@ def recent_road_wins(mode: RoadMode | None = None, user: User = Depends(get_curr
 
 
 @router.get("/admin/rulesets")
-def admin_rulesets(user: User = Depends(get_current_admin), db: Session = Depends(get_db)):
+def admin_rulesets(user: User = Depends(require_admin("road.read")), db: Session = Depends(get_db)):
     rows = db.scalars(select(RoadRuleset).order_by(RoadRuleset.created_at.desc())).all()
     game = db.get(Game, "road_crossing")
     enabled, reason = paid_mode_availability(db)
@@ -263,23 +263,23 @@ def admin_rulesets(user: User = Depends(get_current_admin), db: Session = Depend
 
 @router.post("/admin/rulesets/{ruleset_id}/submit")
 def submit_admin_ruleset(ruleset_id: str, request: ReasonRequest,
-                         user: User = Depends(get_current_admin), db: Session = Depends(get_db)):
+                         user: User = Depends(require_admin("road.configure")), db: Session = Depends(get_db)):
     return success_response(submit_ruleset(db, ruleset_id=ruleset_id, admin_id=user.id, reason=request.reason))
 
 
 @router.post("/admin/rulesets/{ruleset_id}/approve")
 def approve_admin_ruleset(ruleset_id: str, request: ReasonRequest,
-                          user: User = Depends(get_current_admin), db: Session = Depends(get_db)):
+                          user: User = Depends(require_admin("road.configure")), db: Session = Depends(get_db)):
     return success_response(approve_ruleset(db, ruleset_id=ruleset_id, admin_id=user.id, reason=request.reason))
 
 
 @router.post("/admin/pause")
-def pause_admin_wagering(request: ReasonRequest, user: User = Depends(get_current_admin), db: Session = Depends(get_db)):
+def pause_admin_wagering(request: ReasonRequest, user: User = Depends(require_admin("road.configure")), db: Session = Depends(get_db)):
     return success_response(pause_wagering(db, admin_id=user.id, reason=request.reason))
 
 
 @router.get("/admin/reviews")
-def admin_reviews(limit: int = Query(default=50, ge=1, le=100), user: User = Depends(get_current_admin),
+def admin_reviews(limit: int = Query(default=50, ge=1, le=100), user: User = Depends(require_admin("road.read")),
                   db: Session = Depends(get_db)):
     rows = db.scalars(select(RoadRound).options(selectinload(RoadRound.ruleset)).where(
         RoadRound.status == "REVIEW_REQUIRED").order_by(RoadRound.accepted_at, RoadRound.id).limit(limit)).all()
@@ -291,7 +291,7 @@ def admin_reviews(limit: int = Query(default=50, ge=1, le=100), user: User = Dep
 @router.post("/admin/rounds/{round_id}/resolution-request")
 def request_admin_resolution(round_id: str, request: ReasonRequest,
                              idempotency_key: str = Header(..., alias="Idempotency-Key"),
-                             user: User = Depends(get_current_admin), db: Session = Depends(get_db)):
+                             user: User = Depends(require_admin("road.resolve")), db: Session = Depends(get_db)):
     key = _key(idempotency_key)
     body = {"round_id": round_id, "reason": request.reason}
     result = execute_command(db, user_id=user.id, path=f"road:refund-resolution:{round_id}", key=key,
@@ -301,7 +301,7 @@ def request_admin_resolution(round_id: str, request: ReasonRequest,
 
 
 @router.get("/admin/resolutions")
-def admin_resolutions(limit: int = Query(default=50, ge=1, le=100), user: User = Depends(get_current_admin),
+def admin_resolutions(limit: int = Query(default=50, ge=1, le=100), user: User = Depends(require_admin("road.read")),
                       db: Session = Depends(get_db)):
     rows = db.scalars(select(RoadResolution).where(RoadResolution.status == "PENDING")
         .order_by(RoadResolution.created_at).limit(limit)).all()
@@ -310,5 +310,5 @@ def admin_resolutions(limit: int = Query(default=50, ge=1, le=100), user: User =
 
 
 @router.post("/admin/resolutions/{resolution_id}/approve")
-def approve_admin_resolution(resolution_id: str, user: User = Depends(get_current_admin), db: Session = Depends(get_db)):
+def approve_admin_resolution(resolution_id: str, user: User = Depends(require_admin("road.resolve")), db: Session = Depends(get_db)):
     return success_response(approve_refund_resolution(db, resolution_id=resolution_id, admin_id=user.id))

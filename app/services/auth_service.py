@@ -297,6 +297,8 @@ class AuthService:
             if cred:
                 user_stmt = select(User).options(selectinload(User.wallet), selectinload(User.vip_progress)).where(User.id == cred.user_id)
                 user = session.execute(user_stmt).scalars().first()
+                if user is None or user.role != "PLAYER" or user.status != "ACTIVE":
+                    raise UnauthorizedException()
             else:
                 is_reg = True
                 user = User(

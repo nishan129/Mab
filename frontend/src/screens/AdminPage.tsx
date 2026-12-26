@@ -2,7 +2,8 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { Activity, ArrowDownLeft, ArrowUpRight, BadgeIndianRupee, BarChart3, ChevronRight, CreditCard, LayoutDashboard, Menu, RefreshCw, Search, ShieldCheck, SlidersHorizontal, Users, X } from 'lucide-react';
-import { adminService, AdminDepositItem, AdminPaymentMethod, AdminPaymentMethodInput, AdminPaymentMethodType, AdminTransactionItem, AdminUserItem, AdminWithdrawalItem, MarketAnalysisReport } from '../services/adminService';
+import { useAuth } from '../context/AuthContext';
+import { adminService, AdminVerification, AdminDepositItem, AdminPaymentMethod, AdminPaymentMethodInput, AdminPaymentMethodType, AdminTransactionItem, AdminUserItem, AdminWithdrawalItem, MarketAnalysisReport } from '../services/adminService';
 import { SystemStats } from '../types';
 import { AdminSummary } from '../components/layout/AdminSummary';
 import './admin.css';
@@ -26,6 +27,13 @@ const panel = 'ops-panel';
 const inputClass = 'w-full rounded-xl border border-[var(--casino-border)] bg-[var(--casino-surface)] px-3.5 py-2.5 text-sm text-slate-100 outline-none placeholder:text-slate-500 focus:border-amber-400/60';
 
 export const AdminPage: React.FC = () => {
+  const { user } = useAuth();
+  const [confirmAction, setConfirmAction] = useState<((verification: AdminVerification | null) => void) | null>(null);
+  const requestVerification = () => new Promise<AdminVerification | null>(resolve => setConfirmAction(() => resolve));
+  const finishVerification = (verification: AdminVerification | null) => {
+    setConfirmAction(null);
+    confirmAction?.(verification);
+  };
   const [section, setSection] = useState<Section>('Overview');
   const [roadRefresh, setRoadRefresh] = useState(0);
   const [stats, setStats] = useState<SystemStats | null>(null);
@@ -114,14 +122,21 @@ export const AdminPage: React.FC = () => {
   };
   const updateStatus = async (u: AdminUserItem, status: 'ACTIVE' | 'RESTRICTED' | 'BANNED') => {
     if (!window.confirm(`Set user #${u.id} to ${status}?`)) return;
-    try { await adminService.updateUserStatus(u.id, status); setNotice(`User #${u.id} updated`); await loadUsers(); await loadOverview(); } catch (e: any) { setNotice(e.message || 'User update failed'); }
+    const verification = await requestVerification();
+    if (!verification) return;
+    try { await adminService.updateUserStatus(verification, u.id, status); setNotice(`User #${u.id} updated`); await loadUsers(); await loadOverview(); } catch (e: any) { setNotice(e.message || 'User update failed'); }
   };
   const updateRole = async (u: AdminUserItem) => {
-    const nextRole = u.role === 'ADMIN' ? 'PLAYER' : 'ADMIN';
-    const target = nextRole === 'ADMIN' ? 'Admin' : 'Customer';
-    if (!window.confirm(`Change ${u.nickName || u.nickname || `user #${u.id}`} from ${u.role === 'ADMIN' ? 'Admin' : 'Customer'} to ${target}? This change will be recorded in the audit log.`)) return;
+    if (user?.role !== 'SUPER_ADMIN' || user.userId === u.id) return;
+    const nextRole = window.prompt('New role (PLAYER, ADMIN, or SUPER_ADMIN):', u.role)?.trim().toUpperCase();
+    if (nextRole !== 'PLAYER' && nextRole !== 'ADMIN' && nextRole !== 'SUPER_ADMIN') return;
+    if (nextRole === u.role) return;
+    const target = nextRole;
+    if (!window.confirm(`Change ${u.nickName || u.nickname || `user #${u.id}`} from ${u.role === 'SUPER_ADMIN' ? 'Super Admin' : u.role === 'ADMIN' ? 'Admin' : 'Customer'} to ${target}? This change will be recorded in the audit log.`)) return;
+    const verification = await requestVerification();
+    if (!verification) return;
     try {
-      await adminService.updateUserRole(u.id, nextRole);
+      await adminService.updateUserRole(verification, u.id, nextRole);
       setNotice(`User #${u.id} role changed to ${target}`);
       await Promise.all([loadUsers(), loadOverview()]);
       if (selectedUser?.userId === u.id) await openUser(u.id);
@@ -129,6 +144,7 @@ export const AdminPage: React.FC = () => {
   };
   const openUser = async (id: number) => { try { setSelectedUser(await adminService.getUser(id)); } catch (e: any) { setNotice(e.message || 'Could not load user profile'); } };
   const adjustWallet = async () => {
+    if (!selectedUser || selectedUser.userId === user?.userId) return;
     const amountText = window.prompt('Enter wallet adjustment amount. Use a negative value for a debit:');
     if (amountText === null) return;
     const amount = Number(amountText);
@@ -136,7 +152,9 @@ export const AdminPage: React.FC = () => {
     const reason = window.prompt('Required reason for this wallet adjustment (at least 5 characters):');
     if (!reason || reason.trim().length < 5) { setNotice('A valid reason is required'); return; }
     if (!window.confirm(`Apply ${money(amount)} to user #${selectedUser.userId} cash balance?`)) return;
-    try { await adminService.adjustWallet(selectedUser.userId, amount, reason.trim()); setNotice('Wallet adjustment recorded with audit trail'); await openUser(selectedUser.userId); await loadOverview(); } catch (e: any) { setNotice(e.message || 'Wallet adjustment failed'); }
+    const verification = await requestVerification();
+    if (!verification) return;
+    try { await adminService.adjustWallet(verification, selectedUser.userId, amount, reason.trim()); setNotice('Wallet adjustment recorded with audit trail'); await openUser(selectedUser.userId); await loadOverview(); } catch (e: any) { setNotice(e.message || 'Wallet adjustment failed'); }
   };
   const reviewPayment = async (p: AdminDepositItem, approve: boolean) => {
     let verifiedUtr: string | undefined;
@@ -153,7 +171,9 @@ export const AdminPage: React.FC = () => {
     }
     const remark = approve ? undefined : window.prompt('Enter the reason for rejection (required):');
     if (!approve && (!remark || remark.trim().length < 5)) { setNotice('A rejection remark of at least 5 characters is required'); return; }
-    try { await adminService.verifyDepositUtr(p.orderId, approve, remark?.trim(), verifiedUtr, verifiedAmount); setNotice(`Payment ${p.orderId} ${approve ? 'approved and credited' : 'rejected'}`); setSelectedPayment(null); await Promise.all([loadPayments(), loadOverview()]); } catch (e: any) { setNotice(e.message || 'Payment review failed'); }
+    const verification = await requestVerification();
+    if (!verification) return;
+    try { await adminService.verifyDepositUtr(verification, p.orderId, approve, remark?.trim(), verifiedUtr, verifiedAmount); setNotice(`Payment ${p.orderId} ${approve ? 'approved and credited' : 'rejected'}`); setSelectedPayment(null); await Promise.all([loadPayments(), loadOverview()]); } catch (e: any) { setNotice(e.message || 'Payment review failed'); }
   };
   const reviewWithdrawal = async (w: AdminWithdrawalItem, approve: boolean) => {
     if (approve && !window.confirm(`Approve withdrawal ${w.orderId} of ${money(w.amount)} for payment? This does not mean the transfer is complete.`)) return;
@@ -161,24 +181,32 @@ export const AdminPage: React.FC = () => {
     const explanation = approve ? undefined : window.prompt('Add a brief explanation (required):');
     const remark = approve ? undefined : `${predefined?.trim() || ''}${explanation?.trim() ? ` — ${explanation.trim()}` : ''}`;
     if (!approve && (!remark || remark.trim().length < 5)) { setNotice('A rejection remark is required'); return; }
-    try { await adminService.reviewWithdrawal(w.orderId, approve ? 'APPROVE' : 'REJECT', remark?.trim()); setNotice(`Withdrawal ${w.orderId} ${approve ? 'approved for transfer' : 'rejected and refunded'}`); await Promise.all([loadWithdrawals(), loadOverview()]); } catch (e: any) { setNotice(e.message || 'Withdrawal review failed'); }
+    const verification = await requestVerification();
+    if (!verification) return;
+    try { await adminService.reviewWithdrawal(verification, w.orderId, approve ? 'APPROVE' : 'REJECT', remark?.trim()); setNotice(`Withdrawal ${w.orderId} ${approve ? 'approved for transfer' : 'rejected and refunded'}`); await Promise.all([loadWithdrawals(), loadOverview()]); } catch (e: any) { setNotice(e.message || 'Withdrawal review failed'); }
   };
 
   const markWithdrawalPaid = async (w: AdminWithdrawalItem) => {
     if (!window.confirm(`Confirm that the transfer for ${w.orderId} was completed and verified, then mark it paid?`)) return;
-    try { await adminService.markWithdrawalPaid(w.orderId); setNotice(`Withdrawal ${w.orderId} marked paid`); await Promise.all([loadWithdrawals(), loadOverview()]); }
+    const verification = await requestVerification();
+    if (!verification) return;
+    try { await adminService.markWithdrawalPaid(verification, w.orderId); setNotice(`Withdrawal ${w.orderId} marked paid`); await Promise.all([loadWithdrawals(), loadOverview()]); }
     catch (e: any) { setNotice(e.message || 'Could not mark withdrawal paid'); }
   };
   const processWithdrawal = async (w: AdminWithdrawalItem) => {
     if (!window.confirm(`Start payment processing for withdrawal ${w.orderId}?`)) return;
-    try { await adminService.processWithdrawal(w.orderId); setNotice(`Withdrawal ${w.orderId} is processing`); await loadWithdrawals(); }
+    const verification = await requestVerification();
+    if (!verification) return;
+    try { await adminService.processWithdrawal(verification, w.orderId); setNotice(`Withdrawal ${w.orderId} is processing`); await loadWithdrawals(); }
     catch (e: any) { setNotice(e.message || 'Could not start withdrawal processing'); }
   };
   const failWithdrawal = async (w: AdminWithdrawalItem) => {
     const reason = window.prompt('Why did the transfer fail? The reserved funds will be refunded:');
     if (!reason || reason.trim().length < 5) { setNotice('A payment failure reason of at least five characters is required'); return; }
     if (!window.confirm(`Mark transfer ${w.orderId} as failed and refund ${money(w.amount)} to the wallet?`)) return;
-    try { await adminService.failWithdrawal(w.orderId, reason.trim()); setNotice(`Withdrawal ${w.orderId} failed and was refunded`); await Promise.all([loadWithdrawals(), loadOverview()]); }
+    const verification = await requestVerification();
+    if (!verification) return;
+    try { await adminService.failWithdrawal(verification, w.orderId, reason.trim()); setNotice(`Withdrawal ${w.orderId} failed and was refunded`); await Promise.all([loadWithdrawals(), loadOverview()]); }
     catch (e: any) { setNotice(e.message || 'Could not record failed transfer'); }
   };
   const viewWithdrawal = async (w: AdminWithdrawalItem) => { try { setSelectedWithdrawal(await adminService.getWithdrawal(w.orderId)); } catch (e: any) { setNotice(e.message || 'Could not load withdrawal details'); } };
@@ -224,8 +252,8 @@ export const AdminPage: React.FC = () => {
         {section === 'Users' && <section className={`${panel} overflow-hidden`}>
           <div className="grid gap-3 border-b border-[var(--casino-border)] p-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:gap-3 sm:p-4"><div className="relative min-w-0"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" /><input aria-label="Search users" value={search} onChange={(e) => { setSearch(e.target.value); setUserPage(1); }} placeholder="Name, mobile or user ID" className={`${inputClass} min-h-11 pl-9`} /></div><div className="flex min-w-0 items-center justify-between gap-3 sm:justify-end"><label className="flex items-center gap-2 text-xs text-slate-400"><SlidersHorizontal className="h-4 w-4 shrink-0" /><select aria-label="Account status" value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setUserPage(1); }} className="min-h-11 min-w-0 rounded-xl border border-[var(--casino-border)] bg-[var(--casino-surface)] px-3 text-xs"><option value="ALL">All accounts</option><option value="ACTIVE">Active</option><option value="RESTRICTED">Restricted</option><option value="BANNED">Banned</option></select></label><span className="shrink-0 text-[10px] text-slate-500">{userTotal.toLocaleString()} users</span></div></div>
           {busy ? <Loading /> : users.length === 0 ? <Empty text="No users match this search." /> : <>
-            <div className="grid gap-3 p-3 xl:hidden">{users.map((u) => <article key={u.id} className="rounded-xl border border-[var(--casino-border)] bg-[var(--casino-surface)] p-3.5"><div className="flex items-start justify-between gap-3"><button className="min-w-0 text-left" onClick={() => openUser(u.id)}><div className="break-words text-sm font-bold text-white">{u.nickName || u.nickname || `User #${u.id}`}</div><div className="mt-1 break-all text-[11px] text-slate-500">#{u.id} · {u.mobile || u.email || '—'}</div></button><Status value={u.status} /></div><div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--casino-border)] pt-3"><div><div className="text-[10px] text-slate-500">{u.role === 'ADMIN' ? 'Administrator' : 'Customer'} · Wallet balance</div><div className="mt-1 font-mono text-sm font-bold text-emerald-200">{money(u.balance ?? ((u.wallet?.cashBalance || u.cash || 0) + (u.wallet?.bonusBalance || u.bonus || 0)))}</div></div><div className="text-right text-[10px] text-slate-500">Joined<br />{dateTime(u.createdAt)}</div></div><div className="mt-3 grid grid-cols-2 gap-2"><button onClick={() => openUser(u.id)} className="min-h-11 rounded-lg border border-[var(--casino-border)] px-3 py-2 font-bold text-slate-300">Profile</button><button onClick={() => updateRole(u)} className="min-h-11 rounded-lg bg-amber-400/10 px-3 py-2 font-bold text-amber-200">{u.role === 'ADMIN' ? 'Make Customer' : 'Promote Admin'}</button><button onClick={() => updateStatus(u, u.status === 'ACTIVE' ? 'RESTRICTED' : 'ACTIVE')} className={`col-span-2 min-h-11 rounded-lg px-3 py-2 font-bold ${u.status === 'ACTIVE' ? 'bg-amber-400/10 text-amber-200' : 'bg-emerald-400/10 text-emerald-200'}`}>{u.status === 'ACTIVE' ? 'Deactivate' : 'Activate'}</button></div></article>)}</div>
-            <div className="hidden overflow-x-auto xl:block"><table className="ops-users w-full min-w-[900px] text-left text-xs"><thead className="bg-[var(--casino-surface)] text-[10px] uppercase tracking-wider text-slate-500"><tr>{['User','Role','Wallet balance','Joined','Status','Actions'].map(x => <th key={x} className="px-4 py-3">{x}</th>)}</tr></thead><tbody className="divide-y divide-[#202b3c]">{users.map((u) => <tr key={u.id} className="hover:bg-white/[.02]"><td className="px-4 py-3"><button className="text-left" onClick={() => openUser(u.id)}><div className="font-bold text-white">{u.nickName || u.nickname || `User #${u.id}`}</div><div className="mt-1 text-[10px] text-slate-500">#{u.id} · {u.mobile || u.email || '—'}</div></button></td><td className="px-4 py-3"><Status value={u.role === 'ADMIN' ? 'ADMIN' : 'CUSTOMER'} /></td><td className="px-4 py-3 font-mono font-bold text-emerald-200">{money(u.balance ?? ((u.wallet?.cashBalance || u.cash || 0) + (u.wallet?.bonusBalance || u.bonus || 0)))}</td><td className="px-4 py-3 text-slate-400">{dateTime(u.createdAt)}</td><td className="px-4 py-3"><Status value={u.status} /></td><td className="px-4 py-3"><div className="flex gap-1.5"><button onClick={() => openUser(u.id)} className="min-h-10 rounded-lg border border-[var(--casino-border)] px-2.5 py-1.5 font-bold text-slate-300">Profile</button><button onClick={() => updateRole(u)} className="min-h-10 rounded-lg bg-amber-400/10 px-2.5 py-1.5 font-bold text-amber-200">{u.role === 'ADMIN' ? 'Make Customer' : 'Promote Admin'}</button><button onClick={() => updateStatus(u, u.status !== 'ACTIVE' ? 'ACTIVE' : 'RESTRICTED')} className="min-h-10 rounded-lg bg-emerald-400/10 px-2.5 py-1.5 font-bold text-emerald-200">{u.status !== 'ACTIVE' ? 'Activate' : 'Deactivate'}</button></div></td></tr>)}</tbody></table></div>
+            <div className="grid gap-3 p-3 xl:hidden">{users.map((u) => <article key={u.id} className="rounded-xl border border-[var(--casino-border)] bg-[var(--casino-surface)] p-3.5"><div className="flex items-start justify-between gap-3"><button className="min-w-0 text-left" onClick={() => openUser(u.id)}><div className="break-words text-sm font-bold text-white">{u.nickName || u.nickname || `User #${u.id}`}</div><div className="mt-1 break-all text-[11px] text-slate-500">#{u.id} · {u.mobile || u.email || '—'}</div></button><Status value={u.status} /></div><div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--casino-border)] pt-3"><div><div className="text-[10px] text-slate-500">{u.role === 'SUPER_ADMIN' ? 'Super Admin' : u.role === 'ADMIN' ? 'Administrator' : 'Customer'} · Wallet balance</div><div className="mt-1 font-mono text-sm font-bold text-emerald-200">{money(u.balance ?? ((u.wallet?.cashBalance || u.cash || 0) + (u.wallet?.bonusBalance || u.bonus || 0)))}</div></div><div className="text-right text-[10px] text-slate-500">Joined<br />{dateTime(u.createdAt)}</div></div><div className="mt-3 grid grid-cols-2 gap-2"><button onClick={() => openUser(u.id)} className="min-h-11 rounded-lg border border-[var(--casino-border)] px-3 py-2 font-bold text-slate-300">Profile</button>{user?.role === 'SUPER_ADMIN' && <button onClick={() => updateRole(u)} className="min-h-11 rounded-lg bg-amber-400/10 px-3 py-2 font-bold text-amber-200">Change role</button>}<button onClick={() => updateStatus(u, u.status === 'ACTIVE' ? 'RESTRICTED' : 'ACTIVE')} className={`col-span-2 min-h-11 rounded-lg px-3 py-2 font-bold ${u.status === 'ACTIVE' ? 'bg-amber-400/10 text-amber-200' : 'bg-emerald-400/10 text-emerald-200'}`}>{u.status === 'ACTIVE' ? 'Deactivate' : 'Activate'}</button></div></article>)}</div>
+            <div className="hidden overflow-x-auto xl:block"><table className="ops-users w-full min-w-[900px] text-left text-xs"><thead className="bg-[var(--casino-surface)] text-[10px] uppercase tracking-wider text-slate-500"><tr>{['User','Role','Wallet balance','Joined','Status','Actions'].map(x => <th key={x} className="px-4 py-3">{x}</th>)}</tr></thead><tbody className="divide-y divide-[#202b3c]">{users.map((u) => <tr key={u.id} className="hover:bg-white/[.02]"><td className="px-4 py-3"><button className="text-left" onClick={() => openUser(u.id)}><div className="font-bold text-white">{u.nickName || u.nickname || `User #${u.id}`}</div><div className="mt-1 text-[10px] text-slate-500">#{u.id} · {u.mobile || u.email || '—'}</div></button></td><td className="px-4 py-3"><Status value={u.role === 'PLAYER' ? 'CUSTOMER' : u.role} /></td><td className="px-4 py-3 font-mono font-bold text-emerald-200">{money(u.balance ?? ((u.wallet?.cashBalance || u.cash || 0) + (u.wallet?.bonusBalance || u.bonus || 0)))}</td><td className="px-4 py-3 text-slate-400">{dateTime(u.createdAt)}</td><td className="px-4 py-3"><Status value={u.status} /></td><td className="px-4 py-3"><div className="flex gap-1.5"><button onClick={() => openUser(u.id)} className="min-h-10 rounded-lg border border-[var(--casino-border)] px-2.5 py-1.5 font-bold text-slate-300">Profile</button>{user?.role === 'SUPER_ADMIN' && <button onClick={() => updateRole(u)} className="min-h-10 rounded-lg bg-amber-400/10 px-2.5 py-1.5 font-bold text-amber-200">Change role</button>}<button onClick={() => updateStatus(u, u.status !== 'ACTIVE' ? 'ACTIVE' : 'RESTRICTED')} className="min-h-10 rounded-lg bg-emerald-400/10 px-2.5 py-1.5 font-bold text-emerald-200">{u.status !== 'ACTIVE' ? 'Activate' : 'Deactivate'}</button></div></td></tr>)}</tbody></table></div>
             <div className="flex flex-col gap-3 border-t border-[var(--casino-border)] p-3 text-[10px] text-slate-500 sm:flex-row sm:items-center sm:justify-between"><span>Page {userPage} of {Math.max(1, Math.ceil(userTotal / 50))}</span><div className="grid grid-cols-2 gap-2 sm:flex"><button disabled={userPage <= 1} onClick={() => setUserPage(p => p - 1)} className="min-h-11 rounded-lg border border-[var(--casino-border)] px-3 py-2 font-bold disabled:opacity-40">Previous</button><button disabled={userPage >= Math.ceil(userTotal / 50)} onClick={() => setUserPage(p => p + 1)} className="min-h-11 rounded-lg border border-[var(--casino-border)] px-3 py-2 font-bold disabled:opacity-40">Next</button></div></div>
           </>}
         </section>}
@@ -269,14 +297,25 @@ export const AdminPage: React.FC = () => {
       </div>
     </div>
 
-    {selectedUser && <Modal title={`User #${selectedUser.userId} · ${selectedUser.nickname || 'Player'}`} onClose={() => setSelectedUser(null)}><div className="space-y-4"><div className="grid grid-cols-2 gap-2 text-xs"><Detail label="Mobile" value={selectedUser.mobile || '—'} /><Detail label="Email" value={selectedUser.email || '—'} /><Detail label="Role" value={selectedUser.role === 'ADMIN' ? 'Admin' : 'Customer'} /><Detail label="Status" value={selectedUser.status} /><Detail label="Joined" value={dateTime(selectedUser.createdAt)} /></div><button onClick={() => updateRole({ id: selectedUser.userId, role: selectedUser.role, nickName: selectedUser.nickname, status: selectedUser.status } as AdminUserItem)} className="w-full rounded-xl border border-amber-300/20 bg-amber-300/10 py-2.5 text-xs font-black text-amber-100">{selectedUser.role === 'ADMIN' ? 'Change role to Customer' : 'Promote to Admin'}</button><div className="grid grid-cols-2 gap-2">{[['Cash', selectedUser.wallet?.cashBalance], ['Bonus', selectedUser.wallet?.bonusBalance], ['Total deposited', selectedUser.wallet?.totalDeposited], ['Withdrawn', selectedUser.wallet?.totalWithdrawn]].map(([label, val]) => <div key={label} className="rounded-xl border border-[var(--casino-border)] bg-[var(--casino-surface)] p-3"><div className="text-[10px] text-slate-500">{label}</div><div className="mt-1 font-black">{money(Number(val))}</div></div>)}</div><button onClick={adjustWallet} className="w-full rounded-xl bg-amber-300 py-2.5 text-xs font-black text-[#08111b]">Adjust cash wallet</button><h3 className="pt-2 text-sm font-extrabold">Recent transactions</h3><TransactionRows compact rows={selectedUser.transactions || []} onUser={openUser} /></div></Modal>}
+    {selectedUser && <Modal title={`User #${selectedUser.userId} · ${selectedUser.nickname || 'Player'}`} onClose={() => setSelectedUser(null)}><div className="space-y-4"><div className="grid grid-cols-2 gap-2 text-xs"><Detail label="Mobile" value={selectedUser.mobile || '—'} /><Detail label="Email" value={selectedUser.email || '—'} /><Detail label="Role" value={selectedUser.role === 'SUPER_ADMIN' ? 'Super Admin' : selectedUser.role === 'ADMIN' ? 'Admin' : 'Customer'} /><Detail label="Status" value={selectedUser.status} /><Detail label="Joined" value={dateTime(selectedUser.createdAt)} /></div>{user?.role === 'SUPER_ADMIN' && <button onClick={() => updateRole({ id: selectedUser.userId, role: selectedUser.role, nickName: selectedUser.nickname, status: selectedUser.status } as AdminUserItem)} className="w-full rounded-xl border border-amber-300/20 bg-amber-300/10 py-2.5 text-xs font-black text-amber-100">Change role</button>}<div className="grid grid-cols-2 gap-2">{[['Cash', selectedUser.wallet?.cashBalance], ['Bonus', selectedUser.wallet?.bonusBalance], ['Total deposited', selectedUser.wallet?.totalDeposited], ['Withdrawn', selectedUser.wallet?.totalWithdrawn]].map(([label, val]) => <div key={label} className="rounded-xl border border-[var(--casino-border)] bg-[var(--casino-surface)] p-3"><div className="text-[10px] text-slate-500">{label}</div><div className="mt-1 font-black">{money(Number(val))}</div></div>)}</div>{selectedUser.userId !== user?.userId && <button onClick={adjustWallet} className="w-full rounded-xl bg-amber-300 py-2.5 text-xs font-black text-[#08111b]">Adjust cash wallet</button>}<h3 className="pt-2 text-sm font-extrabold">Recent transactions</h3><TransactionRows compact rows={selectedUser.transactions || []} onUser={openUser} /></div></Modal>}
     {selectedPayment && <Modal title="Payment request details" onClose={() => setSelectedPayment(null)}><div className="space-y-3 text-xs"><Detail label="Order ID" value={selectedPayment.orderId} /><Detail label="User" value={`#${selectedPayment.userId} · ${selectedPayment.username || selectedPayment.userPhone || 'Player'}`} /><Detail label="Amount" value={`${selectedPayment.currency || 'INR'} ${money(selectedPayment.amount)}`} /><Detail label="Payment channel" value={selectedPayment.payChannel} /><Detail label="UTR / transaction ID" value={selectedPayment.utrNumber || 'Not submitted'} /><Detail label="Gateway reference" value={selectedPayment.gatewayReference || '—'} /><Detail label="Created" value={dateTime(selectedPayment.createdAt)} /><Detail label="UTR submitted" value={dateTime(selectedPayment.utrSubmittedAt)} /><Detail label="Approved at" value={dateTime(selectedPayment.confirmedAt)} /><Detail label="Expires" value={dateTime(selectedPayment.expireTime)} /><Detail label="Status" value={selectedPayment.status} />{selectedPayment.reviewRemark && <Detail label="Admin remark" value={selectedPayment.reviewRemark} />}{selectedPayment.status === 'PENDING' && <div className="grid grid-cols-2 gap-2 pt-2"><button onClick={() => reviewPayment(selectedPayment, false)} className="rounded-xl border border-rose-400/30 bg-rose-400/10 py-2.5 font-black text-rose-200">Reject with remark</button><button disabled={!selectedPayment.utrNumber} onClick={() => reviewPayment(selectedPayment, true)} className="rounded-xl bg-emerald-300 py-2.5 font-black text-[#101713] disabled:cursor-not-allowed disabled:opacity-40">{selectedPayment.utrNumber ? 'Verify & approve' : 'UTR required to approve'}</button></div>}</div></Modal>}
     {selectedWithdrawal && <Modal title="Withdrawal request details" onClose={() => setSelectedWithdrawal(null)}><div className="space-y-3 text-xs"><Detail label="Withdrawal ID" value={selectedWithdrawal.orderId} /><Detail label="User" value={`#${selectedWithdrawal.userId} · ${selectedWithdrawal.username || 'Player'} · ${selectedWithdrawal.userPhone || ''}`} /><Detail label="Email" value={selectedWithdrawal.userEmail || '—'} /><Detail label="Role / account created" value={`${selectedWithdrawal.userRole || '—'} · ${dateTime(selectedWithdrawal.userCreatedAt)}`} /><Detail label="Amount" value={money(selectedWithdrawal.amount)} /><Detail label="Available wallet balance at request" value={money(selectedWithdrawal.availableBalance)} /><Detail label="Requested" value={dateTime(selectedWithdrawal.createdAt)} /><Detail label="Status" value={selectedWithdrawal.status} />{selectedWithdrawal.payoutDestination?.type === 'BANK' ? <><Detail label="Account holder" value={selectedWithdrawal.payoutDestination.holder} /><Detail label="Bank" value={selectedWithdrawal.payoutDestination.bankName || '—'} /><Detail label="Account number" value={selectedWithdrawal.payoutDestination.accountNumber || '—'} /><Detail label="IFSC" value={selectedWithdrawal.payoutDestination.ifsc || '—'} /></> : <Detail label="UPI ID" value={selectedWithdrawal.payoutDestination?.upiId || '—'} />}{selectedWithdrawal.rejectionReason && <Detail label="Rejection reason" value={selectedWithdrawal.rejectionReason} />}</div></Modal>}
     {editingPaymentMethod !== undefined && <PaymentMethodEditor method={editingPaymentMethod} onClose={() => setEditingPaymentMethod(undefined)} onSave={savePaymentMethod} />}
+    {confirmAction && <Modal title="Confirm administrator action" onClose={() => finishVerification(null)}>
+      <form className="space-y-4" onSubmit={event => {
+        event.preventDefault();
+        const values = new FormData(event.currentTarget);
+        finishVerification({ password: String(values.get('password')), code: String(values.get('code')) });
+      }}>
+        <label className="block">Password<input className={inputClass} name="password" type="password" autoComplete="current-password" required /></label>
+        <label className="block">Authenticator code<input className={inputClass} name="code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} autoComplete="one-time-code" required /></label>
+        <button type="submit" className="w-full rounded-xl bg-amber-300 py-2.5 font-bold text-slate-950">Confirm action</button>
+      </form>
+    </Modal>}
   </div>;
 };
 
-function Status({ value }: { value: string }) { const color = value === 'ADMIN' ? 'bg-amber-300/10 text-amber-100' : value === 'CUSTOMER' ? 'bg-slate-300/10 text-slate-200' : value === 'ACTIVE' || value === 'APPROVED' || value === 'SUCCESS' || value === 'COMPLETED' ? 'bg-emerald-300/10 text-emerald-200' : value === 'PENDING' || value === 'IN_REVIEW' || value === 'RESTRICTED' ? 'bg-amber-300/10 text-amber-200' : 'bg-rose-300/10 text-rose-200'; return <span className={`ops-status rounded-full px-2.5 py-1 text-[9px] font-extrabold uppercase tracking-wide ${color}`}>{value}</span>; }
+function Status({ value }: { value: string }) { const color = (value === 'ADMIN' || value === 'SUPER_ADMIN') ? 'bg-amber-300/10 text-amber-100' : value === 'CUSTOMER' ? 'bg-slate-300/10 text-slate-200' : value === 'ACTIVE' || value === 'APPROVED' || value === 'SUCCESS' || value === 'COMPLETED' ? 'bg-emerald-300/10 text-emerald-200' : value === 'PENDING' || value === 'IN_REVIEW' || value === 'RESTRICTED' ? 'bg-amber-300/10 text-amber-200' : 'bg-rose-300/10 text-rose-200'; return <span className={`ops-status rounded-full px-2.5 py-1 text-[9px] font-extrabold uppercase tracking-wide ${color}`}>{value}</span>; }
 type PaymentMethodFormState = { name: string; type: AdminPaymentMethodType; logoUrl: string; qrCodeUrl: string; instructions: string; upiId: string; accountHolder: string; bankName: string; accountNumber: string; ifscCode: string; minAmount: string; maxAmount: string; isActive: boolean };
 function PaymentMethodEditor({ method, onClose, onSave }: { method: AdminPaymentMethod | null; onClose: () => void; onSave: (input: AdminPaymentMethodInput) => Promise<void> }) {
   const [saving, setSaving] = useState(false);

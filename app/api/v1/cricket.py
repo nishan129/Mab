@@ -10,7 +10,7 @@ from app.schemas.common import success_response
 from app.services import cricket_listings
 from app.services.cricket_service import CricketService
 from app.services.cricket_demo_service import CricketDemoService
-from app.core.dependencies import get_current_user, get_current_admin
+from app.core.dependencies import get_current_user, require_admin
 from app.config import settings
 from app.services.idempotency_service import execute_idempotent
 from app.core.websocket_manager import ws_manager
@@ -86,13 +86,13 @@ def exchange_history(matchId: str | None = None, cursor: UUID | None = None, lim
 
 
 @exchange_routes.post("/markets/{market_id}/settle")
-def finalize_exchange_market(market_id: int, payload: ExchangeSettlementRequest, admin: User = Depends(get_current_admin),
+def finalize_exchange_market(market_id: int, payload: ExchangeSettlementRequest, admin: User = Depends(require_admin("cricket.settle")),
                              db: Session = Depends(get_db)):
     return success_response(exchange.settle_market(db, market_id, payload.winningSelectionId, admin.id))
 
 
 @exchange_routes.post("/markets/{market_id}/void")
-def void_exchange_market(market_id: int, payload: ExchangeVoidRequest, admin: User = Depends(get_current_admin),
+def void_exchange_market(market_id: int, payload: ExchangeVoidRequest, admin: User = Depends(require_admin("cricket.settle")),
                          db: Session = Depends(get_db)):
     return success_response(exchange.void_market(db, market_id, payload.reason, admin.id))
 
@@ -266,7 +266,7 @@ def get_my_cricket_bets(
 
 
 @router.post("/sync")
-def sync_cricket_matches(current_admin: User = Depends(get_current_admin), db: Session = Depends(get_db)):
+def sync_cricket_matches(current_admin: User = Depends(require_admin("cricket.sync")), db: Session = Depends(get_db)):
     """Admin-only manual provider sync; scheduled deployments use the dedicated worker."""
     result = CricketService.sync_live_matches(db)
     result["providerConfigured"] = bool(settings.CRICKET_API_KEY.strip())

@@ -96,7 +96,7 @@ def main() -> None:
                 pause_wagering(db, admin_id=admins[0].id, reason='Local approval interface regression test')
             if ruleset.status == 'PENDING_APPROVAL':
                 raise RuntimeError('Run the approval interface test with a draft or paused local test ruleset.')
-            env['ROAD_TEST_ADMIN_TOKENS'] = ','.join(create_access_token(admin.id) for admin in admins)
+            env['ROAD_TEST_ADMIN_TOKENS'] = ','.join(create_access_token(admin.id, role="ADMIN") for admin in admins)
         elif not free_play and (ruleset.status != 'ACTIVE' or game.status != 'ACTIVE'):
             if ruleset.status != 'PENDING_APPROVAL':
                 submit_ruleset(db, ruleset_id=ruleset.id, admin_id=admins[0].id, reason='Local browser smoke test')

@@ -29,7 +29,7 @@ export interface User {
   nickName?: string;
   head: string;
   status: 'ACTIVE' | 'RESTRICTED' | 'BANNED';
-  role: 'PLAYER' | 'ADMIN';
+  role: 'PLAYER' | 'ADMIN' | 'SUPER_ADMIN';
   aid?: string;
   createTime: number;
   info: WalletSnapshot;
@@ -39,7 +39,7 @@ export interface AuthData {
   acn: string;
   acv: string;
   userId: number;
-  role: 'PLAYER' | 'ADMIN';
+  role: 'PLAYER' | 'ADMIN' | 'SUPER_ADMIN';
   mobile?: string;
   nickName?: string;
   head: string;

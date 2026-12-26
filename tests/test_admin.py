@@ -2,7 +2,7 @@ import pytest
 from starlette.testclient import TestClient
 
 
-def test_admin_backoffice_operations(client: TestClient, admin_login_payload):
+def test_admin_backoffice_operations(client: TestClient, admin_login_payload, admin_verification):
     # 1. Non-admin user login
     client.post("/api/account/register", json={"phone": "919777888999", "pwd": "pwd123password", "age": 22})
     player_res = client.post("/api/account/phone/login", json={"phone": "919777888999", "pwd": "pwd123password"})
@@ -41,7 +41,7 @@ def test_admin_backoffice_operations(client: TestClient, admin_login_payload):
     verify_res = client.post(
         "/api/admin/deposits/verify-utr",
         headers=admin_headers,
-        json={"orderId": order_id, "approved": True, "verifiedUtr": "999888777666", "verifiedAmount": 1000}
+        json={"adminVerification": admin_verification, "orderId": order_id, "approved": True, "verifiedUtr": "999888777666", "verifiedAmount": 1000}
     )
     assert verify_res.status_code == 200
     assert verify_res.json()["data"]["status"] == "APPROVED"

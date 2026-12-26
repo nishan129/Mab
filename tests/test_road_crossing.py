@@ -19,8 +19,8 @@ from app.services.road_crossing_rng import create_commitment, decrypt_seed, lane
 ROOT = "/api/v1/road-crossing"
 
 
-def _headers(user_id: int) -> dict:
-    return {"Authorization": f"Bearer {create_access_token(user_id)}"}
+def _headers(user_id: int, role: str = "PLAYER") -> dict:
+    return {"Authorization": f"Bearer {create_access_token(user_id, role=role)}"}
 
 
 @pytest.fixture
@@ -47,9 +47,9 @@ def _activate(client: TestClient, db_session) -> None:
     db_session.add_all([first, second])
     db_session.commit()
     root = ROOT + "/admin/rulesets/road-crossing-easy-v1"
-    submitted = client.post(root + "/submit", headers=_headers(first.id), json={"reason": "Initial test approval review"})
+    submitted = client.post(root + "/submit", headers=_headers(first.id, "ADMIN"), json={"reason": "Initial test approval review"})
     assert submitted.json()["status"] == 200
-    approved = client.post(root + "/approve", headers=_headers(second.id), json={"reason": "Independent test approval"})
+    approved = client.post(root + "/approve", headers=_headers(second.id, "ADMIN"), json={"reason": "Independent test approval"})
     assert approved.json()["status"] == 200
 
 
@@ -398,7 +398,7 @@ def test_authorized_catalog_reactivation(client, db_session, road_ready, road_pl
     admins = [User(mobile=f"roadadmin{uuid4().hex[:10]}", role="ADMIN", status="ACTIVE") for _ in range(2)]
     db_session.add_all(admins)
     db_session.commit()
-    first, second = [_headers(admin.id) for admin in admins]
+    first, second = [_headers(admin.id, "ADMIN") for admin in admins]
     admin_root = ROOT + "/admin/rulesets"
     action_path = admin_root + "/road-crossing-easy-v1"
     body = {"reason": "Independent catalog reactivation test"}

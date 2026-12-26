@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Column, DateTime, ForeignKey, Index, Integer, String
+from sqlalchemy import BigInteger, Column, DateTime, ForeignKey, Index, Integer, LargeBinary, String
 
 from app.database import Base
 
@@ -46,6 +46,17 @@ class RefreshToken(Base):
     ip = Column(String(45), nullable=True)
     user_agent = Column(String(512), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class AdminAuthenticator(Base):
+    __tablename__ = "admin_authenticators"
+
+    user_id = Column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    key_id = Column(String(64), nullable=False)
+    encrypted_seed = Column(LargeBinary, nullable=False)
+    last_used_step = Column(BigInteger, default=-1, nullable=False)
+    failure_count = Column(Integer, default=0, nullable=False)
+    failure_window_until = Column(DateTime, nullable=True)
 
 
 class StepUpToken(Base):

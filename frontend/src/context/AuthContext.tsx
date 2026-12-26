@@ -172,7 +172,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     wallet,
     token,
     isAuthenticated: !!token && !!user,
-    isAdmin: user?.role === 'ADMIN',
+    isAdmin: (user?.role === 'ADMIN' || user?.role === 'SUPER_ADMIN'),
     isLoading,
     login,
     logout,

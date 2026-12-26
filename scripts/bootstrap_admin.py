@@ -7,17 +7,20 @@ from __future__ import annotations
 
 import getpass
 import sys
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
+from app.core.dependencies import ADMIN_ROLES
 from app.core.password_policy import validate_new_password
 from app.core.security import get_password_hash
 from app.database import SessionLocal
 from app.core.exceptions import BadRequestException
 from app.models.user import User, UserCredential
+from app.models.auth_state import RefreshToken
 from app.models.wallet import Wallet
 from app.services.auth_service import AuthService
 
@@ -43,7 +46,7 @@ def main() -> int:
         try:
             user = session.execute(select(User).where(User.mobile == phone).with_for_update()).scalars().first()
             if user:
-                if user.role == "ADMIN":
+                if user.role in ADMIN_ROLES:
                     print("An admin account already exists for that mobile number. No changes were made.")
                     return 3
                 confirmation_text = input(f"Account {user.id} exists as {user.role}. Type PROMOTE to grant it admin access: ")
@@ -52,6 +55,10 @@ def main() -> int:
                     return 3
                 user.role = "ADMIN"
                 user.status = "ACTIVE"
+                user.is_guest = False
+                session.execute(update(RefreshToken).where(
+                    RefreshToken.user_id == user.id, RefreshToken.revoked_at.is_(None),
+                ).values(revoked_at=datetime.utcnow()))
                 credential = session.execute(select(UserCredential).where(
                     UserCredential.user_id == user.id,
                     UserCredential.identity_type == "PHONE_PASSWORD",

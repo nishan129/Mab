@@ -61,6 +61,10 @@ async def app_exception_handler(request: Request, exc: AppException) -> JSONResp
 
 async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
     errors = exc.errors()
+    # Admin verification is submitted alongside the action. Malformed JSON can
+    # place the whole request in a validation error, including both factors.
+    if request.url.path.startswith("/api/admin/"):
+        errors = [{key: item[key] for key in ("type", "loc", "msg") if key in item} for item in errors]
     first_error = errors[0] if errors else {}
     msg = f"{first_error.get('loc', ['parameter'])[-1]}: {first_error.get('msg', 'validation error')}"
     return JSONResponse(

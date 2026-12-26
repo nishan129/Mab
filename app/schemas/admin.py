@@ -69,7 +69,7 @@ class AdminPaymentMethodStatusRequest(BaseModel):
 class AdminUserUpdate(BaseModel):
     userId: int
     status: Optional[str] = None  # ACTIVE, RESTRICTED, BANNED
-    role: Optional[str] = None    # PLAYER, ADMIN
+    role: Optional[str] = None    # PLAYER, ADMIN, SUPER_ADMIN
     notes: Optional[str] = None
 
     @field_validator("status")
@@ -84,8 +84,8 @@ class AdminUserUpdate(BaseModel):
     def validate_role(cls, value: Optional[str]) -> Optional[str]:
         if value is not None:
             normalized = value.strip().upper()
-            if normalized not in {"PLAYER", "CUSTOMER", "ADMIN"}:
-                raise ValueError("Role must be CUSTOMER, PLAYER, or ADMIN")
+            if normalized not in {"PLAYER", "CUSTOMER", "ADMIN", "SUPER_ADMIN"}:
+                raise ValueError("Role must be PLAYER, ADMIN, or SUPER_ADMIN")
             return "PLAYER" if normalized == "CUSTOMER" else normalized
         return value
 

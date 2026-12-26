@@ -26,7 +26,7 @@ from app.schemas.wallet import (
 from app.services.wallet_service import WalletService, available_qr_codes
 from app.services.payment_providers import STUB_GATEWAY_PROVIDER
 from app.config import settings
-from app.core.dependencies import get_current_user
+from app.core.dependencies import get_current_user, ADMIN_ROLES
 from app.core.websocket_manager import ws_manager
 from app.services.auth_service import AuthService
 from app.core.exceptions import AppException
@@ -158,7 +158,7 @@ async def add_utr(
         command_type="cashier.deposit.utr", key=key, body=req.model_dump(),
         request_path="/api/pay/add/utr", operation=command))
     result = response.get("data", {})
-    admin_ids = db.execute(select(User.id).where(User.role == "ADMIN", User.status == "ACTIVE")).scalars().all()
+    admin_ids = db.execute(select(User.id).where(User.role.in_(ADMIN_ROLES), User.status == "ACTIVE")).scalars().all()
     event = {"code": "ADMIN_UTR_SUBMITTED", "data": {
         "orderId": result["orderId"], "userId": current_user.id, "amount": float(
             db.execute(select(PaymentOrder.amount).where(PaymentOrder.order_id == result["orderId"])).scalar_one()),
@@ -235,7 +235,7 @@ async def apply_withdrawal(
         try:
             db.add(MailMessage(user_id=current_user.id, title="Withdrawal submitted", content=f"Your withdrawal request {result['orderId']} for ₹{result['amount']:.2f} was submitted and is awaiting admin approval."))
             db.commit()
-            admins = db.execute(select(User.id).where(User.role == "ADMIN")).scalars().all()
+            admins = db.execute(select(User.id).where(User.role.in_(ADMIN_ROLES))).scalars().all()
             event = {"code": "WITHDRAWAL_REQUEST", "data": {"orderId": result["orderId"], "userId": current_user.id,
                 "username": current_user.nickname or current_user.mobile, "amount": result["amount"], "method": result["paymentMethod"],
                 "requestedAt": result["requestedAt"], "status": result["status"]}}

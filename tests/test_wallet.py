@@ -7,7 +7,7 @@ from app.models.wallet import WalletLedger
 from app.services.wallet_ledger_service import WalletLedgerService
 
 
-def test_lottery_bets_apply_deposit_turnover(client, db_session, admin_login_payload):
+def test_lottery_bets_apply_deposit_turnover(client, db_session, admin_login_payload, admin_verification):
     # Register a player and deposit funds.
     client.post("/api/account/register", json={"phone": "919111222333", "pwd": "pwd123password", "age": 22})
     login_res = client.post("/api/account/phone/login", json={"phone": "919111222333", "pwd": "pwd123password"})
@@ -36,7 +36,7 @@ def test_lottery_bets_apply_deposit_turnover(client, db_session, admin_login_pay
     approval = client.post(
         "/api/admin/deposits/verify-utr",
         headers=admin_headers,
-        json={"orderId": order_id, "approved": True, "verifiedUtr": "432198765432", "verifiedAmount": 500},
+        json={"adminVerification": admin_verification, "orderId": order_id, "approved": True, "verifiedUtr": "432198765432", "verifiedAmount": 500},
     )
     assert approval.json()["data"]["status"] == "APPROVED"
 

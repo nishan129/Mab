@@ -23,7 +23,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
 from app.core.compliance_guard import compliance_guard
-from app.core.dependencies import get_current_user
+from app.core.dependencies import get_current_user, require_admin
 from app.core.exceptions import AppException
 from app.core.security import SOCKET_TICKET_PURPOSE, credential_is_revoked, decode_credential
 from app.core.websocket_manager import ws_manager
@@ -1680,9 +1680,7 @@ def aviator_history(_user: User = Depends(get_current_user)):
 
 
 @router.get("/projection/metrics")
-async def aviator_projection_metrics(user: User = Depends(get_current_user)):
-    if str(user.role).upper() != "ADMIN":
-        raise HTTPException(status_code=403, detail="Administrator access is required")
+async def aviator_projection_metrics(user: User = Depends(require_admin("reports.read"))):
     redis = ws_manager._redis
     if redis is None:
         raise HTTPException(status_code=503, detail="Aviator metrics are temporarily unavailable")

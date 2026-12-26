@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.core.dependencies import get_current_user
+from app.core.dependencies import get_current_user, require_admin
 from app.core.exceptions import AppException
 from app.core.compliance_guard import compliance_guard
 from app.database import get_db
@@ -160,9 +160,7 @@ def get_proof(round_id: str, user: User = Depends(get_current_user), db: Session
 @router.post("/admin/rounds/{round_id}/refund")
 def refund_round(round_id: str, request: RefundRequest,
                  idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128),
-                 user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    if user.role != "ADMIN":
-        raise AppException(status=403, message="Administrator access is required.", message_code="ERR_FORBIDDEN")
+                 user: User = Depends(require_admin("roulette.refund")), db: Session = Depends(get_db)):
     row = refund_reviewed_round(db, round_id=round_id, operator_user_id=user.id,
         reason=request.reason, idempotency_key=idempotency_key)
     return success_response(round_view(row))
@@ -170,9 +168,7 @@ def refund_round(round_id: str, request: RefundRequest,
 
 @router.get("/admin/review-queue")
 def review_queue(limit: int = Query(default=50, ge=1, le=100),
-                 user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    if user.role != "ADMIN":
-        raise AppException(status=403, message="Administrator access is required.", message_code="ERR_FORBIDDEN")
+                 user: User = Depends(require_admin("roulette.read")), db: Session = Depends(get_db)):
     rows = db.scalars(select(MiniRouletteRound).where(
         MiniRouletteRound.status == "REVIEW_REQUIRED").order_by(
             MiniRouletteRound.accepted_at.asc(), MiniRouletteRound.id.asc()).limit(limit)).all()

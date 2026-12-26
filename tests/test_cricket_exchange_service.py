@@ -204,7 +204,7 @@ def test_http_permissions_history_demo_and_flag(game, client, monkeypatch):
     player = {"Authorization": "Bearer " + create_access_token(uid)}
     with Session.begin() as db:
         admin = db.scalar(select(User.id).where(User.role == "ADMIN"))
-    privileged = {"Authorization": "Bearer " + create_access_token(admin)}
+    privileged = {"Authorization": "Bearer " + create_access_token(admin, role="ADMIN")}
     request = dict(
         marketId=market["id"],
         selectionId=market["selections"][0]["id"],

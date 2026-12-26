@@ -1,7 +1,10 @@
 import os
 import pytest
 import secrets
+import time
 from decimal import Decimal
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.twofactor.totp import TOTP
 from typing import Generator
 from starlette.testclient import TestClient
 from sqlalchemy import create_engine
@@ -58,6 +61,8 @@ from app.init_seed import seed_database
 from app.core.security import get_password_hash
 from app.models.payment import PaymentMethod
 from app.models.user import User, UserCredential
+from app.models.auth_state import AdminAuthenticator
+from app.services.admin_mfa import encrypt_seed
 from app.models.wallet import Wallet, WalletEntryType
 from app.models.aviator_redis import AviatorEngineEpoch
 from app.services.wallet_ledger_service import WalletLedgerService
@@ -78,6 +83,17 @@ def admin_login_payload():
 @pytest.fixture(scope="session")
 def admin_password_hash(admin_login_payload):
     return get_password_hash(admin_login_payload["pwd"])
+
+
+@pytest.fixture
+def admin_verification(db_session, admin_login_payload):
+    seed = secrets.token_bytes(20)
+    admin = db_session.query(User).filter_by(mobile=admin_login_payload["phone"]).one()
+    key_id, ciphertext = encrypt_seed(seed)
+    db_session.add(AdminAuthenticator(user_id=admin.id, key_id=key_id, encrypted_seed=ciphertext))
+    db_session.commit()
+    return {"password": admin_login_payload["pwd"],
+            "code": TOTP(seed, 6, hashes.SHA1(), 30).generate(time.time()).decode()}
 
 
 @pytest.fixture(scope="function", autouse=True)

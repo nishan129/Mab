@@ -53,7 +53,7 @@ def mark_mail_read(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    stmt = select(MailMessage).where(MailMessage.id == req.mailId)
+    stmt = select(MailMessage).where(MailMessage.id == req.mailId, MailMessage.user_id == current_user.id)
     mail = db.execute(stmt).scalars().first()
     if mail:
         mail.is_read = True
