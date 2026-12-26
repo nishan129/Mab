@@ -11,6 +11,8 @@ def test_production_ws_origins_default_to_exact_api_cors_origins():
         SECRET_KEY="strong-secret-key-for-production-tests-123456",
         TURNSTILE_SECRET_KEY="configured-test-turnstile-secret",
         REDIS_URL="rediss://redis.example.net:6379/0",
+        DATA_ENCRYPTION_KEYS={"primary": "dedicated-data-encryption-test-material-123456"},
+        DATA_ENCRYPTION_ACTIVE_KEY_ID="primary",
         BACKEND_CORS_ORIGINS=["https://app.example.com"],
     )
     assert config.WS_ALLOWED_ORIGINS == ["https://app.example.com"]
@@ -23,6 +25,8 @@ def test_production_ws_origins_default_to_exact_api_cors_origins():
         SECRET_KEY="strong-secret-key-for-production-tests-123456",
         TURNSTILE_SECRET_KEY="configured-test-turnstile-secret",
         REDIS_URL="rediss://redis.example.net:6379/0",
+        DATA_ENCRYPTION_KEYS={"primary": "dedicated-data-encryption-test-material-123456"},
+        DATA_ENCRYPTION_ACTIVE_KEY_ID="primary",
         BACKEND_CORS_ORIGINS=["https://app.example.com"],
         AUTH_COOKIE_SAMESITE="none",
     )
@@ -38,6 +42,8 @@ def test_production_rejects_different_ws_and_api_origin_lists():
             SECRET_KEY="strong-secret-key-for-production-tests-123456",
             TURNSTILE_SECRET_KEY="configured-test-turnstile-secret",
             REDIS_URL="rediss://redis.example.net:6379/0",
+            DATA_ENCRYPTION_KEYS={"primary": "dedicated-data-encryption-test-material-123456"},
+            DATA_ENCRYPTION_ACTIVE_KEY_ID="primary",
             BACKEND_CORS_ORIGINS=["https://app.example.com"],
             WS_ALLOWED_ORIGINS=["https://other.example.com"],
         )

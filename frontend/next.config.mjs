@@ -1,4 +1,4 @@
-const defaultApiOrigin = 'https://mab-7lc3.onrender.com';
+const defaultApiOrigin = 'http://localhost:8000/';
 const apiUrl = (process.env.NEXT_PUBLIC_API_URL ?? process.env.VITE_API_URL ?? '').trim().replace(/\/+$/, '');
 const wsUrl = (process.env.NEXT_PUBLIC_WS_URL ?? process.env.VITE_WS_URL ?? '').trim();
 const proxyOrigin = (process.env.NEXT_PUBLIC_API_PROXY_ORIGIN || defaultApiOrigin).trim().replace(/\/+$/, '');

@@ -19,6 +19,9 @@ logger = logging.getLogger(__name__)
 
 LOTTERY_LOCK_ID = 7_317_001
 CRICKET_LOCK_ID = 7_317_002
+LOTTERY_LEASE_KEY = "sat:leader:lottery"
+LOTTERY_LEASE_TTL_SECONDS = 12
+LOTTERY_LEASE_RENEW_SECONDS = 3
 _ROLE_BY_LOCK = {LOTTERY_LOCK_ID: "lottery", CRICKET_LOCK_ID: "cricket"}
 _local_locks: dict[int, threading.Lock] = {}
 _local_guard = threading.Lock()
@@ -29,7 +32,7 @@ class LeadershipLease:
     role: str
     holder_id: str
     epoch: int
-    connection: Connection
+    connection: Connection | None = None
 
 
 class StaleLeadershipEpochError(RuntimeError):
@@ -54,6 +57,31 @@ def _advance_epoch(connection: Connection, role: str, holder_id: str) -> int:
         ))
     connection.commit()
     return epoch
+
+
+def advance_durable_epoch(engine: Engine, role: str, holder_id: str) -> LeadershipLease:
+    """Advance a PostgreSQL fencing epoch after a Redis lease is acquired."""
+    if role not in {"lottery", "cricket"}:
+        raise ValueError("Leadership role must be lottery or cricket")
+    with engine.connect() as connection:
+        epoch = _advance_epoch(connection, role, holder_id)
+    return LeadershipLease(role=role, holder_id=holder_id, epoch=epoch)
+
+
+async def acquire_lottery_lease(redis, token: str) -> bool:
+    return bool(await redis.set(LOTTERY_LEASE_KEY, token, nx=True,
+        ex=LOTTERY_LEASE_TTL_SECONDS))
+
+
+async def renew_lottery_lease(redis, token: str) -> bool:
+    script = "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('EXPIRE', KEYS[1], ARGV[2]) else return 0 end"
+    return bool(await redis.eval(script, 1, LOTTERY_LEASE_KEY, token,
+        LOTTERY_LEASE_TTL_SECONDS))
+
+
+async def release_lottery_lease(redis, token: str) -> bool:
+    script = "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end"
+    return bool(await redis.eval(script, 1, LOTTERY_LEASE_KEY, token))
 
 
 @contextmanager

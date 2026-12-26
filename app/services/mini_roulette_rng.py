@@ -23,6 +23,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from app.config import settings
+from app.services import data_encryption
 
 _PROTOCOL = "v1"
 _SEED_AAD = b"sat-mini-roulette-server-seed:v1:"
@@ -130,7 +131,13 @@ def create_commitment(round_id: str) -> tuple[dict, bytes, bytes]:
     }
     receipt = _sign(body)
     seed_iv = secrets.token_bytes(12)
-    encrypted_seed = AESGCM(_encryption_key()).encrypt(seed_iv, seed, _SEED_AAD + commitment_id.encode("ascii"))
+    if settings.DATA_ENCRYPTION_KEYS:
+        key_id = data_encryption.active_key_id()
+        encrypted = AESGCM(data_encryption.seed_key("mini-roulette", key_id)).encrypt(
+            seed_iv, seed, _SEED_AAD + commitment_id.encode("ascii"))
+        encrypted_seed = data_encryption.wrap_seed_ciphertext(key_id, encrypted)
+    else:
+        encrypted_seed = AESGCM(_encryption_key()).encrypt(seed_iv, seed, _SEED_AAD + commitment_id.encode("ascii"))
     return receipt, encrypted_seed, seed_iv
 
 
@@ -139,11 +146,21 @@ def create_draw_receipt(round_record) -> dict:
     if not round_record.encrypted_server_seed or not round_record.server_seed_iv:
         raise ValueError("Round has no locally persisted encrypted server seed")
     try:
-        seed = AESGCM(_encryption_key()).decrypt(
-            round_record.server_seed_iv,
-            round_record.encrypted_server_seed,
-            _SEED_AAD + round_record.commitment_id.encode("ascii"),
-        )
+        key_id, ciphertext = data_encryption.unwrap_seed_ciphertext(round_record.encrypted_server_seed)
+        aad = _SEED_AAD + round_record.commitment_id.encode("ascii")
+        if key_id != "legacy":
+            seed = AESGCM(data_encryption.seed_key("mini-roulette", key_id)).decrypt(
+                round_record.server_seed_iv, ciphertext, aad)
+        else:
+            seed = None
+            for key in data_encryption.legacy_seed_keys("mini-roulette"):
+                try:
+                    seed = AESGCM(key).decrypt(round_record.server_seed_iv, ciphertext, aad)
+                    break
+                except InvalidTag:
+                    continue
+            if seed is None:
+                raise InvalidTag
     except InvalidTag as exc:
         raise ValueError("Stored server seed failed authenticated decryption") from exc
     if len(seed) != 32 or not hmac.compare_digest(hashlib.sha256(seed).hexdigest(), round_record.commitment_hash):

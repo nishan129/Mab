@@ -2,7 +2,7 @@ def test_age_verification_restriction(client):
     # Underage user (< 18) must be blocked
     underage_payload = {
         "phone": "919000111222",
-        "pwd": "password123",
+        "pwd": "correct-horse-battery",
         "age": 16,
         "state": "Maharashtra"
     }
@@ -15,7 +15,7 @@ def test_prohibited_jurisdiction_restriction(client):
     # Sikkim is the currently configured restricted jurisdiction.
     restricted_payload = {
         "phone": "919000333444",
-        "pwd": "password123",
+        "pwd": "correct-horse-battery",
         "age": 25,
         "state": "Sikkim"
     }

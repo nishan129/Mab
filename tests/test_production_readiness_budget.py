@@ -30,8 +30,8 @@ def test_render_connection_budget_including_full_gateway_replacement():
         per_service[service["name"]] = size
         assert service.get("healthCheckPath", "/health") == "/health"
 
-    assert current == 29
-    assert proposed == 54
+    assert current == 28
+    assert proposed == 50
     assert max(per_service.values()) == 16
     # Full replacement of one service, one migration connection, and 12 operator/reserved slots.
     assert proposed + max(per_service.values()) + 1 + 12 <= 100

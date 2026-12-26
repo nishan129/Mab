@@ -332,47 +332,16 @@ class AuthService:
 
         # 2. Google OAuth Mode
         if req.loginType == "google":
-            google_id = req.credential or f"google_{uuid.uuid4().hex[:12]}"
-            stmt = select(UserCredential).where(
-                UserCredential.identity_type == "GOOGLE_OAUTH",
-                UserCredential.identifier == google_id
-            )
-            cred = session.execute(stmt).scalars().first()
-            is_reg = False
-            if cred:
-                user_stmt = select(User).options(selectinload(User.wallet), selectinload(User.vip_progress)).where(User.id == cred.user_id)
-                user = session.execute(user_stmt).scalars().first()
-            else:
-                is_reg = True
-                user = User(
-                    nickname=f"GooglePlayer_{uuid.uuid4().hex[:6]}",
-                    signup_ip=client_ip,
-                    last_login_ip=client_ip,
-                    last_login_at=datetime.utcnow()
-                )
-                session.add(user)
-                session.flush()
-                cred = UserCredential(
-                    user_id=user.id,
-                    identity_type="GOOGLE_OAUTH",
-                    identifier=google_id
-                )
-                session.add(cred)
-                wallet = Wallet(user_id=user.id)
-                session.add(wallet)
-                session.flush()
-                cls._get_or_create_vip(session, user.id)
-                session.commit()
-                session.refresh(user, ["wallet", "vip_progress"])
-
-            token = create_access_token(user.id, role=user.role, mobile=user.mobile)
-            return cls._build_auth_response(user, user.wallet, user.vip_progress, token, is_reg=is_reg)
+            raise AppException(status=403, message="Google sign-in is temporarily unavailable.",
+                message_code="ERR_GOOGLE_LOGIN_DISABLED")
 
         # 3. Phone / Password Login or Registration
         if not req.phone or not req.pwd:
             raise BadRequestException("Mobile number and password are required")
         submitted_phone = re.sub(r"\D", "", req.phone)
         phone = cls._normalize_phone(req.phone)
+        invalid_credentials = AppException(status=400, message="Invalid mobile number or password.",
+            message_code="ERR_INVALID_CREDENTIALS")
 
         stmt = select(User).options(selectinload(User.wallet), selectinload(User.vip_progress)).where(User.mobile.in_({phone, submitted_phone}))
         phase_started = time.perf_counter()
@@ -380,9 +349,9 @@ class AuthService:
         logger.info("auth.login phase=user_lookup duration_ms=%.1f", (time.perf_counter() - phase_started) * 1000)
 
         if not user:
-            raise AppException(status=404, message="Account not found. Please register before signing in.", message_code="ERR_ACCOUNT_NOT_FOUND")
+            raise invalid_credentials
         if user.status in ["BANNED", "RESTRICTED"]:
-            raise AccountHoldException()
+            raise invalid_credentials
 
         cred_stmt = select(UserCredential).where(
             UserCredential.user_id == user.id,
@@ -392,12 +361,12 @@ class AuthService:
         cred = session.execute(cred_stmt).scalars().first()
         logger.info("auth.login phase=credential_lookup duration_ms=%.1f", (time.perf_counter() - phase_started) * 1000)
         if not cred or not cred.credential_hash:
-            raise AppException(status=400, message="This account does not have a password. Contact support to recover access.", message_code="ERR_PASSWORD_NOT_SET")
+            raise invalid_credentials
         phase_started = time.perf_counter()
         password_valid = verify_password(req.pwd, cred.credential_hash)
         logger.info("auth.login phase=password_verify duration_ms=%.1f", (time.perf_counter() - phase_started) * 1000)
         if not password_valid:
-            raise AppException(status=400, message="Invalid password", message_code="ERR_INVALID_PASSWORD")
+            raise invalid_credentials
 
         user.last_login_at = datetime.utcnow()
         user.last_login_ip = client_ip

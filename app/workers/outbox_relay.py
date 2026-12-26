@@ -58,8 +58,13 @@ def publish_one(session_factory: Callable[[], Session], redis_client, *, now: da
             if not isinstance(payload, dict):
                 raise ValueError("outbox payload must be a JSON object")
             message = payload.get("message", payload)
+            lottery_timing = None
             if isinstance(message, dict):
                 message = {**message, "eventId": row.event_id}
+                if message.get("code") == "LOTTERY_RESULT":
+                    data = message.get("data") or {}
+                    lottery_timing = (data.get("gameType", "unknown"),
+                        data.get("issueNumber", "unknown"))
             user_id = payload.get("userId")
             envelope = {
                 "origin": _origin,
@@ -68,6 +73,9 @@ def publish_one(session_factory: Callable[[], Session], redis_client, *, now: da
                 "message": message,
             }
             redis_client.publish(REDIS_CHANNEL, json.dumps(envelope, separators=(",", ":")))
+            if lottery_timing:
+                logger.info("lottery.timing step=publish game_type=%s issue_number=%s at_ms=%d",
+                    lottery_timing[0], lottery_timing[1], int(time.time() * 1000))
         except Exception as exc:
             row.attempts += 1
             row.last_error = type(exc).__name__

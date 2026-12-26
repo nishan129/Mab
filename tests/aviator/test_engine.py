@@ -93,7 +93,7 @@ async def test_open_retry_reuses_committed_round_and_rejects_stale_leader(monkey
     await aviator_engine._process_phase(redis, lease_token="leader:1", epoch=epoch)
     assert attempts[1] == attempts[0]
     aviator_engine.persist_engine_epoch(epoch + 1)
-    with pytest.raises(RuntimeError, match="stale_epoch"):
+    with pytest.raises(RuntimeError, match="Stale Aviator engine epoch"):
         await aviator_engine._process_phase(redis, lease_token="leader:1", epoch=epoch)
     assert len(attempts) == 2
     with TestSessionLocal() as db:
@@ -105,6 +105,8 @@ async def test_projector_worker_exit_is_logged_and_round_authority_released(monk
     class RedisReleaseFake:
         async def eval(self, *_args):
             return 1
+        async def hgetall(self, *_args):
+            return {}
         def __init__(self):
             self.values = {}
         async def set(self, key, value, **_kwargs):
@@ -123,7 +125,7 @@ async def test_projector_worker_exit_is_logged_and_round_authority_released(monk
     monkeypatch.setattr(aviator_engine, "consume_stream", failed_projector)
     monkeypatch.setattr(aviator_engine, "_process_phase", phase)
     redis = RedisReleaseFake()
-    monkeypatch.setattr(aviator_engine, "recover_stuck_bets", lambda: {})
+    monkeypatch.setattr(aviator_engine, "recover_stuck_bets", lambda _epoch: {})
     with pytest.raises(RuntimeError, match="projection database unavailable"):
         await aviator_engine._lead_until_lost(redis, "worker:1", 1,
             asyncio.Event())

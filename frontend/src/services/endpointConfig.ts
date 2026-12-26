@@ -1,7 +1,7 @@
 /** Public endpoint configuration shared by REST and WebSocket clients. */
 const apiOrigin = (process.env.NEXT_PUBLIC_API_URL || '').trim().replace(/\/+$/, '');
 const gatewayOrigin = (process.env.NEXT_PUBLIC_WS_URL || '').trim();
-const proxyOrigin = (process.env.NEXT_PUBLIC_API_PROXY_ORIGIN ?? 'https://mab-7lc3.onrender.com').trim();
+const proxyOrigin = (process.env.NEXT_PUBLIC_API_PROXY_ORIGIN ?? 'http://localhost:8000').trim();
 
 export function resolveApiUrl(endpoint: string): string {
   if (/^https?:\/\//i.test(endpoint)) return endpoint;

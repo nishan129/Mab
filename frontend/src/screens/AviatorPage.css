@@ -1,12 +1,11 @@
 .aviator-page{min-height:100vh;background:#0e0e0e;color:#fff;font-family:Roboto,Arial,Helvetica,sans-serif;-webkit-tap-highlight-color:transparent;padding-bottom:18px}
 .aviator-shell{width:min(100%,520px);margin:0 auto}
 .aviator-page button{font-family:inherit;cursor:pointer}
-/* header */
-.av-header{height:44px;display:flex;align-items:center;justify-content:space-between;padding:0 10px;background:#141414}
-.av-logo{color:#e50539;font:italic 900 24px Georgia,serif;letter-spacing:-1.5px}
-.av-balance{display:flex;align-items:baseline;gap:4px;font-size:13px;color:#cfd0d2}
-.av-balance b{color:#28a909;font-size:15px;font-weight:700}
-.av-balance i{font-style:normal;color:#777;margin-left:8px}
+/* In-game settings and cash available for betting */
+.av-game-tools{display:flex;align-items:center;gap:8px;min-width:0;padding:0 8px}
+.av-balance{display:flex;align-items:baseline;gap:5px;min-width:0;margin-left:auto;font-size:13px;color:#cfd0d2}
+.av-balance b{color:#28a909;font-size:15px;font-weight:700;overflow-wrap:anywhere}
+.av-sound-toggle{display:grid;place-items:center;flex:none;width:44px;min-height:44px;border:0;border-radius:10px;background:#1b1c1d;color:#aaa;font-size:18px}
 .av-history{height:34px;display:flex;align-items:center;gap:13px;padding:0 10px;overflow:hidden;white-space:nowrap;font-size:12px;font-weight:500;background:#0e0e0e}
 .av-history span{flex:none}
 .m-blue{color:#34b4ff}.m-violet{color:#913ef8}.m-pink{color:#c017b4}
@@ -79,7 +78,6 @@
 .av-auto-controls label{display:flex;align-items:center;gap:4px}
 .av-auto-controls input:not([type=checkbox]){width:54px;border:1px solid #333;border-radius:6px;background:#070707;color:#fff;padding:3px;text-align:center}
 .av-auto-controls input[type=checkbox]{accent-color:#25ad17}
-.av-balance button{border:0;background:transparent;color:#888;font-size:18px;padding:0 3px}
 .aviator-page.av-low .av-glow{background:radial-gradient(ellipse at 50% 40%,rgba(20,110,140,.75) 0,rgba(7,55,72,.45) 35%,transparent 70%)}
 .aviator-page.av-high .av-glow{background:radial-gradient(ellipse at 50% 40%,rgba(104,35,155,.75) 0,rgba(48,22,79,.5) 38%,transparent 72%)}
 .av-footer{padding:8px 12px 12px;text-align:center;color:#777;font-size:10px}
@@ -113,7 +111,7 @@
 @media (prefers-reduced-motion:reduce){.av-away strong,.av-glow,.av-wait,.av-mult{animation:none}}
 @media (min-width:760px){
   .aviator-shell{width:min(100%,1100px);padding:0 10px;display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:8px;align-content:start}
-  .av-header,.av-history{grid-column:1/-1}
+  .av-history{grid-column:1/-1}
   .av-stage{height:420px;border-radius:22px}
   .av-panels{padding-top:0}
   .av-bets{margin-top:0;align-self:start}

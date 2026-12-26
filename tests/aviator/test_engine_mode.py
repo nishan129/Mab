@@ -13,9 +13,10 @@ def _settings(**overrides):
     return Settings(**values)
 
 
-def test_api_mode_is_the_compatibility_default(monkeypatch):
-    monkeypatch.setattr(aviator_engine.settings, "AVIATOR_ENGINE_MODE", "api")
-    assert engine_mode() == "api"
+def test_worker_mode_is_the_default(monkeypatch):
+    assert _settings().AVIATOR_ENGINE_MODE == "worker"
+    monkeypatch.setattr(aviator_engine.settings, "AVIATOR_ENGINE_MODE", "worker")
+    assert engine_mode() == "worker"
 
 
 @pytest.mark.parametrize("mode", ["api", "worker", "off"])
@@ -73,6 +74,18 @@ def test_worker_leader_status_is_exposed_and_missing_leader_gauge_is_zero(monkey
     }
 
 
+@pytest.mark.parametrize("mode", ["api", "worker", "off"])
+def test_api_lifespan_never_starts_the_round_engine(mode, monkeypatch):
+    import inspect
+    from app import main
+
+    monkeypatch.setattr(aviator_engine.settings, "AVIATOR_ENGINE_MODE", mode)
+    source = inspect.getsource(main.lifespan)
+    assert "start_game_loop" not in source
+    assert "start_event_fanout()" in source
+    assert not hasattr(main, "start_game_loop")
+
+
 def test_main_bet_availability_reasons_are_distinct():
     from app.services import aviator_games
 
@@ -101,6 +114,8 @@ def test_main_wallet_mode_is_allowed_outside_staging():
     production = Settings(SECRET_KEY="local-only-test-secret-not-for-production-000000",
         DATABASE_URL="postgresql+psycopg://unit:unit@database.invalid/sat_test",
         REDIS_URL="redis://redis.invalid:6379/15",
+        DATA_ENCRYPTION_KEYS={"primary": "dedicated-data-encryption-test-material-123456"},
+        DATA_ENCRYPTION_ACTIVE_KEY_ID="primary",
         TURNSTILE_SECRET_KEY="local-only-test-turnstile-value",
         AVIATOR_WALLET_MODE="main", ENVIRONMENT="production",
         BACKEND_CORS_ORIGINS=["https://aviator-test.invalid"],

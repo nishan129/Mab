@@ -10,6 +10,7 @@ services:
     healthCheckPath: /health
     preDeployCommand: alembic upgrade head
     envVars:
+      - fromGroup: sat-data-encryption-keyring
       - fromGroup: sat-api-config
       - fromGroup: sat-lottery-scheduler-owner
       - key: DATABASE_URL
@@ -28,7 +29,7 @@ services:
       - key: WS_ALLOWED_ORIGINS
         sync: false
       - key: AUTH_COOKIE_SAMESITE
-        value: lax
+        value: none
       - key: LOTTERY_CRON_SECRET
         sync: false
       - key: PAYMENT_WEBHOOK_SECRET
@@ -38,7 +39,7 @@ services:
       - key: OUTBOX_MINI_ROULETTE_ENABLED
         value: "true"
       - key: ROAD_CROSSING_WAGERING_ENABLED
-        value: "true"
+        value: "false"
       - key: ROAD_CROSSING_FREE_PLAY_ENABLED
         value: "true"
 
@@ -53,6 +54,7 @@ services:
     dockerCommand: uvicorn app.ws_main:app --host 0.0.0.0 --port $PORT --workers 1
     healthCheckPath: /health
     envVars:
+      - fromGroup: sat-data-encryption-keyring
       - key: ENVIRONMENT
         value: production
       - key: DATABASE_URL
@@ -100,11 +102,12 @@ services:
     runtime: docker
     region: singapore
     plan: 0.5c-512mb
-    numInstances: 1
+    numInstances: 2
     dockerfilePath: ./Dockerfile
     dockerContext: .
     dockerCommand: python -m app.workers.lottery_worker
     envVars:
+      - fromGroup: sat-data-encryption-keyring
       - fromGroup: sat-lottery-worker-config
       - fromGroup: sat-lottery-scheduler-owner
       - key: DATABASE_URL
@@ -130,6 +133,7 @@ services:
     dockerContext: .
     dockerCommand: python -m app.workers.cricket_worker
     envVars:
+      - fromGroup: sat-data-encryption-keyring
       - fromGroup: sat-cricket-worker-config
       - key: DATABASE_URL
         sync: false
@@ -156,6 +160,7 @@ services:
     dockerContext: .
     dockerCommand: python -m app.workers.outbox_relay
     envVars:
+      - fromGroup: sat-data-encryption-keyring
       - fromGroup: sat-outbox-worker-config
       - key: DATABASE_URL
         sync: false
@@ -180,6 +185,7 @@ services:
     dockerContext: .
     dockerCommand: python -m app.workers.aviator_worker
     envVars:
+      - fromGroup: sat-data-encryption-keyring
       - fromGroup: sat-aviator-worker-config
       - key: DATABASE_URL
         sync: false
@@ -204,6 +210,7 @@ services:
     dockerContext: .
     dockerCommand: python -m app.workers.aviator_wallet_repair
     envVars:
+      - fromGroup: sat-data-encryption-keyring
       - fromGroup: sat-aviator-worker-config
       - key: DATABASE_URL
         sync: false
@@ -228,6 +235,7 @@ services:
     dockerCommand: python -m app.workers.lottery_tick_cron
     schedule: "* * * * *"
     envVars:
+      - fromGroup: sat-data-encryption-keyring
       - fromGroup: sat-lottery-cron-config
       - key: DATABASE_URL
         sync: false
@@ -256,10 +264,13 @@ services:
     dockerCommand: python -m app.workers.road_crossing_recovery
     schedule: "* * * * *"
     envVars:
+      - fromGroup: sat-data-encryption-keyring
       - fromGroup: sat-road-crossing-recovery-config
       - key: DATABASE_URL
         sync: false
       - key: SECRET_KEY
+        sync: false
+      - key: TURNSTILE_SECRET_KEY
         sync: false
       - key: SENTRY_DSN
         sync: false
@@ -274,6 +285,7 @@ services:
     dockerCommand: python -m app.workers.maintenance wallet-reconciliation --limit 1000 --timeout-seconds 300
     schedule: "0 2 * * *"
     envVars:
+      - fromGroup: sat-data-encryption-keyring
       - fromGroup: sat-maintenance-config
       - key: DATABASE_URL
         sync: false
@@ -298,6 +310,7 @@ services:
     dockerCommand: python -m app.workers.maintenance market-report --window-hours 24 --timeout-seconds 300
     schedule: "30 2 * * *"
     envVars:
+      - fromGroup: sat-data-encryption-keyring
       - fromGroup: sat-maintenance-config
       - key: DATABASE_URL
         sync: false
@@ -313,10 +326,17 @@ services:
         sync: false
 
 envVarGroups:
+  - name: sat-data-encryption-keyring
+    envVars:
+      - key: DATA_ENCRYPTION_KEYS
+        sync: false
+      - key: DATA_ENCRYPTION_ACTIVE_KEY_ID
+        value: primary
+
   - name: sat-lottery-scheduler-owner
     envVars:
       - key: LOTTERY_TICK_OWNER
-        value: vercel
+        value: worker
 
   - name: sat-api-config
     envVars:
@@ -351,30 +371,34 @@ envVarGroups:
       - key: OUTBOX_ENABLED
         value: "false"
       - key: EPOCH_ENFORCEMENT_ENABLED
-        value: "false"
+        value: "true"
       - key: IDEMPOTENCY_ENABLED
         value: "false"
+      - key: OUTBOX_LOTTERY_SETTLEMENT_ENABLED
+        value: "true"
       - key: IDEMPOTENCY_RETENTION_HOURS
         value: "168"
       # Aviator scheduler accepts api|worker|off; API instances fan out while the worker owns rounds.
       - key: AVIATOR_ENGINE_MODE
         value: worker
-      # Aviator wallet accepts legacy|main; main is staging-only until its production gate is approved.
+      # Keep API bet placement and settlement on the PostgreSQL Main Balance wallet.
       - key: AVIATOR_WALLET_MODE
-        value: legacy
+        value: main
       - key: AVIATOR_IDEMPOTENCY_ENABLED
-        value: "false"
-      - key: MINI_ROULETTE_WAGERING_ENABLED
         value: "true"
+      - key: MINI_ROULETTE_WAGERING_ENABLED
+        value: "false"
+      - key: EXCHANGE_BETTING_ENABLED
+        value: "false"
 
   - name: sat-lottery-worker-config
     envVars:
       - key: ENVIRONMENT
         value: production
       - key: DB_POOL_SIZE
-        value: "2"
-      - key: DB_MAX_OVERFLOW
         value: "1"
+      - key: DB_MAX_OVERFLOW
+        value: "0"
       - key: DB_POOL_TIMEOUT
         value: "10"
       - key: DB_POOL_PRE_PING
@@ -396,7 +420,9 @@ envVarGroups:
       - key: OUTBOX_ENABLED
         value: "false"
       - key: EPOCH_ENFORCEMENT_ENABLED
-        value: "false"
+        value: "true"
+      - key: OUTBOX_LOTTERY_SETTLEMENT_ENABLED
+        value: "true"
 
   - name: sat-cricket-worker-config
     envVars:
@@ -482,9 +508,11 @@ envVarGroups:
       # Aviator scheduler accepts api|worker|off; this service runs the worker contender.
       - key: AVIATOR_ENGINE_MODE
         value: worker
-      # Aviator wallet accepts legacy|main; main is staging-only until its production gate is approved.
+      # Keep engine settlement aligned with API bet placement on the Main Balance wallet.
       - key: AVIATOR_WALLET_MODE
-        value: legacy
+        value: main
+      - key: AVIATOR_IDEMPOTENCY_ENABLED
+        value: "true"
       - key: DB_POOL_SIZE
         value: "2"
       - key: DB_MAX_OVERFLOW

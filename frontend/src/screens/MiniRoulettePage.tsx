@@ -1,8 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { ArrowLeft, CheckCircle2, CircleHelp, Clock3, RotateCcw, ShieldCheck, Trash2, Undo2 } from 'lucide-react';
-import { useRouter } from 'next/navigation';
+import { CheckCircle2, CircleHelp, Clock3, RotateCcw, ShieldCheck, Trash2, Undo2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useMiniRoulette } from './useMiniRoulette';
 import type { MiniRouletteConfig, MiniRouletteRound } from '../types/miniRoulette';
@@ -43,7 +42,6 @@ export const MiniRoulettePage: React.FC = () => {
 };
 
 const RouletteTable: React.FC = () => {
-  const router = useRouter();
   const { config, phase, history, cashMinor, syncError, notice, setNotice, refreshing, secondsRemaining,
     refresh, submit, finish } = useMiniRoulette();
   const [board, setBoard] = useState<Board>({ selection: {}, undo: [] });
@@ -141,14 +139,6 @@ const RouletteTable: React.FC = () => {
   return (
     <div className="mr-page">
       <div className="mr-frame">
-        <header className="mr-topbar">
-          <button className="mr-back-link" type="button" onClick={() => router.push('/games')} aria-label="Back to games">
-            <ArrowLeft size={17} /><span>Back</span>
-          </button>
-          <div className="mr-brand"><span className="mr-brand__mark">12</span><span>MINI ROULETTE</span></div>
-          <div className="mr-balance"><span>Main Wallet</span><b>{cashMinor == null ? '—' : money(cashMinor)}</b></div>
-        </header>
-
         <section className="mr-main" aria-label="Mini Roulette game">
           <div className="mr-title-row">
             <div><p className="mr-eyebrow">12-number wheel</p><h1>Mini Roulette</h1></div>
@@ -202,6 +192,7 @@ const RouletteTable: React.FC = () => {
             <section className="mr-board-panel" aria-label="Betting board">
               <div className="mr-board-heading">
                 <div><span>Your bet</span><strong>{money(total)}</strong></div>
+                <div className="mr-balance"><span>Main Wallet</span><b>{cashMinor == null ? '—' : money(cashMinor)}</b></div>
                 <div><span>Max per spin</span><b>{amount(max / 100)}</b></div>
               </div>
               <div className="mr-board-help">{status ?? 'Choose a chip, then select numbers or a betting area'}</div>

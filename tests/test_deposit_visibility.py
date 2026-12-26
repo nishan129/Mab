@@ -8,7 +8,7 @@ import pytest
 from app.core.security import create_access_token
 from app.api.v1 import cashier
 from app.database import get_db
-from app.models.payment import PaymentMethod, PaymentOrder
+from app.models.payment import PaymentMethod, PaymentOrder, PayoutMethod, WithdrawalOrder
 from app.models.user import User
 from app.models.wallet import Wallet
 from app.services.admin_service import AdminService
@@ -84,6 +84,46 @@ def test_customer_order_history_expires_only_pending_orders_without_utr(client, 
     assert response.status_code == 200
     assert db_session.get(PaymentOrder, no_utr.order_id).status == "EXPIRED"
     assert db_session.get(PaymentOrder, with_utr.order_id).status == "PENDING"
+
+
+def test_customer_order_history_paginates_combined_order_types(client, db_session):
+    player, _ = _player_with_method(db_session)
+    now = datetime.utcnow()
+    payout = PayoutMethod(user_id=player.id, type="UPI", account_holder="Test Player",
+        upi_id="test-player@upi")
+    db_session.add(payout)
+    db_session.flush()
+    deposits = [_order(player.id, "100.00", now - timedelta(minutes=idx), f"UTR{idx:09d}")
+        for idx in (1, 3)]
+    withdrawals = [WithdrawalOrder(order_id=f"WDTEST{idx}", user_id=player.id,
+        payout_method_id=payout.id, amount=Decimal("50.00"), status="IN_REVIEW",
+        created_at=now - timedelta(minutes=idx)) for idx in (2, 4)]
+    db_session.add_all([*deposits, *withdrawals])
+    db_session.commit()
+    token = create_access_token(player.id, role="PLAYER", mobile=player.mobile)
+    headers = {"Token": token}
+
+    page_one = client.post("/api/account/my/orders", headers=headers,
+        json={"type": "ALL", "page": 1, "pageSize": 2}).json()["data"]["orders"]
+    page_two = client.post("/api/account/my/orders", headers=headers,
+        json={"type": "ALL", "page": 2, "pageSize": 2}).json()["data"]["orders"]
+
+    combined = page_one + page_two
+    assert len(page_one) == len(page_two) == 2
+    assert {order["orderId"] for order in combined} == {
+        deposits[0].order_id, deposits[1].order_id,
+        withdrawals[0].order_id, withdrawals[1].order_id,
+    }
+    assert [order["type"] for order in combined] == ["DEPOSIT", "WITHDRAWAL", "DEPOSIT", "WITHDRAWAL"]
+
+
+def test_customer_order_history_rejects_unbounded_page_size(client, db_session):
+    player, _ = _player_with_method(db_session)
+    db_session.commit()
+    token = create_access_token(player.id, role="PLAYER", mobile=player.mobile)
+    response = client.post("/api/account/my/orders", headers={"Token": token},
+        json={"page": 1, "pageSize": 1000000})
+    assert response.json()["status"] == 400
 
 
 def test_expired_order_rejects_late_utr_submission(db_session):

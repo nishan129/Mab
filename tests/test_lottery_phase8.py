@@ -88,7 +88,7 @@ def test_bet_request_rejects_expired_issue_without_settling_it(db_session):
     assert bet.status == "PENDING"
 
 
-def test_cron_tick_requires_secret_and_returns_sanitized_summary(client, monkeypatch):
+def test_cron_tick_requires_secret_and_returns_sanitized_summary(client, db_session, monkeypatch):
     monkeypatch.setattr(settings, "LOTTERY_CRON_SECRET", SecretStr("phase8-cron-test-secret"))
     assert client.post("/api/v1/lottery/cron/tick").status_code == 401
     assert client.post("/api/v1/lottery/cron/tick", headers={"X-Cron-Secret": "wrong"}).status_code == 401
@@ -101,8 +101,8 @@ def test_cron_tick_requires_secret_and_returns_sanitized_summary(client, monkeyp
 
     response = client.get("/api/v1/lottery/cron/tick",
         headers={"Authorization": "Bearer phase8-cron-test-secret"})
-    assert response.status_code == 200
-    assert response.json()["data"]["status"] == "ok"
+    assert response.status_code == 405
+    assert db_session.query(LotteryPeriod).count() == 0
     assert "serverSeed" not in response.text
 
 

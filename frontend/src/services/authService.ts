@@ -7,6 +7,7 @@ export const authService = {
     pwd: string;
     age: number;
     referrer?: string;
+    turnstileToken?: string;
   }): Promise<{ userId: number; mobile: string }> {
     return api.post('/api/account/register', params);
   },
@@ -21,6 +22,7 @@ export const authService = {
     state?: string;
     age?: number;
     referrer?: string;
+    turnstileToken?: string;
   }): Promise<AuthData> {
     return api.post<AuthData>('/api/account/phone/login', params);
   },

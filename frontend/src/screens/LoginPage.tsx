@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '../context/AuthContext';
 import { authService } from '../services/authService';
+import { TurnstileWidget } from '../components/auth/TurnstileWidget';
 import {
   Phone,
   Lock,
@@ -52,6 +53,9 @@ export const LoginPage: React.FC = () => {
   const [password, setPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
+  const turnstileRequired = process.env.NODE_ENV === 'production';
   // UI-only: toggles password visibility, no effect on auth logic
   const [showPassword, setShowPassword] = useState(false);
 
@@ -64,7 +68,8 @@ export const LoginPage: React.FC = () => {
     setIsLoading(true);
     setErrorMsg(null);
     try {
-      const res = await authService.phoneLogin({ phone: phone.trim(), pwd: password, isLogin: true });
+      const res = await authService.phoneLogin({ phone: phone.trim(), pwd: password, isLogin: true,
+        turnstileToken: turnstileToken || undefined });
       login(res.acv, {
         userId: res.userId,
         mobile: res.mobile,
@@ -80,6 +85,8 @@ export const LoginPage: React.FC = () => {
       setErrorMsg(e.message || 'Sign in failed. Check your details or register first.');
     } finally {
       setIsLoading(false);
+      setTurnstileToken(null);
+      setTurnstileResetKey((value) => value + 1);
     }
   };
 
@@ -87,7 +94,8 @@ export const LoginPage: React.FC = () => {
     setIsLoading(true);
     setErrorMsg(null);
     try {
-      const res = await authService.phoneLogin({ loginType: 'guest', isLogin: true });
+      const res = await authService.phoneLogin({ loginType: 'guest', isLogin: true,
+        turnstileToken: turnstileToken || undefined });
       login(res.acv, {
         userId: res.userId,
         mobile: res.mobile,
@@ -103,6 +111,8 @@ export const LoginPage: React.FC = () => {
       setErrorMsg(e.message || 'Guest login failed.');
     } finally {
       setIsLoading(false);
+      setTurnstileToken(null);
+      setTurnstileResetKey((value) => value + 1);
     }
   };
 
@@ -241,6 +251,8 @@ export const LoginPage: React.FC = () => {
                 </div>
               )}
 
+              <TurnstileWidget onToken={setTurnstileToken} resetKey={turnstileResetKey} />
+
               {activeTab === 'PWD' ? (
                 <form onSubmit={handlePasswordLogin} className="space-y-5">
                   <div className="space-y-1.5">
@@ -299,7 +311,7 @@ export const LoginPage: React.FC = () => {
 
                   <button
                     type="submit"
-                    disabled={isLoading}
+                    disabled={isLoading || (turnstileRequired && !turnstileToken)}
                     className={`${AUTH_BUTTON} cx-primary w-full rounded-2xl py-3.5 text-sm`}
                   >
                     {isLoading ? (
@@ -329,7 +341,7 @@ export const LoginPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={handleGuestLogin}
-                    disabled={isLoading}
+                    disabled={isLoading || (turnstileRequired && !turnstileToken)}
                     className={`${AUTH_BUTTON} cx-primary w-full rounded-2xl py-3.5 text-sm`}
                   >
                     {isLoading ? (

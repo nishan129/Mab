@@ -1,6 +1,8 @@
 from typing import Optional, Dict, Any, List
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from app.schemas.auth import WalletSnapshot
+from app.core.password_policy import validate_new_password
+from pydantic import field_validator
 
 
 class UpdateNameRequest(BaseModel):
@@ -14,7 +16,12 @@ class UpdateEmailRequest(BaseModel):
 
 class UpdatePasswordRequest(BaseModel):
     oldPwd: str
-    newPwd: str
+    newPwd: str = Field(min_length=12, max_length=72)
+
+    @field_validator("newPwd")
+    @classmethod
+    def password_is_not_common(cls, value: str) -> str:
+        return validate_new_password(value)
 
 
 class UpdateHeadRequest(BaseModel):

@@ -105,9 +105,6 @@ def update_password(
     if not verify_password(req.oldPwd, cred.credential_hash):
         raise BadRequestException("Incorrect current password")
 
-    if len(req.newPwd) < 6:
-        raise BadRequestException("New password must be at least 6 characters")
-
     cred.credential_hash = get_password_hash(req.newPwd)
     AuthService.revoke_refresh_family(db, getattr(current_user, "auth_family_id", None))
     db.commit()

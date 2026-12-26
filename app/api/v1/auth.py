@@ -1,4 +1,6 @@
 import uuid
+import logging
+import httpx
 from fastapi import APIRouter, Depends, Request, Header, Response, HTTPException
 from fastapi.responses import JSONResponse
 from typing import Optional
@@ -13,6 +15,7 @@ from app.models.user import User
 from app.config import settings
 from app.core.security import create_access_token
 from app.core.exceptions import UnauthorizedException, AppException
+from app.services.login_rate_limit import enforce_phone_login_limit, record_failed_phone_login
 
 
 def _cookie_options(path: str) -> dict:
@@ -27,6 +30,31 @@ def _cookie_options(path: str) -> dict:
 
 router = APIRouter(prefix="/account", tags=["Authentication & Identity"])
 session_router = APIRouter(prefix="/auth", tags=["Authentication & Identity"])
+logger = logging.getLogger(__name__)
+
+
+def _require_turnstile(token: str | None) -> None:
+    """Verify browser login and registration challenges in production."""
+    if settings.TESTING or settings.ENVIRONMENT.lower() != "production":
+        return
+    if not token:
+        raise AppException(status=403, message="Complete the security check and try again.",
+            message_code="ERR_TURNSTILE_REQUIRED")
+    try:
+        response = httpx.post(
+            "https://challenges.cloudflare.com/turnstile/v0/siteverify",
+            data={"secret": settings.TURNSTILE_SECRET_KEY, "response": token},
+            timeout=httpx.Timeout(4.0, connect=1.5),
+        )
+        response.raise_for_status()
+        verified = response.json()
+    except (httpx.HTTPError, ValueError):
+        logger.warning("turnstile verification service unavailable", exc_info=True)
+        raise AppException(status=503, message="Security verification is temporarily unavailable.",
+            message_code="ERR_TURNSTILE_UNAVAILABLE") from None
+    if not isinstance(verified, dict) or verified.get("success") is not True:
+        raise AppException(status=403, message="Security check failed. Please try again.",
+            message_code="ERR_TURNSTILE_INVALID")
 
 
 def _set_auth_cookie(response: Response, auth_data, request: Request, db: Session) -> dict:
@@ -63,8 +91,16 @@ def phone_login(
     x_idempotency_key: Optional[str] = Header(None, alias="X-Idempotency-Key"),
     db: Session = Depends(get_db)
 ):
+    _require_turnstile(req.turnstileToken)
     client_ip = request.client.host if request.client else "127.0.0.1"
-    auth_data = AuthService.phone_login(db, req, client_ip=client_ip)
+    if req.loginType not in {"guest", "google"}:
+        enforce_phone_login_limit(AuthService._normalize_phone(req.phone or ""), client_ip)
+    try:
+        auth_data = AuthService.phone_login(db, req, client_ip=client_ip)
+    except AppException as exc:
+        if exc.message_code == "ERR_INVALID_CREDENTIALS":
+            record_failed_phone_login(AuthService._normalize_phone(req.phone or ""), client_ip)
+        raise
     return success_response(data=_set_auth_cookie(response, auth_data, request, db))
 
 
@@ -74,6 +110,7 @@ def register(
     request: Request,
     db: Session = Depends(get_db),
 ):
+    _require_turnstile(req.turnstileToken)
     client_ip = request.client.host if request.client else "127.0.0.1"
     result = AuthService.register_phone(db, req, client_ip=client_ip)
     return success_response(data=result, message="Registration complete. Sign in with your mobile number and password.")

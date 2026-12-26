@@ -1,7 +1,6 @@
 import hmac
 from fastapi import APIRouter, Depends, Header, Query, HTTPException
 from typing import Optional
-from datetime import datetime
 from sqlalchemy.orm import Session
 
 from app.database import get_db, engine
@@ -19,44 +18,14 @@ from app.core.websocket_manager import ws_manager
 from app.models.wallet import Wallet
 from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
-from app.workers.leadership import LOTTERY_LOCK_ID, advisory_leadership
 from app.workers.metrics import database_pool_values, prometheus_text
 from app.workers.scheduler_ownership import lottery_owner_matches
+from app.services.lottery_snapshot import read_snapshot
 from fastapi.responses import PlainTextResponse
 
 router = APIRouter(prefix="/api/v1/lottery", tags=["Lottery & Win Go"])
 
 
-async def _fanout_event(event: dict) -> None:
-    if event.get("code") == "UPD_BALANCE":
-        data = event["data"]
-        await ws_manager.push_balance_update(
-            data["userId"], data["cash"], data["deposit"], data["bonus"], data["wagerReq"], data["balance"],
-        )
-    elif event.get("code") == "LOTTERY_BET_SETTLED":
-        await ws_manager.send_personal_json(event["userId"], {"code": event["code"], "data": event["data"]})
-    else:
-        await ws_manager.broadcast_json(event)
-
-
-async def _fanout_settled_result(result: dict) -> None:
-    result_via_outbox = result.pop("_result_via_outbox", False)
-    bet_updates = result.pop("betUpdates", [])
-    wallet_updates = result.pop("walletUpdates", [])
-    for update in bet_updates:
-        await ws_manager.send_personal_json(
-            update["userId"], {"code": "LOTTERY_BET_SETTLED", "data": {"result": result, "bet": update["bet"]}},
-        )
-    if not result_via_outbox:
-        await ws_manager.broadcast_json({"code": "LOTTERY_RESULT", "data": result})
-    for update in wallet_updates:
-        await ws_manager.push_balance_update(
-            update["userId"], update["cash"], update["deposit"], update["bonus"],
-            update["wagerReq"], update["balance"],
-        )
-
-
-@router.get("/cron/tick")
 @router.post("/cron/tick")
 async def lottery_cron_tick(
     x_cron_secret: Optional[str] = Header(None, alias="X-Cron-Secret"),
@@ -80,22 +49,10 @@ async def lottery_cron_tick(
         # selected by the API environment is allowed to start a tick.
         return success_response(data={"status": "owner_mismatch", "eventCount": 0, "settlementCount": 0})
 
-    def run_if_leader():
-        with advisory_leadership(db.get_bind(), LOTTERY_LOCK_ID, role="lottery") as leadership:
-            if leadership is None:
-                return None
-            return LotteryService.tick(db, leadership=leadership)
-
-    events = await run_in_threadpool(run_if_leader)
-    if events is None:
-        return success_response(data={"status": "leader_active", "eventCount": 0, "settlementCount": 0})
-    for event in events:
-        await _fanout_event(event)
-    return success_response(data={
-        "status": "ok",
-        "eventCount": len(events),
-        "settlementCount": sum(event.get("code") == "LOTTERY_RESULT" for event in events),
-    })
+    # The API is never a lottery engine, even if a stale cron or bad owner flag
+    # still targets this compatibility endpoint.
+    return success_response(data={"status": "owner_mismatch", "eventCount": 0,
+        "settlementCount": 0})
 
 
 @router.get("/metrics", include_in_schema=False, response_class=PlainTextResponse)
@@ -113,15 +70,17 @@ async def get_current_period(
     game_type: str = Query("wingo_1min", alias="gameType"),
     db: Session = Depends(get_db)
 ):
-    def load_current_period():
-        settled = LotteryService.settle_expired_periods(db, game_type)
-        response = LotteryService.get_period_response(db, game_type)
-        return settled, response
-
-    settled, response = await run_in_threadpool(load_current_period)
-    for result in settled:
-        await _fanout_settled_result(result)
-    return success_response(data=response.model_dump())
+    response = await read_snapshot(ws_manager._redis, game_type)
+    expected_issue = LotteryService._period_window(game_type)[3]
+    if response is not None and response.get("issueNumber") != expected_issue:
+        response = None
+    if response is None:
+        response = await run_in_threadpool(LotteryService.get_period_response, db, game_type)
+        if response is None:
+            raise HTTPException(status_code=503, detail="Lottery period is not ready",
+                headers={"Retry-After": "1"})
+        response = response.model_dump()
+    return success_response(data=response)
 
 
 @router.post("/bet")

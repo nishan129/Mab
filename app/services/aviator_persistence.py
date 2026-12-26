@@ -35,6 +35,20 @@ UNSTARTED_ROUND_RECOVERY_GRACE_MS = 60_000
 _last_projection_health_log = 0.0
 
 
+class StaleAviatorEpochError(RuntimeError):
+    """Raised when an Aviator engine write uses a superseded database epoch."""
+
+
+def verify_engine_epoch(db, epoch: int) -> None:
+    """Fence an engine transaction until it commits by locking its epoch row."""
+    row = db.execute(select(AviatorEngineEpoch).where(
+        AviatorEngineEpoch.id == 1).with_for_update()).scalars().first()
+    if row is None or int(row.epoch) != int(epoch):
+        current = int(row.epoch) if row is not None else None
+        raise StaleAviatorEpochError(
+            f"Stale Aviator engine epoch: lease={epoch}, current={current}")
+
+
 def postgres_now_ms(db) -> int:
     """Read the database clock used to arbitrate Aviator betting deadlines."""
     return int(db.execute(select(func.floor(
@@ -44,10 +58,7 @@ def postgres_now_ms(db) -> int:
 def prepare_round(previous_id: int, epoch: int, window_ms: int, client_seed: str) -> dict:
     """Commit before publishing. A lease handover or failed publish reuses the same draw."""
     with SessionLocal.begin() as db:
-        durable_epoch = db.execute(select(AviatorEngineEpoch.epoch)
-            .where(AviatorEngineEpoch.id == 1).with_for_update()).scalar_one()
-        if durable_epoch != epoch:
-            raise RuntimeError("Aviator cannot open a round: stale_epoch")
+        verify_engine_epoch(db, epoch)
         row = db.execute(select(AviatorRedisRound).order_by(AviatorRedisRound.round_id.desc())
             .limit(1).with_for_update()).scalars().first()
         if row is None or row.state == "CRASHED":
@@ -66,9 +77,10 @@ def prepare_round(previous_id: int, epoch: int, window_ms: int, client_seed: str
             "nonce": row.nonce, "crash_point": f"{row.crash_point:.2f}", "epoch": epoch}
 
 
-def start_round_if_due(round_id: int) -> dict[str, int | bool | str]:
+def start_round_if_due(round_id: int, epoch: int) -> dict[str, int | bool | str]:
     """Take off under the same Postgres round lock used by bet placement."""
     with SessionLocal() as db:
+        verify_engine_epoch(db, epoch)
         row = db.execute(select(AviatorRedisRound).where(
             AviatorRedisRound.round_id == int(round_id)).with_for_update()).scalars().first()
         if row is None:
@@ -88,9 +100,18 @@ def start_round_if_due(round_id: int) -> dict[str, int | bool | str]:
         return {"ok": True, "started_at_ms": now_ms, "replayed": False}
 
 
-def crash_round_in_postgres(round_id: int, crashed_at_ms: int) -> bool:
+def engine_round_exists(round_id: int, epoch: int) -> bool:
+    """Check whether a Redis-only round survived without its durable row."""
+    with SessionLocal() as db:
+        verify_engine_epoch(db, epoch)
+        return db.execute(select(AviatorRedisRound.round_id).where(
+            AviatorRedisRound.round_id == int(round_id))).scalar_one_or_none() is not None
+
+
+def crash_round_in_postgres(round_id: int, crashed_at_ms: int, epoch: int) -> bool:
     """Settle active main-wallet bets as losses before the display event is sent."""
     with SessionLocal() as db:
+        verify_engine_epoch(db, epoch)
         row = db.execute(select(AviatorRedisRound).where(
             AviatorRedisRound.round_id == int(round_id)).with_for_update()).scalars().first()
         if row is None:
@@ -158,7 +179,7 @@ def persist_engine_epoch(redis_epoch: int) -> int:
         return int(row.epoch)
 
 
-def recover_stuck_bets(limit: int = 500) -> dict[str, int]:
+def recover_stuck_bets(epoch: int, limit: int = 500) -> dict[str, int]:
     """Refund queued or never-started main-wallet stakes; settle expired flights.
 
     Each candidate is handled in one Postgres transaction in round -> bet -> wallet
@@ -193,6 +214,7 @@ def recover_stuck_bets(limit: int = 500) -> dict[str, int]:
         log_record = None
         with SessionLocal() as db:
             with db.begin():
+                verify_engine_epoch(db, epoch)
                 bet_round_id = db.execute(select(AviatorBet.round_id).where(
                     AviatorBet.id == bet_id)).scalar_one_or_none()
                 if bet_round_id is None:
@@ -360,12 +382,13 @@ def _capture_stale_event(event_id: str, event_epoch: int, current_epoch: int) ->
         logger.exception("Could not report stale Aviator projection event to Sentry")
 
 
-def _persist_batch(stream_events: list[tuple[str, str]]) -> dict[str, int]:
+def _persist_batch(stream_events: list[tuple[str, str]], engine_epoch: int) -> dict[str, int]:
     """Apply a Redis batch atomically with event-ID dedupe and durable epoch checks."""
     now = datetime.utcnow()
     stale_events: list[tuple[str, int, int]] = []
     counts = {"projected": 0, "duplicate": 0, "stale_epoch": 0, "ignored": 0}
     with SessionLocal() as db:
+        verify_engine_epoch(db, engine_epoch)
         current_epoch = int(db.execute(select(AviatorEngineEpoch.epoch)
             .where(AviatorEngineEpoch.id == 1)).scalar_one())
         for stream_id, raw in stream_events:
@@ -481,7 +504,7 @@ def _persist_batch(stream_events: list[tuple[str, str]]) -> dict[str, int]:
     return counts
 
 
-async def consume_stream(redis, consumer_name: str) -> None:
+async def consume_stream(redis, consumer_name: str, engine_epoch: int) -> None:
     """Project idempotently, reclaim dead consumers, and publish lag/backpressure state."""
     try:
         await redis.xgroup_create(STREAM_KEY, STREAM_GROUP, id="0-0", mkstream=True)
@@ -515,7 +538,7 @@ async def consume_stream(redis, consumer_name: str) -> None:
                 values.append((stream_id,
                     raw.decode() if isinstance(raw, bytes) else raw if raw is not None else "{}"))
             try:
-                await asyncio.to_thread(_persist_batch, values)
+                await asyncio.to_thread(_persist_batch, values, engine_epoch)
             except Exception:
                 logger.exception("aviator_projection.batch_failed event_ids=%s; entries remain pending", ids)
                 raise

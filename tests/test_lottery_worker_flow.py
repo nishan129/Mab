@@ -6,6 +6,8 @@ import logging
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+import time
+import pytest
 
 from pydantic import SecretStr
 from sqlalchemy import event, select
@@ -19,8 +21,13 @@ from app.models.user import User
 from app.models.wallet import Wallet, WalletLedger
 from app.schemas.lottery import LotteryBetRequest
 from app.services.lottery_service import LIVE_GAME_TYPES, LotteryService
+from app.services import lottery_snapshot
+from app.core.websocket_manager import ws_manager
 from app.services.wallet_ledger_service import WalletLedgerService
 from app.workers import lottery_worker, outbox_relay
+from app.workers.leadership import (LOTTERY_LEASE_TTL_SECONDS,
+    StaleLeadershipEpochError, acquire_lottery_lease, advance_durable_epoch,
+    release_lottery_lease, renew_lottery_lease)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,16 +48,96 @@ def test_deployment_selects_only_continuous_worker_and_public_result_relay():
 
     worker = services["sat-lottery-worker"]
     assert worker["type"] == "worker" and worker["dockerCommand"].endswith("app.workers.lottery_worker")
+    assert worker["numInstances"] >= 2
+    worker_env = environment(worker)
+    assert worker_env["DB_POOL_SIZE"] == "1" and worker_env["DB_MAX_OVERFLOW"] == "0"
     for service in (services["sat-api"], worker):
         env = environment(service)
         assert env["LOTTERY_TICK_OWNER"] == "worker"
         assert env["ENABLE_BACKGROUND_CLOCK"] == "false"
         assert env["OUTBOX_LOTTERY_SETTLEMENT_ENABLED"] == "true"
+        assert env["EPOCH_ENFORCEMENT_ENABLED"] == "true"
     assert environment(services["sat-lottery-tick-cron"])["LOTTERY_RENDER_CRON_ENABLED"] == "false"
     relay = services["sat-outbox-relay"]
     assert relay["type"] == "worker" and relay["dockerCommand"].endswith("app.workers.outbox_relay")
     vercel = json.loads((ROOT / "frontend/vercel.json").read_text(encoding="utf-8"))
     assert not any("lottery/cron/tick" in job["path"] for job in vercel.get("crons", []))
+
+
+def test_two_api_reads_share_the_redis_period_snapshot(client, monkeypatch):
+    game_type = "wingo_1min"
+    _, _, _, issue_number = LotteryService._period_window(game_type)
+    payload = {
+        "id": 41, "gameType": game_type, "issueNumber": issue_number,
+        "remainingSeconds": 45, "totalSeconds": 60, "status": "OPEN",
+        "serverTime": int(time.time() * 1000),
+        "periodEnd": int(time.time() * 1000) + 45_000,
+        "seedCommitment": "a" * 64, "lastResult": None, "markets": [],
+    }
+
+    class SharedRedis:
+        async def get(self, key):
+            assert key == lottery_snapshot.snapshot_key(game_type)
+            return json.dumps(payload)
+
+    monkeypatch.setattr(ws_manager, "_redis", SharedRedis())
+    first = client.get(f"/api/v1/lottery/current-period?gameType={game_type}")
+    second = client.get(f"/api/v1/lottery/current-period?gameType={game_type}")
+    assert first.status_code == second.status_code == 200
+    first_data, second_data = first.json()["data"], second.json()["data"]
+    assert (first_data["issueNumber"], first_data["status"], first_data["seedCommitment"]) == (
+        second_data["issueNumber"], second_data["status"], second_data["seedCommitment"])
+    assert first_data["issueNumber"] == issue_number
+    assert first_data["remainingSeconds"] <= 45
+
+
+def test_expired_lottery_leader_epoch_cannot_settle_period(db_session, monkeypatch):
+    monkeypatch.setattr(settings, "EPOCH_ENFORCEMENT_ENABLED", True)
+    period = LotteryService._new_period(db_session, "wingo_1min",
+        int((datetime.now(timezone.utc) - timedelta(hours=2)).timestamp()))
+    period.end_time = datetime.utcnow() - timedelta(seconds=1)
+    db_session.commit()
+    old = advance_durable_epoch(test_engine, "lottery", "former-leader")
+    advance_durable_epoch(test_engine, "lottery", "replacement-leader")
+    with pytest.raises(StaleLeadershipEpochError):
+        LotteryService._settle_period(db_session, period, leadership=old)
+    db_session.rollback()
+    db_session.expire_all()
+    assert db_session.get(LotteryPeriod, period.id).status == "OPEN"
+
+
+def test_only_one_redis_lottery_engine_renews_and_releases_its_own_lease():
+    class SharedRedis:
+        def __init__(self):
+            self.owner = None
+            self.ttl = None
+        async def set(self, _key, token, *, nx, ex):
+            if nx and self.owner is not None:
+                return False
+            self.owner, self.ttl = token, ex
+            return True
+        async def eval(self, script, _key_count, _key, token, *args):
+            if self.owner != token:
+                return 0
+            if "EXPIRE" in script:
+                self.ttl = int(args[0])
+                return 1
+            self.owner, self.ttl = None, None
+            return 1
+
+    async def exercise():
+        shared = SharedRedis()
+        assert await acquire_lottery_lease(shared, "engine-a")
+        assert shared.ttl == LOTTERY_LEASE_TTL_SECONDS
+        assert not await acquire_lottery_lease(shared, "engine-b")
+        assert not await renew_lottery_lease(shared, "engine-b")
+        assert await renew_lottery_lease(shared, "engine-a")
+        assert not await release_lottery_lease(shared, "engine-b")
+        assert shared.owner == "engine-a"
+        assert await release_lottery_lease(shared, "engine-a")
+        assert await acquire_lottery_lease(shared, "engine-b")
+
+    asyncio.run(exercise())
 
 
 def test_http_reads_never_settle_create_repair_or_lock(db_session, client):

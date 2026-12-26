@@ -12,7 +12,7 @@
   font-display: swap;
 }
 
-.cx-site {
+.cx-site, .cx-top, .cx-bottom {
   --cx-bg: #0c0d16;
   --cx-panel: #191b2a;
   --cx-line: #2a2c40;
@@ -20,11 +20,13 @@
   --cx-accent: #b69aff;
   --cx-button: linear-gradient(120deg,#905bff,#6b39ea);
   --cx-font: Outfit, system-ui, sans-serif;
+  color:#fafaff;
+}
+.cx-site {
   display:flex;
   flex-direction:column;
   min-height:100dvh;
   background:var(--cx-bg);
-  color:#fafaff;
 }
 .cx-wrap { width:min(100% - 64px,1216px); margin-inline:auto; }
 .cx-top, .cx-footer, .cx-bottom, .cx-age, .cx-controls { font-family:var(--cx-font); }
@@ -68,6 +70,14 @@
 .cx-foot-links .cx-brand { margin-right:auto; font-size:26px; }
 .cx-foot-note { justify-content:space-between; font-size:13px; margin-top:26px; padding-top:24px; border-top:1px solid var(--cx-line); }
 .cx-foot-note b { padding:4px; border:1px solid #744354; color:#ff91a0; margin-right:10px; border-radius:7px; }
+/* The game shell owns viewport height and the space for its fixed navigation. */
+body:has(.cx-game-shell), #root:has(.cx-game-shell) { min-height:100dvh; }
+.cx-game-shell { --cx-game-notice-top:82px; --cx-game-nav-clearance:0px; min-height:100dvh; }
+.cx-game-main { display:flex; flex-direction:column; flex:1 0 auto; padding-bottom:var(--cx-game-nav-clearance); }
+.cx-game-main > :is(.lt-page,.aviator-page,.mr-page,.road-page,.min-h-screen) { flex:1 0 auto; min-height:0; }
+.cx-game-main > .lt-page { padding-bottom:clamp(12px,2vw,20px); }
+.cx-game-main > .pb-24 { padding-bottom:16px; }
+.cx-game-shell .av-toast, .cx-game-shell .fixed.top-16:is([role="status"],[role="alert"]) { top:var(--cx-game-notice-top); }
 .cx-age > div { position:relative; inset:auto; max-width:none; border:0; border-radius:0; padding:10px 0; background:#1b192c; box-shadow:none; }
 .cx-age > div > div { width:min(100% - 64px,1216px); margin:auto; align-items:center; }
 .cx-age .space-y-1 { display:grid; flex:1; grid-template-columns:1fr auto; column-gap:16px; }
@@ -137,11 +147,17 @@
   .cx-mobile-link { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px; font-size:12px; min-height:54px; font-weight:550; color:#afb1ca; }
   .cx-mobile-link:nth-child(3) { color:#cebaff; }
   .cx-footer { padding-bottom:calc(92px + env(safe-area-inset-bottom)) !important; }
+  /* The shared mobile bar also appears on tablets up to 900px wide. */
+  .cx-game-shell { --cx-game-notice-top:72px; --cx-game-nav-clearance:calc(65px + env(safe-area-inset-bottom,0px)); }
+  .cx-game-main > :is(.mr-page,.road-page) { padding-bottom:12px; }
+  .cx-game-age > div { bottom:calc(80px + env(safe-area-inset-bottom)); }
+  .cx-game-shell .mr-round-toast { bottom:calc(76px + env(safe-area-inset-bottom)); }
   .cx-age .space-y-1 { display:block; }
   .cx-age .pt-2 { margin-top:5px; }
   .cx-age > div > div { align-items:start; }
 }
 @media (max-width:640px) {
+  .cx-game-main .av-footer { padding-bottom:12px !important; }
   .cx-wrap,.cx-age > div > div { width:calc(100% - 24px); }
   .cx-bar { gap:10px; }
   .cx-brand { font-size:26px; }
@@ -166,6 +182,8 @@
 
 @media (orientation:landscape) and (max-height:480px) and (max-width:900px) {
   .cx-bar { height:54px; }
+  .cx-game-shell { --cx-game-notice-top:62px; --cx-game-nav-clearance:calc(47px + env(safe-area-inset-bottom,0px)); }
+  .cx-game-main > .road-page { padding-bottom:0; }
   .cx-bottom { padding-block:1px calc(1px + env(safe-area-inset-bottom)); }
   .cx-mobile-link { min-height:44px; flex-direction:row; gap:6px; }
 }

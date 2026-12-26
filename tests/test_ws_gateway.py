@@ -66,10 +66,12 @@ def test_gateway_only_mounts_ticket_websocket_and_health_routes():
     assert "/api/ws-ticket" not in gateway_paths
 
 
-def test_api_keeps_legacy_websocket_routes_enabled_by_default():
+def test_api_websocket_route_uses_only_short_lived_tickets():
     paths = {route.path for route in endpoint.router.routes}
     assert settings.API_WEBSOCKET_ROUTES_ENABLED is True
-    assert {"/ws", "/ws/og/ws/{acv}"}.issubset(paths)
+    assert paths == {"/ws"}
+    import inspect
+    assert "token" not in inspect.signature(endpoint.websocket_endpoint).parameters
 
 
 def test_api_can_disable_websockets_without_disabling_health():
@@ -132,6 +134,22 @@ def test_gateway_rejects_wrong_origin(monkeypatch):
     socket = Socket()
     _drive_immediate(endpoint.dedicated_gateway_endpoint(socket, "short-lived-ticket"))
     assert socket.closed[0] == 1008
+
+
+def test_api_socket_rejects_raw_jwt_even_when_supplied_as_token(monkeypatch):
+    from app.core.security import create_access_token
+
+    token = create_access_token(subject=1084920, role="PLAYER", mobile="919876543210")
+    class Socket:
+        headers = {"origin": "http://testserver"}
+        query_params = {"token": token}
+        cookies = {}
+        async def close(self, code, reason=None): self.closed = (code, reason)
+
+    monkeypatch.setattr(settings, "WS_ALLOWED_ORIGINS", ["http://testserver"])
+    socket = Socket()
+    _drive_immediate(endpoint.websocket_endpoint(socket, ticket=None))
+    assert socket.closed == (4401, "ticket_required")
 
 
 def test_api_or_worker_event_reaches_gateway_instance(monkeypatch):

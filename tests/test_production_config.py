@@ -15,6 +15,8 @@ def _production_settings(**overrides):
         "SECRET_KEY": "a-strong-production-secret-with-more-than-32-characters",
         "TURNSTILE_SECRET_KEY": "configured-test-turnstile-secret",
         "REDIS_URL": "rediss://redis.example.net:6379/0",
+        "DATA_ENCRYPTION_KEYS": {"primary": "dedicated-data-encryption-test-material-123456"},
+        "DATA_ENCRYPTION_ACTIVE_KEY_ID": "primary",
         "BACKEND_CORS_ORIGINS": ["https://app.example.com"],
     }
     values.update(overrides)
@@ -24,6 +26,17 @@ def _production_settings(**overrides):
 def test_production_requires_redis_url():
     with pytest.raises(ValidationError, match="REDIS_URL is required"):
         _production_settings(REDIS_URL=None)
+
+
+def test_production_requires_dedicated_data_encryption_keyring():
+    with pytest.raises(ValidationError, match="dedicated production data-encryption keyring"):
+        _production_settings(DATA_ENCRYPTION_KEYS=None, DATA_ENCRYPTION_ACTIVE_KEY_ID=None)
+
+
+def test_data_encryption_key_cannot_reuse_jwt_signing_key():
+    signing_key = "a-strong-production-secret-with-more-than-32-characters"
+    with pytest.raises(ValidationError, match="separate from the signing key"):
+        _production_settings(DATA_ENCRYPTION_KEYS={"primary": signing_key})
 
 
 def test_road_crossing_defaults_to_free_play_and_can_be_paused():

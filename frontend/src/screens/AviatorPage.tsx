@@ -169,7 +169,7 @@ const Avatars: React.FC<{ names?: string[] }> = ({ names = ['a', 'b', 'c'] }) =>
 
 type PanelBet = { id?: string | number; panel: number; round_id: number; amount: number; auto_cashout?: number | null; cashout_multiplier?: number | null; payout?: number; status: string };
 type PanelProps = { panel: 1 | 2; phase: Phase; rid: number; wagering: boolean; balance: number | null; minBet: number; maxBet: number; bet?: PanelBet; potentialRef: React.Ref<HTMLSpanElement>; onAction: (action: 'bet' | 'cancel' | 'cashout', panel: 1 | 2, amount: number) => void };
-const BetPanel = React.memo(function BetPanel({ panel, phase, rid, wagering, balance, minBet, maxBet, bet, potentialRef, onAction }: PanelProps) {
+export function BetPanelContent({ panel, phase, rid, wagering, balance, minBet, maxBet, bet, potentialRef, onAction }: PanelProps) {
   const [amount, setAmount] = useState(AVIATOR_MIN_BET);
   const betAmount = clampAviatorBetAmount(amount, minBet, maxBet);
   const updateAmount = (v: number) => setAmount(clampAviatorBetAmount(v, minBet, maxBet));
@@ -181,7 +181,8 @@ const BetPanel = React.memo(function BetPanel({ panel, phase, rid, wagering, bal
       amount={betAmount}
       potential={inr(displayAmount)} potentialRef={potentialRef} onAction={onAction} /></div>
   </section>;
-});
+}
+export const BetPanel = React.memo(BetPanelContent);
 
 type TableProps = { list: AnyRow[]; count: number; target: number; total: number; rid: number; connected: boolean };
 const BetsTable = React.memo(function BetsTable({ list, count, target, total, rid, connected }: TableProps) {
@@ -607,7 +608,6 @@ export const AviatorPage: React.FC = () => {
   const names = s.list.map(b => b.u).filter(Boolean);
   return <main ref={rootRef} className="aviator-page">
     <div className="aviator-shell">
-      <header className="av-header"><div className="av-logo">Aviator</div><div className="av-balance"><span className="av-ping" title="WebSocket round-trip time">{ping} ms</span><b>{balanceText}</b><button aria-label={mute ? 'Enable sound' : 'Mute sound'} onClick={() => setMute(v => !v)}>{mute ? '♪̸' : '♪'}</button></div></header>
       <div className="av-history" aria-label="Recent multipliers">{s.history.slice(0, 8).map((m, i) => <span key={`${s.rid}-${i}`} className={multColor(m)}>{m.toFixed(2)}x</span>)}<button className="av-history-more" aria-label="Round history" onClick={() => setTab('Previous')}>···</button></div>
       <section className={`av-stage ${running ? 'flying' : ''} ${s.phase === 'crashed' ? 'crashed' : ''}`}>{running && <div className="av-glow" />}
         <canvas ref={stageCanvasRef} className="av-canvas" aria-label="Live Aviator flight curve" />
@@ -615,14 +615,21 @@ export const AviatorPage: React.FC = () => {
         {running && <div className="av-center av-mult"><span ref={multiplierTextRef}>1.00x</span></div>}{s.phase === 'crashed' && <div className="av-center av-away"><span>FLEW AWAY!</span><strong>{(s.crash || 1).toFixed(2)}x</strong><small>Next betting window in {countdownSeconds} s</small></div>}
         <div className="av-online"><Avatars names={names} /><span>{s.online}</span></div>{connectionStatus !== 'connected' && <div className={`av-conn ${connectionStatus}`} role="status">{connectionStatus === 'connecting' ? 'Connecting…' : connectionStatus === 'reconnecting' ? 'Reconnecting…' : 'Connection rejected'}</div>}
       </section>
-      <div className="av-panels">{([1, 2] as const).map(panel => {
-        const bet = s.mine.find(b => b.panel === panel && b.round_id === s.rid);
-        // Discard this panel's stake selection on cash-out or a new round.
-        return <BetPanel key={`${s.rid}:${panel}:${bet?.status === 'won'}`} panel={panel} phase={s.phase} rid={s.rid}
-          wagering={wagering} balance={balance == null ? null : Number(balance)}
-          minBet={Math.max(AVIATOR_MIN_BET, s.min_bet)} maxBet={s.max_bet}
-          potentialRef={potentialSetters[panel]} bet={bet as PanelBet | undefined} onAction={onPanelAction} />;
-      })}</div>
+      <div className="av-panels">
+        <div className="av-game-tools" role="group" aria-label="Aviator game controls">
+          <span className="av-ping" title="WebSocket round-trip time">{ping} ms</span>
+          <div className="av-balance"><span>Cash</span><b>{balanceText}</b></div>
+          <button className="av-sound-toggle" type="button" aria-label={mute ? 'Enable sound' : 'Mute sound'} onClick={() => setMute(v => !v)}>{mute ? '♪̸' : '♪'}</button>
+        </div>
+        {([1, 2] as const).map(panel => {
+          const bet = s.mine.find(b => b.panel === panel && b.round_id === s.rid);
+          // Discard this panel's stake selection on cash-out or a new round.
+          return <BetPanel key={`${s.rid}:${panel}:${bet?.status === 'won'}`} panel={panel} phase={s.phase} rid={s.rid}
+            wagering={wagering} balance={balance == null ? null : Number(balance)}
+            minBet={Math.max(AVIATOR_MIN_BET, s.min_bet)} maxBet={s.max_bet}
+            potentialRef={potentialSetters[panel]} bet={bet as PanelBet | undefined} onAction={onPanelAction} />;
+        })}
+      </div>
       {cashoutCreditPending && <div className="av-toast" role="status">Cashout decided; wallet credit pending. Waiting for the confirmed main wallet update.</div>}
       <section className="av-bets"><div className="av-seg av-seg-tabs">{['All Bets', 'Previous', 'Top'].map(x => <button key={x} className={tab === x ? 'on' : ''} onClick={() => setTab(x)}>{x}</button>)}</div>
         {tab === 'All Bets' && <BetsTable list={s.list} count={s.count} target={s.target} total={s.total} rid={s.rid} connected={s.conn} />}

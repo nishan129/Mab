@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { authService } from '../services/authService';
+import { TurnstileWidget } from '../components/auth/TurnstileWidget';
 import { Phone, Lock, AlertCircle, ArrowRight } from 'lucide-react';
 
 export const RegisterPage: React.FC = () => {
@@ -15,6 +16,9 @@ export const RegisterPage: React.FC = () => {
   const [isAgeAgreed, setIsAgeAgreed] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
+  const turnstileRequired = process.env.NODE_ENV === 'production';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -22,8 +26,8 @@ export const RegisterPage: React.FC = () => {
       setErrorMsg('Please enter a valid 10-digit mobile number.');
       return;
     }
-    if (!password || password.length < 6) {
-      setErrorMsg('Password must be at least 6 characters.');
+    if (!password || password.length < 12) {
+      setErrorMsg('Password must be at least 12 characters.');
       return;
     }
     if (!isAgeAgreed) {
@@ -37,7 +41,8 @@ export const RegisterPage: React.FC = () => {
         phone,
         pwd: password,
         age: 21,
-        referrer: referrer || undefined
+        referrer: referrer || undefined,
+        turnstileToken: turnstileToken || undefined,
       });
       try { sessionStorage.setItem('cricx.registration.phone', res.mobile || phone); } catch { /* Login remains available. */ }
       router.replace('/login');
@@ -45,6 +50,8 @@ export const RegisterPage: React.FC = () => {
       setErrorMsg(e.message || 'Registration failed.');
     } finally {
       setIsLoading(false);
+      setTurnstileToken(null);
+      setTurnstileResetKey((value) => value + 1);
     }
   };
 
@@ -95,7 +102,7 @@ export const RegisterPage: React.FC = () => {
               <input
                 type="password"
                 autoComplete="new-password"
-                placeholder="Minimum 6 characters"
+                placeholder="Minimum 12 characters"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 className="w-full bg-[var(--casino-surface)] border border-[var(--casino-border)] rounded-xl pl-10 pr-4 py-2.5 text-sm text-white font-semibold focus:outline-none focus:border-amber-500"
@@ -129,9 +136,11 @@ export const RegisterPage: React.FC = () => {
             </label>
           </div>
 
+          <TurnstileWidget onToken={setTurnstileToken} resetKey={turnstileResetKey} />
+
           <button
             type="submit"
-              disabled={isLoading}
+              disabled={isLoading || (turnstileRequired && !turnstileToken)}
               className="w-full py-3 rounded-2xl font-black text-sm shadow-xl active:scale-95 transition-all flex items-center justify-center gap-2 bg-gradient-to-r from-amber-300 to-amber-300 hover:brightness-105 text-slate-950"
           >
             <span>{isLoading ? 'Creating Account...' : 'Complete Registration'}</span>

@@ -2,35 +2,40 @@
 
 ## Services and connection budget
 
-Render runs the API (2 instances), WebSocket gateway (2), lottery worker (1), cricket worker (1), outbox relay (1), and Aviator worker (1) as separate processes. Each has a separate environment group where applicable; secrets remain `sync: false`. Worker entry points handle SIGTERM/SIGINT, stop polling, leave PostgreSQL advisory-lock contexts, close Redis/WebSocket resources, and dispose database engines. A Redis-backed `worker_up` gauge with a 90-second TTL is available through the existing worker metrics endpoint; Render's process health is also reflected by its worker service state and structured startup/error logs.
+Render runs the API (2 instances), WebSocket gateway (2), lottery worker (2), cricket worker (1), outbox relay (1), and Aviator worker (1) as separate processes. Each has a separate environment group where applicable; secrets remain `sync: false`. Worker entry points handle SIGTERM/SIGINT, stop polling, release leadership, close Redis/WebSocket resources, and dispose database engines. A Redis-backed `worker_up` gauge with a 90-second TTL is available through the existing worker metrics endpoint; Render's process health is also reflected by its worker service state and structured startup/error logs.
 
 The Render API and Aviator worker groups both use `AVIATOR_ENGINE_MODE=worker`: the API remains a subscriber and the dedicated worker runs the engine. The Redis lease remains the final single-leader guard during restarts. To roll back, stop the Aviator worker service and set the API group to `AVIATOR_ENGINE_MODE=api`; to pause Aviator entirely, set both to `off`.
 
 | Service | Instances | Per process pool + overflow | Maximum |
 |---|---:|---:|---:|
-| API | 2 | 2 + 1 | 6 |
-| WebSocket gateway | 2 | 2 + 1 | 6 |
-| Lottery worker | 1 | 2 + 1 | 3 |
+| API | 2 | 3 + 1 | 8 |
+| WebSocket gateway | 2 | 2 + 0 | 4 |
+| Lottery worker | 2 | 1 + 0 | 2 |
 | Cricket worker | 1 | 2 + 1 | 3 |
-| Outbox relay | 1 | 2 + 1 | 3 |
-| Aviator worker | 1 | 1 + 1 | 2 |
-| **Application maximum** | | | **23** |
+| Outbox relay | 1 | 1 + 0 | 1 |
+| Aviator worker | 1 | 2 + 0 | 2 |
+| Aviator wallet repair | 2 | 2 + 0 | 4 |
+| Four cron jobs | 4 | 1 + 0 | 4 |
+| **Application maximum** | | | **28** |
 | One migration connection during deploy | | | **1** |
-| **Peak including migration** | | | **24 / 30** |
+| **Peak including migration** | | | **29 / 30** |
 
-Six connections remain below the supplied Postgres plan cap of 30. This assumes no other applications or operators use this database during deploy; reserve their connections separately. Worker pool sizes are intentionally small, and the gateway pool was set explicitly so config defaults cannot silently consume five connections per process.
+One connection remains below the supplied Postgres plan cap of 30. This assumes no other applications or operators use this database during deploy; reserve their connections separately. Worker pool sizes are intentionally small, and the gateway pool was set explicitly so config defaults cannot silently consume five connections per process.
 
-## Epoch enforcement
+## Lottery lease and epoch fencing
 
-Lottery and cricket worker write paths receive a PostgreSQL advisory-lock lease and durable monotonically increasing epoch. When `EPOCH_ENFORCEMENT_ENABLED=true`, each state-changing transaction verifies and locks its durable epoch row before commit. Stale writes roll back and emit a counter, log, and Sentry event. The default remains false.
+The API never runs the lottery round loop. Two Lottery worker replicas contend for a renewable Redis lease; the lease holder increments the durable PostgreSQL lottery epoch before ticking. Period creation, sealing, and settlement verify and lock that epoch in the same transaction as their writes. If a process loses its Redis lease, it stops ticking and publishing. Current period snapshots are stored in Redis, and settlement results use the transactional outbox plus Redis WebSocket fan-out.
 
-1. Apply the additive Phase 2B migration in staging.
-2. Deploy the API and both workers with enforcement false; verify logs/metrics show increasing epochs on restart and takeover.
-3. Enable the flag for staging API, lottery worker, and cricket worker together; verify one lottery settlement and one cricket sync, and check stale-abort metrics.
-4. Repeat in production only after staging succeeds, enabling all three service groups and restarting them in a coordinated rollout.
-5. Roll back by setting false on all three and restarting. Keep the epoch table; do not downgrade it during application rollback.
+## Cricket epoch enforcement
 
-Two copies of each scheduler may run, but one PostgreSQL advisory lock elects a leader. Settlement row locks/idempotent state transitions serialize domain writes; the epoch rejects a former leader after lock loss. The outbox relay uses `FOR UPDATE SKIP LOCKED`; duplicate Pub/Sub delivery remains possible by design.
+Cricket worker write paths use a PostgreSQL advisory-lock lease and durable monotonically increasing epoch. When `EPOCH_ENFORCEMENT_ENABLED=true`, each state-changing transaction verifies and locks its durable epoch row before commit. Stale writes roll back and emit a counter, log, and Sentry event. The production Lottery API and worker now have enforcement enabled; Cricket enforcement remains a separate rollout.
+
+1. Apply the additive Phase 2B migration before enabling Cricket epoch enforcement.
+2. Deploy the Cricket API and worker with enforcement false; verify epoch changes on restart and takeover.
+3. Enable enforcement for the Cricket API and worker together after staging succeeds.
+4. Roll back Cricket enforcement by setting its API and worker flags false and restarting. Keep the epoch table.
+
+Two Cricket scheduler copies may run, but one PostgreSQL advisory lock elects a leader. Settlement row locks/idempotent state transitions serialize domain writes; the epoch rejects a former leader after lock loss. The outbox relay uses `FOR UPDATE SKIP LOCKED`; duplicate Pub/Sub delivery remains possible by design.
 
 ## Outbox producer switches
 

@@ -1,9 +1,4 @@
 {
   "framework": "nextjs",
-  "crons": [
-    {
-      "path": "/api/v1/lottery/cron/tick",
-      "schedule": "0 0 * * *"
-    }
-  ]
+  "crons": []
 }

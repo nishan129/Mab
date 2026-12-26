@@ -38,6 +38,12 @@ CENT = Decimal("0.01")
 BET_FEE_RATE = Decimal("0.02")
 PERIOD_SEAL_WINDOW_SECONDS = 5
 
+
+def _log_timing(step: str, game_type: str, issue_number: str) -> None:
+    at_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    logger.info("lottery.timing step=%s game_type=%s issue_number=%s at_ms=%d",
+        step, game_type, issue_number, at_ms)
+
 GAME_DURATIONS = {
     "wingo_30s": 30,
     "wingo_1min": 60,
@@ -242,6 +248,8 @@ class LotteryService:
         for period_id in period_ids:
             try:
                 period = session.get(LotteryPeriod, period_id)
+                if period:
+                    _log_timing("expiry", period.game_type, period.issue_number)
                 result = (cls._settle_period(session, period, leadership=leadership)
                           if period and leadership is not None else
                           cls._settle_period(session, period) if period else None)
@@ -267,6 +275,7 @@ class LotteryService:
             return None
         if _as_utc(locked.end_time) > datetime.now(timezone.utc):
             return None
+        _log_timing("settlement_start", locked.game_type, locked.issue_number)
         if locked.game_type == "trx_1min":
             return None
 
@@ -357,7 +366,9 @@ class LotteryService:
                 payload={"code": "LOTTERY_RESULT", "data": public_result},
                 dedup_key=f"lottery-result:{locked.game_type}:{locked.issue_number}",
             )
+        settled_game_type, settled_issue_number = locked.game_type, locked.issue_number
         session.commit()
+        _log_timing("commit", settled_game_type, settled_issue_number)
         if lottery_outbox_enabled:
             result["_result_via_outbox"] = True
         delete_prefix(f"lottery:current:{locked.game_type}")
@@ -627,7 +638,7 @@ class LotteryService:
         )
 
     @classmethod
-    def get_period_response(cls, session: Session, game_type: str) -> LotteryPeriodResponse:
+    def get_period_response(cls, session: Session, game_type: str) -> LotteryPeriodResponse | None:
         game_type = game_type.strip().lower()
         cls.get_duration(game_type)
         _, _, _, issue_number = cls._period_window(game_type)
@@ -636,9 +647,7 @@ class LotteryService:
             LotteryPeriod.issue_number == issue_number,
         )).scalars().first()
         if period is None:
-            period = cls._new_period(session, game_type)
-        else:
-            cls._ensure_period_seed(session, period)
+            return None
         now = datetime.now(timezone.utc)
         period_end = _as_utc(period.end_time)
         server_now = datetime.now(timezone.utc)
@@ -814,7 +823,13 @@ class LotteryService:
             history = cls.get_history(session, game_type, limit=15)
             if len(history) < 2:
                 continue
-            current = cls.get_or_create_current_period(session, game_type)
+            _, _, _, issue_number = cls._period_window(game_type)
+            current = session.execute(select(LotteryPeriod).where(
+                LotteryPeriod.game_type == game_type,
+                LotteryPeriod.issue_number == issue_number,
+            )).scalars().first()
+            if current is None:
+                continue
             for attr, label in (("color", None), ("size", None)):
                 first = history[0].color if attr == "color" else history[0].size
                 if attr == "color" and first not in ("red", "green", "red_violet", "green_violet"):

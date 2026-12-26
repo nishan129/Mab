@@ -11,6 +11,8 @@ let AVIATOR_QUICK_AMOUNTS;
 let actionMessage;
 let dispatchAviatorSocketMessage;
 let useAviatorGameSocket;
+let BetPanel;
+let BetPanelContent;
 test.before(async () => {
   ({ AviatorPanelAction } = await import('./AviatorPanelAction.tsx'));
   ({ AviatorBetAmount, clampAviatorBetAmount, AVIATOR_QUICK_AMOUNTS } =
@@ -19,6 +21,7 @@ test.before(async () => {
   ({ aviatorService } = await import('../services/aviatorService.ts'));
   ({ dispatchAviatorSocketMessage, useAviatorGameSocket } =
     await import('./aviator_useGameSocket.ts'));
+  ({ BetPanel, BetPanelContent } = await import('./AviatorPage.tsx'));
 });
 
 function panel(props) {
@@ -123,9 +126,12 @@ for (const action of ['bet', 'cancel']) {
       function renderPanel() {
         refIndex = 0;
         internals.H = dispatcher;
-        const page = AviatorPage();
-        internals.H = previousDispatcher;
-        return descendants(page).find(node => node.props?.panel === 1).props;
+        try {
+          const page = AviatorPage();
+          const panelNode = descendants(page).find(node => node.props?.panel === 1);
+          assert.ok(panelNode, renderToStaticMarkup(page));
+          return panelNode.props;
+        } finally { internals.H = previousDispatcher; }
       }
       const props = renderPanel();
       await new Promise(resolve => setTimeout(resolve, 0));
@@ -175,7 +181,9 @@ async function pageState() {
     };
     try {
       const page = AviatorPage();
-      return descendants(page).find(node => node.props?.panel === 1);
+      const panelNode = descendants(page).find(node => node.props?.panel === 1);
+      assert.ok(panelNode, renderToStaticMarkup(page));
+      return panelNode;
     } finally { internals.H = previous; }
   }
   renderPanel();
@@ -454,6 +462,8 @@ test('real socket hook enables Cash Out for an active flight even with wagering_
 
 function descendants(node) {
   if (!node || typeof node !== 'object') return [];
+  if (Array.isArray(node)) return node.flatMap(descendants);
+  if (node.type === BetPanel && node.props) return [node, ...descendants(BetPanelContent(node.props))];
   const children = node.props?.children;
   return [node, ...(Array.isArray(children) ? children : [children]).flatMap(descendants)];
 }

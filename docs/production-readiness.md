@@ -21,42 +21,43 @@ The Docker API command and the gateway's explicit Uvicorn command each start one
 process per instance. Every process has its own SQLAlchemy pool. Its hard maximum is
 DB_POOL_SIZE + DB_MAX_OVERFLOW. The API issues a DB-backed ticket and the gateway
 revalidates each ticket against PostgreSQL; long-lived generic sockets release the
-validation session after the handshake. Lottery and Cricket leaders each hold one
-dedicated advisory-lock connection while doing work through another session. The
-pool ceiling includes both connections.
+validation session after the handshake. The Lottery leader uses Redis for its lease;
+Cricket keeps one dedicated advisory-lock connection while doing work through another
+session. The pool ceiling includes all checked-out sessions.
 
 | Service | Current instances | Proposed instances | Pool size | Overflow | Current max | Proposed max |
 |---|---:|---:|---:|---:|---:|---:|
 | API | 2 | 3 | 3 | 1 | 8 | 12 |
 | Generic WS gateway | 2 | 8 | 2 | 0 | 4 | 16 |
-| Lottery worker | 1 | 2 | 2 | 1 | 3 | 6 |
+| Lottery worker | 2 | 2 | 1 | 0 | 2 | 6 |
 | Cricket worker | 1 | 2 | 2 | 1 | 3 | 6 |
 | Outbox relay | 1 | 2 | 1 | 0 | 1 | 2 |
 | Aviator engine | 1 | 2 | 2 | 0 | 2 | 4 |
 | Aviator wallet repair | 2 | 2 | 2 | 0 | 4 | 4 |
-| Three cron jobs (one run each) | 3 | 3 | 1 | 0 | 3 | 3 |
-| Total | | | | | 28 | 53 |
+| Four cron jobs (one run each) | 4 | 4 | 1 | 0 | 4 | 4 |
+| Total | | | | | 28 | 50 |
 
 These pool settings are configured in render.yaml. Instance counts in the proposed
-column are a sizing recommendation. Current instance counts remain unchanged. The
+column is a sizing recommendation. The Lottery worker now runs two lease-contending
+instances; the other current instance counts remain unchanged. The
 previous configuration had a total hard maximum of 30 connections.
 
 Peak reconnect load can drive the three API pools from 9 pooled slots to 12 checked-out
 slots and the eight gateway pools up to 16. The other services can simultaneously reach
-25 connections, bringing the total to 53. Reconnects cannot open more connections through
+22 connections, bringing the total to 50. Reconnects cannot open more connections through
 the configured pools. They can queue, time out or be rejected, which is why the actual
 storm drill is required. API and gateway checkout timeout is five seconds.
 
 For one service rolling deployment, budget for its entire replacement fleet before the
 old fleet drains. The largest overlap is the gateway, adding 16 connections. Add one
 simultaneous migration connection and 12 reserved/operations connections (3 superuser and
-9 operator/monitoring slots). The proposed peak is 53 + 16 + 1 + 12 = 82, leaving 18
+9 operator/monitoring slots). The proposed peak is 50 + 16 + 1 + 12 = 79, leaving 21
 connections against the assumed 100 limit. The current maximum with the same allowances
 and the API's full overlap is 28 + 8 + 1 + 12 = 49.
 
 Deploy one service at a time, keep cron runs from overlapping themselves, and count every
-external consumer against the remaining 18 slots. A full simultaneous replacement fleet
-would require 53 + 53 + 1 + 12 = 119 connections. Recalculate before raising instance
+external consumer against the remaining 21 slots. A full simultaneous replacement fleet
+would require 50 + 50 + 1 + 12 = 113 connections. Recalculate before raising instance
 counts, adding processes per instance, changing pool limits or allowing concurrent deploys.
 Measure pool checkout latency, saturation, PostgreSQL CPU/IO and active sessions during
 both steady load and reconnects. Pool capacity alone establishes a connection ceiling.

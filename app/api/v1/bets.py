@@ -1,17 +1,24 @@
-from typing import Dict, Any
+from typing import Dict, Any, Literal
 from fastapi import APIRouter, Depends, Body
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
-from sqlalchemy import select
+from sqlalchemy import select, union_all, literal, null
 
 from app.database import get_db
 from app.models.user import User
-from app.models.payment import PaymentOrder, WithdrawalOrder
+from app.models.payment import PaymentOrder, WithdrawalOrder, PayoutMethod
 from app.schemas.common import success_response
 from app.services.bet_history_service import get_user_bet_history
 from app.services.wallet_service import WalletService
 from app.core.dependencies import get_current_user
 
 router = APIRouter(prefix="", tags=["Betting & Order Ledger"])
+
+
+class FinancialOrdersRequest(BaseModel):
+    type: Literal["ALL", "DEPOSIT", "WITHDRAWAL"] = "ALL"
+    page: int = Field(default=1, ge=1, le=10000)
+    pageSize: int = Field(default=20, ge=1, le=100)
 
 
 @router.post("/api/account/bets/hist")
@@ -45,48 +52,55 @@ def get_bet_history(
 
 @router.post("/api/account/my/orders")
 def get_my_financial_orders(
-    payload: Dict[str, Any] = Body(default={}),
+    payload: FinancialOrdersRequest = Body(default=FinancialOrdersRequest()),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     WalletService.expire_stale_deposits(db)
-    order_type = payload.get("type", "ALL")
-    page = payload.get("page", 1)
-    page_size = payload.get("pageSize", 20)
+    order_type = payload.type
+    page_size = payload.pageSize
+    offset = (payload.page - 1) * page_size
+    branches = []
+    if order_type in ("ALL", "DEPOSIT"):
+        branches.append(select(
+            PaymentOrder.order_id.label("order_id"), literal("DEPOSIT").label("type"),
+            PaymentOrder.created_at.label("created_at"),
+            PaymentOrder.amount.label("amount"), PaymentOrder.status.label("status"),
+            PaymentOrder.payment_method_name.label("channel"), PaymentOrder.pay_channel.label("pay_channel"),
+            PaymentOrder.utr_number.label("utr"), PaymentOrder.gateway_reference.label("gateway_reference"),
+            PaymentOrder.confirmed_at.label("confirmed_at"), PaymentOrder.utr_submitted_at.label("utr_submitted_at"),
+            null().label("speedup"),
+            ).where(PaymentOrder.user_id == current_user.id))
+    if order_type in ("ALL", "WITHDRAWAL"):
+        branches.append(select(
+            WithdrawalOrder.order_id.label("order_id"), literal("WITHDRAWAL").label("type"),
+            WithdrawalOrder.created_at.label("created_at"),
+            WithdrawalOrder.amount.label("amount"), WithdrawalOrder.status.label("status"),
+            PayoutMethod.type.label("channel"), literal(None).label("pay_channel"),
+            null().label("utr"), null().label("gateway_reference"),
+            WithdrawalOrder.reviewed_at.label("confirmed_at"), null().label("utr_submitted_at"),
+            WithdrawalOrder.speedup_requested.label("speedup"),
+            ).join(PayoutMethod, PayoutMethod.id == WithdrawalOrder.payout_method_id)
+            .where(WithdrawalOrder.user_id == current_user.id))
 
+    combined = union_all(*branches).subquery()
+    rows = db.execute(select(combined).order_by(combined.c.created_at.desc(), combined.c.order_id.desc())
+        .offset(offset).limit(page_size)).mappings().all()
     orders = []
-    if order_type in ["ALL", "DEPOSIT"]:
-        dep_stmt = select(PaymentOrder).where(PaymentOrder.user_id == current_user.id).order_by(PaymentOrder.created_at.desc()).limit(page_size)
-        deposits = db.execute(dep_stmt).scalars().all()
-        for d in deposits:
-            orders.append({
-                "orderId": d.order_id,
-                "type": "DEPOSIT",
-                "amount": float(d.amount),
-                "channel": d.payment_method_name or d.pay_channel,
-                "status": d.status,
-                "utr": d.utr_number,
-                "transactionId": d.utr_number or d.gateway_reference,
-                "confirmedAt": d.confirmed_at.strftime("%Y-%m-%d %H:%M:%S") if d.confirmed_at else None,
-                "utrSubmittedAt": d.utr_submitted_at.strftime("%Y-%m-%d %H:%M:%S") if d.utr_submitted_at else None,
-                "createdAt": d.created_at.strftime("%Y-%m-%d %H:%M:%S")
-            })
-
-    if order_type in ["ALL", "WITHDRAWAL"]:
-        wth_stmt = select(WithdrawalOrder).where(WithdrawalOrder.user_id == current_user.id).order_by(WithdrawalOrder.created_at.desc()).limit(page_size)
-        withdrawals = db.execute(wth_stmt).scalars().all()
-        for w in withdrawals:
-            orders.append({
-                "orderId": w.order_id,
-                "type": "WITHDRAWAL",
-                "amount": float(w.amount),
-                "status": w.status,
-                "speedup": w.speedup_requested,
-                "createdAt": w.created_at.strftime("%Y-%m-%d %H:%M:%S")
-            })
-
-    orders.sort(key=lambda x: x["createdAt"], reverse=True)
-    return success_response(data={"orders": orders[:page_size]})
+    for row in rows:
+        is_deposit = row["type"] == "DEPOSIT"
+        created_at = row["created_at"].strftime("%Y-%m-%d %H:%M:%S")
+        item = {"orderId": row["order_id"], "type": row["type"],
+            "amount": float(row["amount"]), "status": row["status"], "createdAt": created_at}
+        if is_deposit:
+            item.update({"channel": row["channel"] or row["pay_channel"], "utr": row["utr"],
+                "transactionId": row["utr"] or row["gateway_reference"],
+                "confirmedAt": row["confirmed_at"].strftime("%Y-%m-%d %H:%M:%S") if row["confirmed_at"] else None,
+                "utrSubmittedAt": row["utr_submitted_at"].strftime("%Y-%m-%d %H:%M:%S") if row["utr_submitted_at"] else None})
+        else:
+            item["speedup"] = row["speedup"]
+        orders.append(item)
+    return success_response(data={"orders": orders, "page": payload.page, "pageSize": page_size})
 
 
 @router.post("/api/account/show/order")

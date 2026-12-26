@@ -56,7 +56,9 @@ async def stub_payment_webhook(request: Request, x_gateway_signature: str = Head
         raise HTTPException(status_code=400, detail="Malformed payment webhook payload") from None
     if status != "PAID":
         raise HTTPException(status_code=400, detail="Only paid events can settle a deposit")
-    settled = WalletService.settle_gateway_deposit(db, order_id, reference, amount, currency)
+    settled = await run_in_threadpool(
+        WalletService.settle_gateway_deposit, db, order_id, reference, amount, currency
+    )
     if not settled:
         raise HTTPException(status_code=409, detail="Payment event does not match a pending gateway order")
     return success_response(data={"orderId": order_id, "status": "APPROVED"})

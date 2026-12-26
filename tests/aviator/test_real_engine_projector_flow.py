@@ -214,7 +214,7 @@ async def test_real_engine_deadline_bets_cancel_cashout_crash_and_restart(
     monkeypatch.setattr(aviator_engine, "BETTING_SECONDS", .8)
     monkeypatch.setattr(aviator_engine, "CRASH_PAUSE_SECONDS", .3)
     monkeypatch.setattr(aviator_engine.aviator_fair, "generate_crash_point", lambda *_: 1.5)
-    monkeypatch.setattr(aviator_engine, "recover_stuck_bets", lambda: {})
+    monkeypatch.setattr(aviator_engine, "recover_stuck_bets", lambda _epoch: {})
 
     redis = redis_async.Redis.from_url(_test_redis_url(), decode_responses=True)
     winner_id = _make_player(factory, "aveng" + uuid.uuid4().hex[:12])

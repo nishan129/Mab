@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft, ArrowRight, CheckCircle2, ChevronDown, CircleHelp, Clock3, Flag, History, LoaderCircle, LockKeyhole,
+  ArrowRight, CheckCircle2, ChevronDown, CircleHelp, Clock3, Flag, History, LoaderCircle, LockKeyhole,
   Play, RefreshCw, ShieldCheck, Star, Trophy, Volume2, VolumeX, Wallet, X, Zap,
 } from 'lucide-react';
 import { RoadScene } from '../components/games/roadCrossing/RoadScene';
@@ -242,34 +242,6 @@ const RoadCrossingGame: React.FC<SessionProps & { mode: RoadMode; setMode: (mode
   return <div className="road-page" onPointerDown={unlockAudio} onKeyDown={unlockAudio}>
     <audio ref={music} src="/sounds/road_crose.mp3" loop preload="auto" hidden aria-hidden="true" />
     <div className="road-frame">
-      <header className="road-topbar">
-        <Link className="road-icon-button" href="/games" aria-label="Back to games"><ArrowLeft size={20} /></Link>
-        <Link className="road-brand" href="/games">
-          <svg viewBox="0 0 48 48" width="42" height="42" fill="none" aria-hidden="true">
-            <rect x="24" y="1" width="32.5" height="32.5" rx="5" transform="rotate(45 24 1)" fill="#ffca36" stroke="#ffe994" strokeWidth="2"/>
-            <path d="M12 19l6 3c2-3 6-1 7-6q-2-5 2-3 2-4 3 1 5-1 2 3l4 3-4 1q0 8-7 9l3 4h-4l-2-4-3 4h-4l4-5q-6-2-7-10" fill="#172034"/>
-            <circle cx="29" cy="18" r="1" fill="#ffca36" />
-          </svg>
-          <span>Road <b>Crossing</b></span>
-        </Link>
-        <div className="road-modes" role="group" aria-label="Play mode">
-          <button type="button" data-mode="FREE_PLAY" aria-pressed={freePlay} disabled={modeLocked}
-            onClick={() => setMode('FREE_PLAY')}>FREE PLAY</button>
-          <button type="button" data-mode="PAY" aria-pressed={showPaid} disabled={modeLocked}
-            onClick={() => setMode('PAY')}>Pay Mode</button>
-        </div>
-        {showPaid && <div className="road-header-tools">
-          <span className="road-balance" title={balance == null ? 'Main wallet balance' : `Main wallet balance · ${money(balance)} cash available for stakes`} aria-label="Main wallet balance"><Wallet size={16} />{totalBalance == null ? '—' : money(totalBalance)}</span>
-          {available && <Link href="/deposit" className="road-deposit">Deposit</Link>}
-        </div>}
-        <div className="road-tools">
-          <button type="button" className="road-icon-button" onClick={doRefresh} aria-label="Refresh round state" title="Refresh"><RefreshCw size={17} /></button>
-          <button type="button" className="road-icon-button" onClick={openHistory} aria-label="Open round history" title="History"><History size={19} /></button>
-          <button type="button" className="road-icon-button" onClick={toggleSound} aria-label={muted ? 'Enable game sounds' : 'Mute game sounds'} title={muted ? 'Enable sounds' : 'Mute sounds'}>{muted ? <VolumeX size={19} /> : <Volume2 size={19} />}</button>
-          <button type="button" className="road-icon-button" onClick={() => setDrawer('help')} aria-label="Game help" title="How to play"><CircleHelp size={19} /></button>
-        </div>
-      </header>
-
       {showPaid && available && <div className="road-social"><strong>Live wins</strong>{wins.length ? <span>{wins[0].username} <b>+{money(Math.round(wins[0].amount * 100))}</b></span> : <span>Recent settled results</span>}</div>}
       <div className="road-main">
         <section className="road-stage" aria-label="Road Crossing game board">
@@ -278,6 +250,24 @@ const RoadCrossingGame: React.FC<SessionProps & { mode: RoadMode; setMode: (mode
         </section>
 
         <section className="road-controls" aria-label="Game controls">
+          <div className="road-control-tools">
+            <div className="road-modes" role="group" aria-label="Play mode">
+              <button type="button" data-mode="FREE_PLAY" aria-pressed={freePlay} disabled={modeLocked}
+                onClick={() => setMode('FREE_PLAY')}>FREE PLAY</button>
+              <button type="button" data-mode="PAY" aria-pressed={showPaid} disabled={modeLocked}
+                onClick={() => setMode('PAY')}>Pay Mode</button>
+            </div>
+            {showPaid && <div className="road-funds">
+              <span className="road-balance" title={balance == null ? 'Main wallet balance' : `Main wallet balance · ${money(balance)} cash available for stakes`} aria-label="Main wallet balance"><Wallet size={16} />{totalBalance == null ? '—' : money(totalBalance)}</span>
+              {available && <Link href="/deposit" className="road-deposit">Deposit</Link>}
+            </div>}
+            <div className="road-tools" role="group" aria-label="Road Crossing utilities">
+              <button type="button" className="road-icon-button" onClick={doRefresh} aria-label="Refresh round state" title="Refresh"><RefreshCw size={17} /></button>
+              <button type="button" className="road-icon-button" onClick={openHistory} aria-label="Open round history" title="History"><History size={19} /></button>
+              <button type="button" className="road-icon-button" onClick={toggleSound} aria-label={muted ? 'Enable game sounds' : 'Mute game sounds'} title={muted ? 'Enable sounds' : 'Mute sounds'}>{muted ? <VolumeX size={19} /> : <Volume2 size={19} />}</button>
+              <button type="button" className="road-icon-button" onClick={() => setDrawer('help')} aria-label="Game help" title="How to play"><CircleHelp size={19} /></button>
+            </div>
+          </div>
           <div className="road-progress">
             <div className="road-stage-caption" role="status">
               <span className={`road-live-dot ${!synced || !available ? '' : round?.status === 'LOST' ? 'is-lost' : 'is-ready'}`} />

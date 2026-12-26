@@ -4,6 +4,7 @@ from sqlalchemy import select
 from decimal import Decimal
 from datetime import datetime, timezone
 from uuid import UUID
+from starlette.concurrency import run_in_threadpool
 
 from app.database import get_db
 from app.models.user import User
@@ -143,7 +144,7 @@ async def verify_deposit_utr(
     current_admin: User = Depends(get_current_admin),
     db: Session = Depends(get_db)
 ):
-    result = AdminService.verify_deposit_utr(
+    result = await run_in_threadpool(AdminService.verify_deposit_utr,
         session=db,
         admin_id=current_admin.id,
         order_id=req.orderId,
@@ -210,7 +211,7 @@ async def review_withdrawal(
     current_admin: User = Depends(get_current_admin),
     db: Session = Depends(get_db)
 ):
-    result = AdminService.review_withdrawal(
+    result = await run_in_threadpool(AdminService.review_withdrawal,
         session=db,
         admin_id=current_admin.id,
         order_id=req.orderId,
@@ -224,61 +225,72 @@ async def review_withdrawal(
 async def _notify_withdrawal_review(db: Session, result: dict) -> None:
     if not result.get("userId"):
         return
-    if result["status"] == "REJECTED":
-        balance = db.execute(select(Wallet).where(Wallet.user_id == result["userId"])).scalars().first()
-        if balance:
-            await ws_manager.push_balance_update(result["userId"], float(balance.cash_balance), float(balance.deposit_balance), float(balance.bonus_balance), float(balance.wager_requirement), float(balance.total_balance))
     title = "Withdrawal approved" if result["status"] == "APPROVED" else "Withdrawal rejected and refunded"
     message = (f"Your withdrawal request of ₹{result['amount']:.2f} has been approved for payment. Funds have not yet been marked paid." if result["status"] == "APPROVED"
                else f"Your withdrawal request of ₹{result['amount']:.2f} was rejected. Reason: {result.get('rejectionReason')}. ₹{result['amount']:.2f} has been refunded to your wallet balance.")
+    balance_values = await run_in_threadpool(_persist_withdrawal_notice, db, result, title, message)
+    if balance_values:
+        await ws_manager.push_balance_update(result["userId"], *balance_values)
+    await ws_manager.push_free_notice(result["userId"], title, message)
+
+
+def _persist_withdrawal_notice(db: Session, result: dict, title: str, message: str) -> tuple[float, ...] | None:
+    balance_values = None
+    if result["status"] == "REJECTED":
+        balance = db.execute(select(Wallet).where(Wallet.user_id == result["userId"])).scalars().first()
+        if balance:
+            balance_values = (float(balance.cash_balance), float(balance.deposit_balance),
+                float(balance.bonus_balance), float(balance.wager_requirement), float(balance.total_balance))
     db.add(MailMessage(user_id=result["userId"], title=title, content=message))
     db.commit()
-    await ws_manager.push_free_notice(result["userId"], title, message)
+    return balance_values
 
 
 @router.post("/withdrawals/{order_id}/approve")
 async def approve_withdrawal(order_id: str, current_admin: User = Depends(get_current_admin), db: Session = Depends(get_db)):
-    result = AdminService.review_withdrawal(db, current_admin.id, order_id, "APPROVE")
+    result = await run_in_threadpool(AdminService.review_withdrawal, db, current_admin.id, order_id, "APPROVE")
     await _notify_withdrawal_review(db, result)
     return success_response(data=result)
 
 
 @router.post("/withdrawals/{order_id}/reject")
 async def reject_withdrawal(order_id: str, req: WithdrawalRejectRequest, current_admin: User = Depends(get_current_admin), db: Session = Depends(get_db)):
-    result = AdminService.review_withdrawal(db, current_admin.id, order_id, "REJECT", req.reason)
+    result = await run_in_threadpool(AdminService.review_withdrawal, db, current_admin.id, order_id, "REJECT", req.reason)
     await _notify_withdrawal_review(db, result)
     return success_response(data=result)
 
 
 @router.post("/withdrawals/{order_id}/mark-paid")
 async def mark_withdrawal_paid(order_id: str, current_admin: User = Depends(get_current_admin), db: Session = Depends(get_db)):
-    result = AdminService.mark_withdrawal_paid(db, current_admin.id, order_id)
+    result = await run_in_threadpool(AdminService.mark_withdrawal_paid, db, current_admin.id, order_id)
     message = f"Your withdrawal request of ₹{result['amount']:.2f} has been marked paid after transfer verification."
-    db.add(MailMessage(user_id=result["userId"], title="Withdrawal paid", content=message))
-    db.commit()
+    await run_in_threadpool(_persist_admin_notice, db, result["userId"], "Withdrawal paid", message)
     await ws_manager.push_free_notice(result["userId"], "Withdrawal paid", message)
     return success_response(data=result)
 
 
+def _persist_admin_notice(db: Session, user_id: int, title: str, message: str) -> None:
+    db.add(MailMessage(user_id=user_id, title=title, content=message))
+    db.commit()
+
+
 @router.post("/withdrawals/{order_id}/processing")
 async def process_withdrawal(order_id: str, current_admin: User = Depends(get_current_admin), db: Session = Depends(get_db)):
-    result = AdminService.mark_withdrawal_processing(db, current_admin.id, order_id)
+    result = await run_in_threadpool(AdminService.mark_withdrawal_processing, db, current_admin.id, order_id)
     message = f"Your withdrawal request of ₹{result['amount']:.2f} is being processed for transfer."
-    db.add(MailMessage(user_id=result["userId"], title="Withdrawal processing", content=message))
-    db.commit()
+    await run_in_threadpool(_persist_admin_notice, db, result["userId"], "Withdrawal processing", message)
     await ws_manager.push_free_notice(result["userId"], "Withdrawal processing", message)
     return success_response(data=result)
 
 
 @router.post("/withdrawals/{order_id}/failed")
 async def fail_withdrawal(order_id: str, req: WithdrawalFailureRequest, current_admin: User = Depends(get_current_admin), db: Session = Depends(get_db)):
-    result = AdminService.fail_withdrawal(db, current_admin.id, order_id, req.reason)
-    balance = db.execute(select(Wallet).where(Wallet.user_id == result["userId"])).scalars().first()
-    if balance:
-        await ws_manager.push_balance_update(result["userId"], float(balance.cash_balance), float(balance.deposit_balance), float(balance.bonus_balance), float(balance.wager_requirement), float(balance.total_balance))
+    result = await run_in_threadpool(AdminService.fail_withdrawal, db, current_admin.id, order_id, req.reason)
     message = f"Your withdrawal transfer of ₹{result['amount']:.2f} failed. Reason: {result['rejectionReason']}. The amount has been refunded to your wallet."
-    db.add(MailMessage(user_id=result["userId"], title="Withdrawal transfer failed", content=message))
-    db.commit()
+    balance_values = await run_in_threadpool(_persist_withdrawal_notice, db, result,
+        "Withdrawal transfer failed", message)
+    if balance_values:
+        await ws_manager.push_balance_update(result["userId"], *balance_values)
     await ws_manager.push_free_notice(result["userId"], "Withdrawal transfer failed", message)
     return success_response(data=result)
 

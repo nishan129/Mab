@@ -218,14 +218,9 @@ async def _serve_authenticated(websocket: WebSocket, user_id: int):
 
 
 @router.websocket("/ws")
-async def websocket_endpoint(websocket: WebSocket, token: str | None = None):
-    await _serve(websocket, token, ticket=websocket.query_params.get("ticket"))
-
-
-# Preserve compatibility with clients still using the original route.
-@router.websocket("/ws/og/ws/{acv}")
-async def websocket_gateway_endpoint(websocket: WebSocket, acv: str):
-    await _serve(websocket, acv)
+async def websocket_endpoint(websocket: WebSocket, ticket: str | None = None):
+    # URL credentials are one-use tickets only; access JWTs are never accepted here.
+    await _serve(websocket, None, ticket=ticket or websocket.query_params.get("ticket"), require_ticket=True)
 
 
 @gateway_router.websocket("/ws")

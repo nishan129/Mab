@@ -1,5 +1,6 @@
 from typing import Optional, Dict, Any
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+from app.core.password_policy import validate_new_password, validate_password_length
 
 
 class PhoneLoginRequest(BaseModel):
@@ -21,12 +22,23 @@ class PhoneLoginRequest(BaseModel):
     state: Optional[str] = None
     age: Optional[int] = 21
 
+    @field_validator("pwd")
+    @classmethod
+    def password_fits_bcrypt(cls, value: str | None) -> str | None:
+        return validate_password_length(value)
+
 
 class PhoneRegisterRequest(BaseModel):
     phone: str
-    pwd: str = Field(min_length=6, max_length=72)
+    pwd: str = Field(min_length=12, max_length=72)
     age: int = Field(default=21, ge=18, le=120)
     referrer: Optional[str] = None
+    turnstileToken: Optional[str] = None
+
+    @field_validator("pwd")
+    @classmethod
+    def password_is_not_common(cls, value: str) -> str:
+        return validate_new_password(value)
 
 
 class SmsLoginRequest(BaseModel):

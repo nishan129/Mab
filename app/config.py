@@ -14,6 +14,8 @@ class Settings(BaseSettings):
     # Security & JWT
     SECRET_KEY: SecretStr
     WITHDRAWAL_ENCRYPTION_KEY: SecretStr | None = None
+    DATA_ENCRYPTION_KEYS: dict[str, SecretStr] | None = None
+    DATA_ENCRYPTION_ACTIVE_KEY_ID: str | None = None
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 30
@@ -41,12 +43,14 @@ class Settings(BaseSettings):
     OUTBOX_LOTTERY_SETTLEMENT_ENABLED: bool | None = None
     OUTBOX_CRICKET_SETTLEMENT_ENABLED: bool = False
     OUTBOX_WALLET_STATUS_ENABLED: bool = False
-    AVIATOR_ENGINE_MODE: str = "api"
+    # API lifespans never run the engine; this setting is for the standalone worker.
+    AVIATOR_ENGINE_MODE: str = "worker"
     AVIATOR_WALLET_MODE: str = "main"
     AVIATOR_BETTING_SECONDS: int = Field(default=10, ge=1, le=60)
+    AVIATOR_CONNECT_DB_READ_CONCURRENCY: int = Field(default=16, ge=1, le=256)
     AVIATOR_MIN_BET: Decimal = Field(default=Decimal("1.00"), ge=1, le=5000)
     AVIATOR_MAX_BET: Decimal = Field(default=Decimal("5000.00"), ge=1, le=5000)
-    MINI_ROULETTE_WAGERING_ENABLED: bool = True
+    MINI_ROULETTE_WAGERING_ENABLED: bool = False
     OUTBOX_MINI_ROULETTE_ENABLED: bool = False
     ROAD_CROSSING_WAGERING_ENABLED: bool = False
     # Arcade mode is the released default. Operators can explicitly pause it.
@@ -136,10 +140,12 @@ class Settings(BaseSettings):
     WS_MAX_MESSAGE_BYTES: int = 65536
     WS_IDLE_TIMEOUT_SECONDS: int = 90
     WS_HEARTBEAT_INTERVAL_SECONDS: int = 22
+    LIVE_WINS_POLL_SECONDS: float = 2.0
+    LIVE_WINS_MAX_STREAMS: int = 100
 
     # Hybrid cricket exchange limits. Monetary values are parsed as Decimal by consumers.
     EXCHANGE_MIN_STAKE: str = "50.00"
-    EXCHANGE_BETTING_ENABLED: bool = True
+    EXCHANGE_BETTING_ENABLED: bool = False
     QUOTE_TTL_SECONDS: int = Field(8, ge=1)
     PRICE_TOLERANCE: Decimal = Field(Decimal("0.00"), ge=0)
     CRICKET_EXCHANGE_MAX_ODDS: Decimal = Field(Decimal("50.00"), gt=Decimal("1.01"))
@@ -221,19 +227,46 @@ class Settings(BaseSettings):
     def validate_production_settings(self):
         if self.AVIATOR_MAX_BET < self.AVIATOR_MIN_BET:
             raise ValueError("AVIATOR_MAX_BET must be greater than or equal to AVIATOR_MIN_BET")
+        if self.LIVE_WINS_MAX_STREAMS < 1 or self.LIVE_WINS_POLL_SECONDS <= 0:
+            raise ValueError("Live-wins stream cap and poll interval must be positive")
         if self.WS_ALLOWED_ORIGINS:
             if set(self.WS_ALLOWED_ORIGINS) != set(self.BACKEND_CORS_ORIGINS):
                 raise ValueError("WS_ALLOWED_ORIGINS must match BACKEND_CORS_ORIGINS")
         else:
             self.WS_ALLOWED_ORIGINS = list(self.BACKEND_CORS_ORIGINS)
+        if self.DATA_ENCRYPTION_KEYS:
+            if not self.DATA_ENCRYPTION_ACTIVE_KEY_ID or self.DATA_ENCRYPTION_ACTIVE_KEY_ID not in self.DATA_ENCRYPTION_KEYS:
+                raise ValueError("DATA_ENCRYPTION_ACTIVE_KEY_ID must name a key in DATA_ENCRYPTION_KEYS")
+            for key_id, key in self.DATA_ENCRYPTION_KEYS.items():
+                if not key_id or ":" in key_id or len(key_id) > 64 or not key_id.isascii():
+                    raise ValueError("DATA_ENCRYPTION_KEYS IDs must be 1-64 ASCII characters without ':'")
+                if len(key.get_secret_value().encode("utf-8")) < 32:
+                    raise ValueError(f"DATA_ENCRYPTION_KEYS[{key_id!r}] must contain at least 32 bytes")
+        elif self.DATA_ENCRYPTION_ACTIVE_KEY_ID:
+            raise ValueError("DATA_ENCRYPTION_ACTIVE_KEY_ID requires DATA_ENCRYPTION_KEYS")
         if self.ENVIRONMENT != "production":
             return self
+
+        if not self.DATA_ENCRYPTION_KEYS:
+            raise ValueError("DATA_ENCRYPTION_KEYS must contain a dedicated production data-encryption keyring")
+        encryption_values = {key.get_secret_value() for key in self.DATA_ENCRYPTION_KEYS.values()}
+        if self.SECRET_KEY.get_secret_value() in encryption_values:
+            raise ValueError("Data-encryption keys must be separate from the signing key")
+        if (self.WITHDRAWAL_ENCRYPTION_KEY and
+                self.WITHDRAWAL_ENCRYPTION_KEY.get_secret_value() in encryption_values):
+            raise ValueError("Data-encryption keys must be separate from the legacy payout key")
 
         secret_key = self.SECRET_KEY.get_secret_value().strip()
         insecure_secrets = {"secret", "changeme", "change-me", "password", "replace_with_a_random_secret_key"}
         if len(secret_key) < 32 or secret_key.lower() in insecure_secrets:
             raise ValueError("SECRET_KEY must be a strong, non-default secret in production")
-        if self.TURNSTILE_SECRET_KEY == "0x4AAAAAAAbcDeF123456789":
+        turnstile_secret = self.TURNSTILE_SECRET_KEY.strip()
+        if turnstile_secret in {
+            "",
+            "0x4AAAAAAABcDeF123456789",
+            "0x4AAAAAAAbcDeF123456789",
+            "1x0000000000000000000000000000000AA",
+        }:
             raise ValueError("TURNSTILE_SECRET_KEY must be explicitly configured in production")
 
         from sqlalchemy.engine import make_url

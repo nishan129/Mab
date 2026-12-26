@@ -39,13 +39,12 @@ from app.api.v1.live_wins import router as live_wins_router
 from app.api.v1.mini_roulette import router as mini_roulette_router
 from app.api.v1.road_crossing import router as road_crossing_router
 from app.websocket.endpoint import router as ws_router, ticket_router as ws_ticket_router
-from app.services.lottery_service import LotteryService
 from app.services.cricket_service import CricketService
 from app.services.cricket_live_stream import (exchange_router as cricket_exchange_stream_router,
     start_exchange_redis_fanout, stop_exchange_redis_fanout)
 from app.services.game_service import GameService
 from app.services.aviator_games import (router as aviator_router, ws_router as aviator_ws_router,
-    start_game_loop, stop_game_loop, start_event_fanout, stop_event_fanout)
+    start_event_fanout, stop_event_fanout)
 from app.services.aviator_engine import (engine_mode as aviator_engine_mode,
     engine_status as aviator_engine_status, git_commit_hash, monitor_worker_leader)
 from app.core.websocket_manager import ws_manager
@@ -86,28 +85,6 @@ async def lifespan(app: FastAPI):
         logger.info("startup.catalog_seed duration_ms=%.1f", (time.perf_counter() - seed_started) * 1000)
     await ws_manager.start()
     await start_exchange_redis_fanout()
-    async def lottery_clock():
-        while True:
-            db = SessionLocal()
-            try:
-                for event in LotteryService.tick(db):
-                    if event.get("code") == "UPD_BALANCE":
-                        data = event["data"]
-                        await ws_manager.push_balance_update(data["userId"], data["cash"], data["deposit"], data["bonus"], data["wagerReq"], data["balance"])
-                    elif event.get("code") == "LOTTERY_BET_SETTLED":
-                        await ws_manager.send_personal_json(event["userId"], {"code": event["code"], "data": event["data"]})
-                    else:
-                        await ws_manager.broadcast_json(event)
-            except Exception:
-                logger.exception("Lottery clock tick failed")
-                db.rollback()
-            finally:
-                db.close()
-            await asyncio.sleep(1)
-
-    clock_task = None if (settings.TESTING or not settings.ENABLE_BACKGROUND_CLOCK
-                          or settings.LOTTERY_TICK_OWNER != "worker") else asyncio.create_task(lottery_clock())
-
     def sync_cricket_once():
         with SessionLocal() as db:
             # One provider request per database cluster even when multiple app workers run.
@@ -141,39 +118,27 @@ async def lifespan(app: FastAPI):
             await asyncio.sleep(delay)
 
     cricket_task = None if settings.TESTING or not settings.ENABLE_BACKGROUND_CLOCK or not settings.CRICKET_API_KEY.strip() else asyncio.create_task(cricket_clock())
-    aviator_mode = aviator_engine_mode()
-    aviator_task = None
     aviator_fanout_task = None
     aviator_leader_monitor_task = None
-    logger.info("startup.aviator_runtime commit=%s engine_mode=%s wallet_mode=%s projector_started=%s",
-        git_commit_hash(), aviator_mode, settings.AVIATOR_WALLET_MODE,
-        False)
+    logger.info("startup.aviator_runtime commit=%s engine_mode=%s wallet_mode=%s engine_started=false",
+        git_commit_hash(), aviator_engine_mode(), settings.AVIATOR_WALLET_MODE)
     if not settings.TESTING:
-        if aviator_mode == "api":
-            aviator_task = start_game_loop()
-        elif aviator_mode == "worker":
-            aviator_fanout_task = start_event_fanout()
-            aviator_leader_monitor_task = asyncio.create_task(
-                monitor_worker_leader(lambda: ws_manager._redis),
-                name="aviator-worker-leader-monitor")
+        # The API only subscribes to worker events; round execution is available
+        # exclusively through `python -m app.workers.aviator_worker`.
+        aviator_fanout_task = start_event_fanout()
+        aviator_leader_monitor_task = asyncio.create_task(
+            monitor_worker_leader(lambda: ws_manager._redis),
+            name="aviator-worker-leader-monitor")
     try:
         yield
     finally:
         await stop_exchange_redis_fanout()
-        if clock_task:
-            clock_task.cancel()
-            try:
-                await clock_task
-            except asyncio.CancelledError:
-                pass
         if cricket_task:
             cricket_task.cancel()
             try:
                 await cricket_task
             except asyncio.CancelledError:
                 pass
-        if aviator_task:
-            await stop_game_loop(aviator_task)
         if aviator_fanout_task:
             await stop_event_fanout(aviator_fanout_task)
         if aviator_leader_monitor_task:

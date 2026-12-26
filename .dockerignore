@@ -5,6 +5,8 @@
 .ruff_cache
 __pycache__
 *.py[cod]
+*.log
+**/*.log
 .env
 .env.*
 frontend/node_modules

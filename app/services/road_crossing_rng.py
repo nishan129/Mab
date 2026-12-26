@@ -17,6 +17,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from app.config import settings
+from app.services import data_encryption
 
 PROTOCOL = "road-crossing-hmac-rejection-v1"
 AAD = b"sat-road-crossing-seed:v1:"
@@ -81,15 +82,34 @@ def create_commitment(round_id: str, rules_hash: str, nonce: str) -> tuple[str, 
         "protocol": PROTOCOL, "server_seed_hash": seed_hash, "commitment": commitment,
         "created_at": datetime.now(timezone.utc).isoformat()})
     iv = secrets.token_bytes(12)
-    encrypted = AESGCM(_keys()[1]).encrypt(iv, seed, AAD + round_id.encode("ascii"))
+    if settings.DATA_ENCRYPTION_KEYS:
+        key_id = data_encryption.active_key_id()
+        payload = AESGCM(data_encryption.seed_key("road-crossing", key_id)).encrypt(
+            iv, seed, AAD + round_id.encode("ascii"))
+        encrypted = data_encryption.wrap_seed_ciphertext(key_id, payload)
+    else:
+        encrypted = AESGCM(_keys()[1]).encrypt(iv, seed, AAD + round_id.encode("ascii"))
     return commitment, receipt, encrypted, iv
 
 
 def decrypt_seed(round_record) -> bytes:
     if not round_record.encrypted_server_seed or not round_record.server_seed_iv:
         raise ValueError("Round seed is unavailable")
-    seed = AESGCM(_keys()[1]).decrypt(round_record.server_seed_iv, round_record.encrypted_server_seed,
-        AAD + round_record.id.encode("ascii"))
+    key_id, ciphertext = data_encryption.unwrap_seed_ciphertext(round_record.encrypted_server_seed)
+    aad = AAD + round_record.id.encode("ascii")
+    if key_id != "legacy":
+        seed = AESGCM(data_encryption.seed_key("road-crossing", key_id)).decrypt(
+            round_record.server_seed_iv, ciphertext, aad)
+    else:
+        seed = None
+        for key in data_encryption.legacy_seed_keys("road-crossing"):
+            try:
+                seed = AESGCM(key).decrypt(round_record.server_seed_iv, ciphertext, aad)
+                break
+            except InvalidTag:
+                continue
+        if seed is None:
+            raise InvalidTag
     if len(seed) != 32 or not hmac.compare_digest(hashlib.sha256(seed).hexdigest(),
             round_record.commitment_receipt.get("server_seed_hash", "")):
         raise ValueError("Round seed does not match commitment")

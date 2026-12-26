@@ -109,11 +109,14 @@ async def redis_now_ms(redis: Any) -> int:
     return int(seconds) * 1000 + int(microseconds) // 1000
 
 
-async def _subscribe(redis: Any, handler: EventHandler) -> None:
+async def _subscribe(redis: Any, handler: EventHandler,
+                     on_connected: EventHandler | None = None) -> None:
     while True:
         pubsub = redis.pubsub()
         try:
             await pubsub.subscribe(aviator_redis.EVENTS_CHANNEL)
+            if on_connected is not None:
+                await on_connected({"t": "subscriber_ready"})
             async for message in pubsub.listen():
                 if message.get("type") != "message":
                     continue
@@ -164,10 +167,14 @@ async def _new_betting_round(redis: Any, previous: dict[str, Any],
 async def _start_flight(redis: Any, current: dict[str, Any], now_ms: int,
                         lease_token: str, epoch: int) -> dict:
     round_id = int(current["round_id"])
-    start = await asyncio.to_thread(aviator_persistence.start_round_if_due, round_id)
+    start = await asyncio.to_thread(aviator_persistence.start_round_if_due, round_id, epoch)
     if not start.get("ok"):
         logger.warning("aviator.round.takeoff_wait round_id=%s reason=%s",
             round_id, start.get("reason"))
+        if start.get("reason") == "round_not_projected":
+            # A previous leader may have left Redis ahead of its durable row.
+            # Close that orphan by replacing it with a fresh committed round.
+            return await _new_betting_round(redis, current, lease_token, epoch)
         return current
     started_at_ms = int(start["started_at_ms"])
     crash_at = started_at_ms + int(aviator_fair.time_to_crash(float(current["crash_point"])) * 1000)
@@ -193,6 +200,8 @@ async def _process_phase(redis: Any, *, lease_token: str, epoch: int) -> float:
         if now_ms < ends:
             return (ends - now_ms) / 1000
         updated = await _start_flight(redis, current, now_ms, lease_token, epoch)
+        if updated.get("state") == "BETTING":
+            return max(0.0, (int(updated["ends_ts"]) - await redis_now_ms(redis)) / 1000)
         if updated.get("state") != "RUNNING":
             return 0.05
         crash_at = int(updated["crash_ts"])
@@ -206,7 +215,10 @@ async def _process_phase(redis: Any, *, lease_token: str, epoch: int) -> float:
         if now_ms < crash_at:
             return (crash_at - now_ms) / 1000
         if not await asyncio.to_thread(aviator_persistence.crash_round_in_postgres,
-                rid, crash_at):
+                rid, crash_at, epoch):
+            if not await asyncio.to_thread(aviator_persistence.engine_round_exists, rid, epoch):
+                opened = await _new_betting_round(redis, current, lease_token, epoch)
+                return max(0.0, (int(opened["ends_ts"]) - await redis_now_ms(redis)) / 1000)
             return 0.05
         result = await aviator_redis.crash_round(redis, rid, crash_at,
             lease_token=lease_token, epoch=epoch)
@@ -243,14 +255,26 @@ async def _renew_leader(redis: Any, token: str, lost: asyncio.Event) -> None:
 
 async def _lead_until_lost(redis: Any, token: str, epoch: int, lost: asyncio.Event) -> None:
     renewer = asyncio.create_task(_renew_leader(redis, token, lost), name="aviator-leader-lease")
-    writer = asyncio.create_task(consume_stream(redis, f"writer-{token[:12]}"),
+    writer = asyncio.create_task(consume_stream(redis, f"writer-{token[:12]}", epoch),
         name="aviator-history-writer")
     logger.info("startup.aviator_runtime commit=%s engine_mode=worker wallet_mode=%s projector_started=true engine_leader=true leader_epoch=%s",
         git_commit_hash(), settings.AVIATOR_WALLET_MODE, epoch)
     try:
-        await asyncio.to_thread(recover_stuck_bets)
+        await asyncio.to_thread(recover_stuck_bets, epoch)
     except Exception:
         logger.exception("Aviator startup stuck-bet recovery pass failed")
+    try:
+        current = await redis.hgetall(aviator_redis.ROUND_KEY)
+        current = {_bytes(key): value for key, value in current.items()}
+        if current and _bytes(current.get("state", "")) in {"BETTING", "RUNNING"}:
+            round_id = int(current.get("round_id", 0))
+            if round_id and not await asyncio.to_thread(
+                    aviator_persistence.engine_round_exists, round_id, epoch):
+                logger.warning("aviator.round_abandoned closing Redis-only round_id=%s", round_id)
+                await _new_betting_round(redis, current, token, epoch)
+    except Exception:
+        logger.exception("Aviator Redis snapshot recovery failed; relinquishing round authority")
+        lost.set()
     last_recovery = time.monotonic()
     try:
         while not lost.is_set():
@@ -269,7 +293,7 @@ async def _lead_until_lost(redis: Any, token: str, epoch: int, lost: asyncio.Eve
                 break
             if time.monotonic() - last_recovery >= 5.0:
                 try:
-                    await asyncio.to_thread(recover_stuck_bets)
+                    await asyncio.to_thread(recover_stuck_bets, epoch)
                 except Exception:
                     logger.exception("Aviator stuck-bet recovery pass failed")
                 last_recovery = time.monotonic()
@@ -316,10 +340,12 @@ async def run_aviator(redis: Any, handler: EventHandler) -> None:
     await run_aviator_with_mode(redis, handler, scheduler_enabled=True)
 
 
-async def run_aviator_with_mode(redis: Any, handler: EventHandler, *, scheduler_enabled: bool) -> None:
+async def run_aviator_with_mode(redis: Any, handler: EventHandler, *, scheduler_enabled: bool,
+                                on_connected: EventHandler | None = None) -> None:
     """Keep API event fan-out alive without starting a second scheduler."""
     await aviator_redis.preload_scripts(redis)
-    subscriber = asyncio.create_task(_subscribe(redis, handler), name="aviator-event-subscriber")
+    subscriber = asyncio.create_task(_subscribe(redis, handler, on_connected),
+        name="aviator-event-subscriber")
     try:
         if not scheduler_enabled:
             await asyncio.Future()

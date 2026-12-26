@@ -24,6 +24,11 @@ pytestmark = pytest.mark.skipif(not os.getenv("TEST_DATABASE_URL"),
     reason="Set TEST_DATABASE_URL to a migrated disposable PostgreSQL database")
 
 
+def _engine_epoch(factory):
+    with factory() as db:
+        return int(db.get(AviatorEngineEpoch, 1).epoch)
+
+
 @pytest.fixture
 def main_wallet_player(monkeypatch):
     from conftest import test_engine
@@ -98,7 +103,7 @@ def _finish_without_event_loop(coroutine):
 
 
 def test_http_state_and_websocket_snapshot_use_main_cash_without_any_bet(main_wallet_player, monkeypatch):
-    factory, user_id, _rid = main_wallet_player
+    factory, user_id, rid = main_wallet_player
     from types import SimpleNamespace
 
     with factory.begin() as db:
@@ -107,15 +112,15 @@ def test_http_state_and_websocket_snapshot_use_main_cash_without_any_bet(main_wa
         assert db.query(AviatorBet).filter_by(user_id=user_id).count() == 0
         assert db.get(AviatorRedisWallet, user_id) is None
 
-    async def redis_snapshot(_redis, _user_id):
-        return {"phase": "waiting", "rid": 12, "balance": 500.0,
-            "mine": [], "wagering_enabled": True}
+    async def public_snapshot(_redis):
+        return {"t": "state", "phase": "waiting", "rid": rid,
+            "wagering_enabled": True, "mine": []}
 
     async def should_not_initialize_legacy_wallet(*_args):
         raise AssertionError("state reads must not initialize a legacy Aviator wallet")
 
     monkeypatch.setattr(aviator_games.asyncio, "to_thread", _inline_to_thread)
-    monkeypatch.setattr(aviator_games, "_redis_personal_state", redis_snapshot)
+    monkeypatch.setattr(aviator_games, "_public_redis_state", public_snapshot)
     monkeypatch.setattr(aviator_games, "_auto_settings_msg", lambda _user_id: [])
     monkeypatch.setattr(aviator_games.settings, "AVIATOR_WALLET_MODE", "legacy")
     monkeypatch.setattr(aviator_games.aviator_persistence, "ensure_redis_wallet", should_not_initialize_legacy_wallet)
@@ -136,7 +141,7 @@ def test_http_state_and_websocket_snapshot_use_main_cash_without_any_bet(main_wa
     with factory.begin() as db:
         db.add(AviatorRedisWallet(user_id=user_id, balance_minor=50000,
             created_at=datetime.utcnow(), updated_at=datetime.utcnow()))
-        legacy_bet = AviatorBet(user_id=user_id, round_id=_rid + 1, panel=1,
+        legacy_bet = AviatorBet(user_id=user_id, round_id=rid + 1, panel=1,
             amount=Decimal("500.00"), payout=Decimal("0.00"), auto_bet=False,
             status="queued", wallet_mode="legacy", created_at=datetime.utcnow())
         db.add(legacy_bet)
@@ -325,12 +330,13 @@ def test_bet_at_takeoff_races_on_the_locked_round_and_never_debits_without_activ
         row = db.get(AviatorRedisRound, round_id)
         row.betting_ends_at_ms = int(time.time() * 1000) + 200
     time.sleep(0.25)
+    epoch = _engine_epoch(factory)
     payload = {"t": "bet", "round_id": round_id, "slot": 2, "amount": "100", "idempotency_key": _key()}
     with ThreadPoolExecutor(max_workers=2) as pool:
         barrier = threading.Barrier(2)
         def start():
             barrier.wait()
-            return aviator_persistence.start_round_if_due(round_id)
+            return aviator_persistence.start_round_if_due(round_id, epoch)
         def bet():
             barrier.wait()
             return aviator_games._main_bet_cancel_transaction(user_id, payload)
@@ -372,16 +378,15 @@ def test_engine_crash_settlement_then_projected_replay_preserves_wallet_outcome(
         row = db.get(AviatorRedisRound, round_id)
         row.state = "RUNNING"
         row.started_at_ms = crashed_at_ms - 1000
-    assert aviator_persistence.crash_round_in_postgres(round_id, crashed_at_ms)
-    with factory() as db:
-        epoch = db.get(AviatorEngineEpoch, 1).epoch
+    epoch = _engine_epoch(factory)
+    assert aviator_persistence.crash_round_in_postgres(round_id, crashed_at_ms, epoch)
     event = json.dumps({"op": "crash", "event_id": "phase2-crash-replay-" + _key(),
         "epoch": epoch, "rid": round_id, "server_seed": "private", "server_seed_hash": "a" * 64,
         "client_seed": "test", "crash_point": 2.0,
         "crashed_at_ms": crashed_at_ms})
     event_id = json.loads(event)["event_id"]
-    first = aviator_persistence._persist_batch([("1900000000000-0", event)])
-    replay = aviator_persistence._persist_batch([("1900000000000-0", event)])
+    first = aviator_persistence._persist_batch([("1900000000000-0", event)], epoch)
+    replay = aviator_persistence._persist_batch([("1900000000000-0", event)], epoch)
     assert first["projected"] == 1 and replay["duplicate"] == 1
     with factory() as db:
         bets = db.query(AviatorBet).filter(AviatorBet.user_id == user_id).order_by(
@@ -510,7 +515,7 @@ async def test_engine_restart_crashes_expired_round_once_and_projects_main_bet_l
         assert len(crash_events) == 1
         stream_id = events[-1][0]
         raw_event = json.dumps(crash_events[0])
-        first = aviator_persistence._persist_batch([(stream_id, raw_event)])
+        first = aviator_persistence._persist_batch([(stream_id, raw_event)], durable_epoch)
 
         # A second leader invocation after the restart sees CRASHED and does not emit another settlement.
         await aviator_engine._process_phase(redis, lease_token=f"{token}:{durable_epoch}",
@@ -518,7 +523,7 @@ async def test_engine_restart_crashes_expired_round_once_and_projects_main_bet_l
         all_events = await redis.xrange(aviator_persistence.STREAM_KEY)
         assert sum(json.loads(fields["event"]).get("op") == "crash"
             for _, fields in all_events) == 1
-        replay = aviator_persistence._persist_batch([(stream_id, raw_event)])
+        replay = aviator_persistence._persist_batch([(stream_id, raw_event)], durable_epoch)
         assert first["projected"] == 1 and replay["duplicate"] == 1
         with factory() as db:
             bets = db.query(AviatorBet).filter(AviatorBet.user_id == user_id).order_by(

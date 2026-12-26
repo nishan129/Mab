@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import select
 
 from app.models.aviator import AviatorAction, AviatorBet
-from app.models.aviator_redis import AviatorRedisRound
+from app.models.aviator_redis import AviatorEngineEpoch, AviatorRedisRound
 from app.models.user import User
 from app.models.wallet import Wallet, WalletEntryType, WalletLedger
 from app.services import aviator_persistence
@@ -63,6 +63,11 @@ def _stuck_queued_bet(factory, user_id, round_id):
     return bet_id
 
 
+def _engine_epoch(factory):
+    with factory() as db:
+        return int(db.get(AviatorEngineEpoch, 1).epoch)
+
+
 def test_stuck_queued_bet_recovery_refunds_once_with_reason(recovery_player, monkeypatch, caplog):
     from conftest import test_engine
     from sqlalchemy.orm import sessionmaker
@@ -72,7 +77,8 @@ def test_stuck_queued_bet_recovery_refunds_once_with_reason(recovery_player, mon
     bet_id = _stuck_queued_bet(factory, user_id, round_id)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(lambda _: aviator_persistence.recover_stuck_bets(), range(2)))
+        epoch = _engine_epoch(factory)
+        results = list(pool.map(lambda _: aviator_persistence.recover_stuck_bets(epoch), range(2)))
     assert sum(result["refunded"] for result in results) == 1
     with factory() as db:
         bet = db.get(AviatorBet, bet_id)
@@ -114,7 +120,7 @@ def test_finished_active_bet_recovery_marks_lost_without_credit(recovery_player,
         WalletLedgerService.debit(db, wallet.id, "cash_balance", bet.amount,
             WalletEntryType.AVIATOR_BET_DEBIT.value, f"active-recovery-debit-{bet.id}",
             "AVIATOR_BET", str(bet.id))
-    assert aviator_persistence.recover_stuck_bets()["lost"] == 1
+    assert aviator_persistence.recover_stuck_bets(_engine_epoch(factory))["lost"] == 1
     with factory() as db:
         bet = db.get(AviatorBet, bet_id)
         wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()
@@ -141,8 +147,9 @@ def test_active_bet_on_round_cancelled_before_takeoff_is_refunded_once(recovery_
         WalletLedgerService.debit(db, wallet.id, "cash_balance", bet.amount,
             WalletEntryType.AVIATOR_BET_DEBIT.value, f"void-recovery-debit-{bet.id}",
             "AVIATOR_BET", str(bet.id))
-    assert aviator_persistence.recover_stuck_bets()["refunded"] == 1
-    assert aviator_persistence.recover_stuck_bets()["refunded"] == 0
+    epoch = _engine_epoch(factory)
+    assert aviator_persistence.recover_stuck_bets(epoch)["refunded"] == 1
+    assert aviator_persistence.recover_stuck_bets(epoch)["refunded"] == 0
     with factory() as db:
         bet = db.get(AviatorBet, bet_id)
         wallet = db.execute(select(Wallet).where(Wallet.user_id == user_id)).scalars().one()

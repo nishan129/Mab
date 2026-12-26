@@ -9,9 +9,6 @@ import {
   SlidersHorizontal, Trophy, UserRound, Wallet, X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { Navbar } from './Navbar';
-import { BottomNav } from './BottomNav';
-import { Footer } from './Footer';
 import './site.css';
 
 const year = new Date().getFullYear();
@@ -132,10 +129,10 @@ function SiteFooter() {
 export function SiteFrame({ children, ageGate }: { children: ReactNode; ageGate: ReactNode }) {
   const pathname = usePathname();
   const route = pathname.toLowerCase().replace(/\/+$/, '') || '/';
-  // Keep the original shell and inherited tokens on every protected game surface.
+  // Game content keeps its existing theme while sharing the site's navigation.
   if (['/cricket','/lottery','/aviator','/mini-roulette','/road-crossing'].includes(route)) {
-    return <>{ageGate}<div className="flex flex-col min-h-screen bg-[var(--casino-bg)] text-gray-100 selection:bg-amber-500 selection:text-black">
-      <Navbar /><main className="flex-grow">{children}</main><Footer /><BottomNav />
+    return <><div className="cx-game-age">{ageGate}</div><div className="cx-game-shell flex flex-col bg-[var(--casino-bg)] text-gray-100 selection:bg-amber-500 selection:text-black">
+      <Navigation key={route} /><main className="cx-game-main">{children}</main><MobileNav />
     </div></>;
   }
   const lobby = ['/', '/games', '/mobileallgame'].includes(route);

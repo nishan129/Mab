@@ -11,14 +11,14 @@ flowchart LR
   API2 <-->|Redis Pub/Sub| Redis
   API1 --> PG[(PostgreSQL)]
   API2 --> PG
-  LW[Lottery worker replicas] -->|Postgres advisory leader lock| PG
-  CW[Cricket worker replicas] -->|Postgres advisory leader lock| PG
+  LW[Lottery worker replicas] -->|Redis lease and DB fence| Redis
   LW --> PG
+  CW[Cricket worker replicas] -->|Postgres advisory leader lock| PG
   CW --> PG
   CW --> Provider[CricAPI]
 ```
 
-Run at least one replica of each worker. Replicas contend for separate PostgreSQL session advisory locks; only the holder performs scheduled work. The lock is released automatically if its process or database connection dies, and contenders retry every second. Settlement still uses row locks and `skip_locked` as the second line of protection. Workers use a separate connection for the leadership lock and short-lived sessions for work.
+Run at least one replica of each worker. Lottery worker replicas contend for a renewable Redis lease and advance a durable PostgreSQL fencing epoch; every state-changing transaction locks and checks that epoch. Cricket worker replicas use PostgreSQL session advisory locks and the same durable epoch checks. Settlement uses row locks and `skip_locked` as additional protection.
 
 ## Start the processes
 
@@ -76,9 +76,9 @@ Budget database connections across **all** API and worker processes: each proces
 
 ## Caching and consistency
 
-- Current lottery period responses are cached for one second per game ID.
+- Current lottery period snapshots are shared through Redis and written by the elected Lottery worker. API reads do not create or settle periods; they use a read-only PostgreSQL fallback when the snapshot is unavailable.
 - Lottery history is cached for three seconds by game ID and requested limit.
-- `tick` invalidates current-period and history entries for periods it creates or settles. Redis provides cross-process invalidation; without Redis, the API uses process-local caches with the same short TTL.
+- The Lottery worker refreshes current-period snapshots on creation, sealing, and settlement. History and trend retain their short shared cache behavior.
 - Elo ratings are serialized into Redis when available and rebuilt on cache cold start or when sync detects a changed completed match. In-memory caching is the development fallback.
 - Per-user data is not cached.
 - If no period exists yet for the current window, the read endpoint returns a 503 `ERR_PERIOD_NOT_READY`. Start the lottery worker before routing viewer traffic.

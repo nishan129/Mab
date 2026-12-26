@@ -291,6 +291,9 @@ def test_cancel_before_deadline_refunds_once_and_after_takeoff_is_rejected(aviat
 
 def test_cancel_and_engine_takeoff_race_never_refunds_after_deadline(aviator_action_db):
     factory, user_id, rid = aviator_action_db
+    from app.models.aviator_redis import AviatorEngineEpoch
+    with factory() as db:
+        engine_epoch = db.get(AviatorEngineEpoch, 1).epoch
     bet = aviator_games._act(user_id, {"t": "bet", "round_id": rid, "slot": 1, "amount": "100",
         "idempotency_key": _key()})
     with factory.begin() as db:
@@ -301,7 +304,7 @@ def test_cancel_and_engine_takeoff_race_never_refunds_after_deadline(aviator_act
     def start_flight():
         barrier.wait()
         time.sleep(0.2)
-        return aviator_games.aviator_persistence.start_round_if_due(rid)
+        return aviator_games.aviator_persistence.start_round_if_due(rid, engine_epoch)
 
     def cancel_bet():
         barrier.wait()

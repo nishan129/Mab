@@ -22,12 +22,12 @@ def upgrade() -> None:
     account_col = next((c for c in inspector.get_columns("payout_methods") if c["name"] == "account_number"), None)
     if account_col and getattr(account_col["type"], "length", None) != 255:
         op.alter_column("payout_methods", "account_number", existing_type=account_col["type"], type_=sa.String(255), existing_nullable=True)
-    # Encrypt legacy plaintext bank numbers during rollout; migration and app
-    # must use the same stable WITHDRAWAL_ENCRYPTION_KEY / SECRET_KEY.
+    # Encrypt legacy plaintext bank numbers during rollout. Preserve legacy keys
+    # in DATA_ENCRYPTION_KEYS while any existing ciphertext still uses them.
     from app.services.wallet_service import WalletService
     payout_rows = bind.execute(sa.text("SELECT id, account_number FROM payout_methods WHERE account_number IS NOT NULL")).all()
     for payout_id, account_number in payout_rows:
-        if not account_number.startswith("enc:v1:"):
+        if not account_number.startswith(("enc:v1:", "enc:v2:")):
             bind.execute(sa.text("UPDATE payout_methods SET account_number = :value WHERE id = :id"),
                          {"value": WalletService._encrypt_account(account_number), "id": payout_id})
     withdrawal_cols = {c["name"] for c in inspector.get_columns("withdrawal_orders")}
@@ -72,7 +72,7 @@ def downgrade() -> None:
     payout_cols = {c["name"] for c in sa.inspect(bind).get_columns("payout_methods")}
     payout_rows = bind.execute(sa.text("SELECT id, account_number FROM payout_methods WHERE account_number IS NOT NULL")).all()
     for payout_id, account_number in payout_rows:
-        if account_number.startswith("enc:v1:"):
+        if account_number.startswith(("enc:v1:", "enc:v2:")):
             bind.execute(sa.text("UPDATE payout_methods SET account_number = :value WHERE id = :id"),
                          {"value": WalletService.decrypt_account(account_number), "id": payout_id})
     if "bank_name" in payout_cols:

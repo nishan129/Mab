@@ -18,7 +18,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, ROUND_DOWN, localc
 
 from fastapi import APIRouter, Body, Depends, Query, WebSocket, WebSocketDisconnect, HTTPException
 from jose import jwt
-from sqlalchemy import func, select, update
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
@@ -112,6 +112,7 @@ if not (0 <= HOUSE_EDGE < 1) or GROWTH <= 0 or not (0 < WAIT_MIN_SECONDS <= WAIT
 _scheduler_task: asyncio.Task | None = None
 _fanout_task: asyncio.Task | None = None
 _connections: dict[WebSocket, int] = {}
+_connect_db_reads = asyncio.Semaphore(settings.AVIATOR_CONNECT_DB_READ_CONCURRENCY)
 _rate_lock = threading.Lock()
 _rate_windows: dict[tuple[int, str], deque[float]] = defaultdict(deque)
 _state = {
@@ -437,10 +438,7 @@ async def _broadcast(message: dict):
         for ws, uid in list(_connections.items())))
 
 
-async def _redis_personal_state(redis, user_id: int) -> dict:
-    # Redis wallet balances are legacy state and are never part of a player snapshot.
-    snapshot = await aviator_redis.round_snapshot(redis, user_id)
-    now_ms = await aviator_engine.redis_now_ms(redis)
+def _round_state_message(snapshot: dict, now_ms: int) -> dict:
     state = str(snapshot.get("state", "BOOTING")).upper()
     start_ms = int(snapshot.get("start_ts", 0))
     ends_ms = int(snapshot.get("ends_ts", 0)) if state == "BETTING" else 0
@@ -449,14 +447,9 @@ async def _redis_personal_state(redis, user_id: int) -> dict:
         crashed_ms = int(snapshot.get("crashed_ts", now_ms))
         remaining = max(0.0, (crashed_ms + int(CRASH_DISPLAY_SECONDS * 1000) - now_ms) / 1000)
         ends_ms = crashed_ms + int(CRASH_DISPLAY_SECONDS * 1000)
-    mine = [{"id": bet.get("bet_id"), "panel": int(bet["panel"]),
-        "round_id": int(bet["round_id"]), "amount": int(bet.get("amount_minor", 0)) / 100,
-        "auto_cashout": (int(bet["auto_cashout_minor"]) / 100
-            if bet.get("auto_cashout_minor") is not None else None),
-        "cashout_multiplier": bet.get("cashout_multiplier"),
-        "payout": int(bet.get("payout_minor", 0)) / 100, "status": bet.get("status")}
-        for bet in snapshot.get("bets", [])]
-    full = {"t": "state", **round_fields(int(snapshot.get("round_id", 0)), state),
+    cutoff = betting_cutoff_ms(state, ends_ms)
+    return {"t": "state", **round_fields(int(snapshot.get("round_id", 0)), state),
+        "betting_closes_at_ms": cutoff,
         "growth": aviator_fair.AVIATOR_GROWTH_RATE,
         "k": aviator_fair.AVIATOR_GROWTH_RATE, "wait": settings.AVIATOR_BETTING_SECONDS,
         "countdown": remaining,
@@ -465,27 +458,97 @@ async def _redis_personal_state(redis, user_id: int) -> dict:
         "elapsed": max(0.0, (now_ms - start_ms) / 1000) if state == "RUNNING" else 0,
         "server_time": now_ms / 1000, "ts": start_ms, "online": len(_connections),
         # Redis alone can supply a guest display, never permission to wager.
-        "wagering_enabled": False, "betting_closes_at_ms": 0,
+        "wagering_enabled": state == "BETTING" and now_ms < cutoff,
         "min_bet": float(MIN_BET), "max_bet": float(MAX_BET),
         "history": snapshot.get("history", []),
         "server_seed_hash": snapshot.get("server_seed_hash"), "client_seed": snapshot.get("client_seed"),
         "nonce": snapshot.get("nonce"),
         **_public_round_reveal(state, snapshot),
-        "mine": mine, "auto_bets": [],
-        "balance": None, "list": [], "count": 0,
-        "target": 0, "total": 0, "bots": [], "bot_count": 0, "bots_label": "Simulated players"}
+        "list": [], "count": 0, "target": 0, "total": 0,
+        "bots": [], "bot_count": 0, "bots_label": "Simulated players"}
+
+
+async def _public_redis_state(redis) -> dict:
+    snapshot = await aviator_redis.round_snapshot(redis, 0)
+    now_ms = await aviator_engine.redis_now_ms(redis)
+    return _round_state_message(snapshot, now_ms)
+
+
+async def _redis_personal_state(redis, user_id: int) -> dict:
+    # Guest bet display is Redis-backed and never includes wagering permission.
+    snapshot = await aviator_redis.round_snapshot(redis, user_id)
+    now_ms = await aviator_engine.redis_now_ms(redis)
+    full = _round_state_message(snapshot, now_ms)
+    full["mine"] = [{"id": bet.get("bet_id"), "panel": int(bet["panel"]),
+        "round_id": int(bet["round_id"]), "amount": int(bet.get("amount_minor", 0)) / 100,
+        "auto_cashout": (int(bet["auto_cashout_minor"]) / 100
+            if bet.get("auto_cashout_minor") is not None else None),
+        "cashout_multiplier": bet.get("cashout_multiplier"),
+        "payout": int(bet.get("payout_minor", 0)) / 100, "status": bet.get("status")}
+        for bet in snapshot.get("bets", [])]
+    full.pop("wallet_mode", None)
+    full["wagering_enabled"] = False
+    full["betting_closes_at_ms"] = 0
     return full
 
 
 async def _personal_state_for_user(redis, user_id: int) -> dict:
     if user_id > 0:
-        # Never splice a Redis phase, event or timing into a different PG round.
-        return await asyncio.to_thread(_postgres_personal_state, user_id)
+        if redis is None:
+            return await asyncio.to_thread(_postgres_personal_state, user_id)
+        public = await _public_redis_state(redis)
+        return await asyncio.to_thread(_postgres_personal_data, user_id, public)
     snapshot = await _redis_personal_state(redis, user_id)
     snapshot.pop("balance", None)
     snapshot["mine"] = []
     snapshot["wagering_enabled"] = False
     return snapshot
+
+
+def _personal_bet_row(bet: AviatorBet) -> dict:
+    return {"id": bet.id, "panel": bet.panel, "round_id": bet.round_id,
+        "amount": float(bet.amount),
+        "auto_cashout": float(bet.auto_cashout) if bet.auto_cashout is not None else None,
+        "cashout_multiplier": float(bet.cashout_multiplier) if bet.cashout_multiplier is not None else None,
+        "payout": float(bet.payout), "status": bet.status, "auto_bet": bet.auto_bet}
+
+
+def _postgres_personal_data(user_id: int, public: dict) -> dict:
+    """Read one user's wallet and current/next-round bets in one connection query."""
+    rid = int(public.get("rid", 0))
+    bet_filter = and_(AviatorBet.user_id == user_id, AviatorBet.wallet_mode == "main",
+        AviatorBet.status.notin_(("queued", "pending")),
+        AviatorBet.round_id.in_((rid, rid + 1)))
+    with SessionLocal() as db:
+        rows = db.execute(select(Wallet.cash_balance, AviatorBet)
+            .select_from(Wallet).outerjoin(AviatorBet, bet_filter)
+            .where(Wallet.user_id == user_id)
+            .order_by(AviatorBet.round_id, AviatorBet.panel)).all()
+    if not rows:
+        raise ValueError("A Main Balance wallet is required to use Aviator.")
+    return {**public, "balance": float(rows[0][0]), "mine": [
+        _personal_bet_row(row[1]) for row in rows if row[1] is not None],
+        "auto_bets": [], "wallet_mode": "main"}
+
+
+def _batch_personal_data(user_ids: set[int], public: dict) -> dict[int, dict]:
+    """Fetch all locally connected users' round bets with one SQL query."""
+    if not user_ids:
+        return {}
+    rid = int(public.get("rid", 0))
+    with SessionLocal() as db:
+        rows = db.execute(select(AviatorBet, Wallet.cash_balance)
+            .join(Wallet, Wallet.user_id == AviatorBet.user_id)
+            .where(AviatorBet.user_id.in_(user_ids), AviatorBet.wallet_mode == "main",
+                AviatorBet.status.notin_(("queued", "pending")),
+                AviatorBet.round_id.in_((rid, rid + 1)))
+            .order_by(AviatorBet.user_id, AviatorBet.round_id, AviatorBet.panel)).all()
+    grouped: dict[int, dict] = {}
+    for bet, balance in rows:
+        item = grouped.setdefault(int(bet.user_id), {**public, "balance": float(balance),
+            "mine": [], "auto_bets": [], "wallet_mode": "main"})
+        item["mine"].append(_personal_bet_row(bet))
+    return grouped
 
 
 def _postgres_personal_state(user_id: int | None) -> dict:
@@ -1159,14 +1222,40 @@ async def _push_bets_event():
     await ws_manager.broadcast_json({"code": "AVIATOR_BETS", "data": await asyncio.to_thread(_bets_msg)})
 
 
+async def _sync_local_bet_states(public: dict) -> None:
+    """Fetch one batched personal snapshot for locally connected users with bets."""
+    user_ids = {uid for uid in _connections.values() if uid > 0}
+    states = await asyncio.to_thread(_batch_personal_data, user_ids, public)
+    for user_id, personal in states.items():
+        await asyncio.gather(*(_send(ws, personal) for ws, uid in list(_connections.items())
+            if uid == user_id))
+
+
+async def _resync_aviator_clients(_event: dict | None = None) -> None:
+    """Reload the Redis round snapshot after a successful Pub/Sub subscription."""
+    redis = ws_manager._redis
+    if redis is None:
+        return
+    public = await _public_redis_state(redis)
+    _remember_round(public)
+    await _broadcast(public)
+    await _sync_local_bet_states(public)
+
+
 async def _aviator_fanout_event(event: dict):
     event_type = event.get("t")
     if event_type in {"betting", "start", "crash"}:
-        # Redis only wakes the subscriber. Read the committed clock and phase once
-        # per boundary, even if the notification was delayed across a transition.
-        snapshot = await asyncio.to_thread(_state_msg)
+        redis = ws_manager._redis
+        if redis is None:
+            snapshot = await asyncio.to_thread(_state_msg)
+        else:
+            # One public Redis snapshot per transition; personal rows are batched
+            # for connected users with bets rather than queried per socket.
+            snapshot = await _public_redis_state(redis)
         _remember_round(snapshot)
         await _broadcast(snapshot)
+        if redis is not None:
+            await _sync_local_bet_states(snapshot)
         if event.get("rid") != snapshot["rid"] or not snapshot["rid"]:
             return
         if event_type == "betting" and snapshot["phase"] == "waiting":
@@ -1188,7 +1277,9 @@ async def _aviator_fanout_event(event: dict):
         if event_type == "wallet_repair":
             await _push_wallet_updates([actor_id], main_mode=True)
         redis = ws_manager._redis
-        if redis is not None:
+        # Per-bet promote/settle notifications are followed by their shared
+        # start/crash transition, which performs one batched refresh.
+        if redis is not None and event_type not in {"promote", "settle"}:
             try:
                 personal = await _personal_state_for_user(redis, actor_id)
                 await asyncio.gather(*(_send(ws, personal) for ws, uid in list(_connections.items())
@@ -1211,7 +1302,7 @@ async def event_fanout_loop():
             if redis is None:
                 raise RuntimeError("Aviator requires the configured Redis connection")
             await aviator_engine.run_aviator_with_mode(redis, _aviator_fanout_event,
-                scheduler_enabled=False)
+                scheduler_enabled=False, on_connected=_resync_aviator_clients)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -1707,30 +1798,32 @@ async def aviator_ws(ws: WebSocket, ticket: str | None = None):
         await ws.close(code=4401, reason="ticket_required")
         return
     try:
-        user_id, rejection = await asyncio.to_thread(_authorize_websocket, ticket)
-        if rejection == "invalid_ticket":
-            await ws.close(code=4401, reason="invalid_ticket")
-            return
-        if rejection:
-            await ws.send_json({"t": "err", "event": "error", "msg": "Your account is not eligible to connect."})
-            await ws.close(code=4403 if rejection.startswith("compliance") else 4401, reason=rejection[:120])
-            return
-        guest = await asyncio.to_thread(_user_is_guest, user_id)
-        if guest:
-            user_id = -abs(user_id)
-        redis = ws_manager._redis
-        if not guest and await asyncio.to_thread(_main_wallet_balance, user_id) is None:
-            await ws.close(code=4403, reason="main_wallet_required")
-            return
-        if redis is None:
-            full_state = await asyncio.to_thread(_postgres_personal_state, user_id)
-        else:
-            try:
-                full_state = await _personal_state_for_user(redis, user_id)
-            except Exception:
-                logger.exception("Aviator socket Redis snapshot failed; using the Postgres projection")
+        async with _connect_db_reads:
+            user_id, rejection = await asyncio.to_thread(_authorize_websocket, ticket)
+            if rejection == "invalid_ticket":
+                await ws.close(code=4401, reason="invalid_ticket")
+                return
+            if rejection:
+                await ws.send_json({"t": "err", "event": "error", "msg": "Your account is not eligible to connect."})
+                await ws.close(code=4403 if rejection.startswith("compliance") else 4401, reason=rejection[:120])
+                return
+            guest = await asyncio.to_thread(_user_is_guest, user_id)
+            if guest:
+                user_id = -abs(user_id)
+            redis = ws_manager._redis
+            if not guest and await asyncio.to_thread(_main_wallet_balance, user_id) is None:
+                await ws.close(code=4403, reason="main_wallet_required")
+                return
+            if redis is None:
                 full_state = await asyncio.to_thread(_postgres_personal_state, user_id)
-        _remember_round(full_state)
+            else:
+                try:
+                    full_state = await _personal_state_for_user(redis, user_id)
+                except Exception:
+                    logger.exception("Aviator socket snapshot failed")
+                    await ws.close(code=1013, reason="state_unavailable")
+                    return
+            _remember_round(full_state)
     except Exception:
         logger.exception("Aviator state unavailable on socket connect")
         await ws.close(code=1013, reason="state_unavailable")

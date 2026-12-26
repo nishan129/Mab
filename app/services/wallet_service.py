@@ -4,7 +4,7 @@ import math
 import re
 import hashlib
 import base64
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 from decimal import Decimal
 from datetime import datetime, timedelta
 from typing import List, Dict, Any, Optional
@@ -33,6 +33,7 @@ from app.core.compliance_guard import compliance_guard
 from app.config import settings
 from app.services.idempotency_service import execute_wallet_command
 from app.services.wallet_ledger_service import WalletLedgerService, money
+from app.services import data_encryption
 
 QR_CODES_DIR = Path(__file__).resolve().parents[2] / "Qr Codes"
 
@@ -65,18 +66,30 @@ class WalletService:
     def _encrypt_account(value: Optional[str]) -> Optional[str]:
         if not value:
             return value
-        if value.startswith("enc:v1:"):
+        if value.startswith(("enc:v1:", "enc:v2:")):
             return value
+        if settings.DATA_ENCRYPTION_KEYS:
+            key_id = data_encryption.active_key_id()
+            key = data_encryption.payout_key(key_id)
+            return f"enc:v2:{key_id}:" + Fernet(key).encrypt(value.encode()).decode()
         key = WalletService._payout_encryption_key()
         return "enc:v1:" + Fernet(key).encrypt(value.encode()).decode()
 
     @staticmethod
     def decrypt_account(value: Optional[str]) -> Optional[str]:
-        if not value or not value.startswith("enc:v1:"):
+        if not value or not value.startswith(("enc:v1:", "enc:v2:")):
             return value  # Legacy rows are readable and are encrypted on next edit.
-        key = WalletService._payout_encryption_key()
         try:
-            return Fernet(key).decrypt(value[7:].encode()).decode()
+            if value.startswith("enc:v2:"):
+                _, _, key_id, token = value.split(":", 3)
+                return Fernet(data_encryption.payout_key(key_id)).decrypt(token.encode()).decode()
+            token = value[7:].encode()
+            for key in data_encryption.payout_decryption_keys():
+                try:
+                    return Fernet(key).decrypt(token).decode()
+                except InvalidToken:
+                    continue
+            raise ValueError("No configured key can decrypt legacy payout account")
         except Exception:
             raise AppException(status=500, message="Stored payout account could not be decrypted", message_code="ERR_PAYOUT_DATA")
 

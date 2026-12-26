@@ -1,3 +1,13 @@
+x-aviator-app: &aviator-app
+  build: .
+  image: sat-aviator:local
+  environment: &aviator-environment
+    SECRET_KEY: local-aviator-compose-key-change-me
+    DATABASE_URL: postgresql+psycopg://sat:aviator-local-only@postgres:5432/sat
+    REDIS_URL: redis://redis:6379/0
+    ENVIRONMENT: development
+    AVIATOR_WALLET_MODE: main
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -6,7 +16,7 @@ services:
       POSTGRES_USER: sat
       POSTGRES_PASSWORD: aviator-local-only
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - aviator_postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -14,11 +24,10 @@ services:
       interval: 3s
       timeout: 3s
       retries: 20
+
   redis:
     image: redis:7-alpine
     command: ["redis-server", "--appendonly", "yes"]
-    ports:
-      - "6379:6379"
     volumes:
       - aviator_redis_data:/data
     healthcheck:
@@ -26,6 +35,60 @@ services:
       interval: 3s
       timeout: 3s
       retries: 20
+
+  migrate:
+    <<: *aviator-app
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api-1:
+    <<: *aviator-app
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "10000"]
+    environment:
+      <<: *aviator-environment
+      AVIATOR_ENGINE_MODE: api
+    ports:
+      - "8001:10000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  api-2:
+    <<: *aviator-app
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "10000"]
+    environment:
+      <<: *aviator-environment
+      AVIATOR_ENGINE_MODE: api
+    ports:
+      - "8002:10000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  engine:
+    <<: *aviator-app
+    command: ["python", "-m", "app.workers.aviator_worker"]
+    environment:
+      <<: *aviator-environment
+      AVIATOR_ENGINE_MODE: worker
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
 
 volumes:
   aviator_postgres_data:
