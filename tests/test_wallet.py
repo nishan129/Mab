@@ -1,14 +1,13 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 
-from app.models.lottery import LotteryPeriod
 from app.services.lottery_service import LotteryService
 from app.models.wallet import WalletLedger
 from app.services.wallet_ledger_service import WalletLedgerService
 
 
-def test_lottery_bets_apply_deposit_turnover(client, db_session):
+def test_lottery_bets_apply_deposit_turnover(client, db_session, admin_login_payload):
     # Register a player and deposit funds.
     client.post("/api/account/register", json={"phone": "919111222333", "pwd": "pwd123password", "age": 22})
     login_res = client.post("/api/account/phone/login", json={"phone": "919111222333", "pwd": "pwd123password"})
@@ -32,7 +31,7 @@ def test_lottery_bets_apply_deposit_turnover(client, db_session):
     utr_res = client.post("/api/pay/add/utr", headers=headers, json={"orderId": order_id, "utr": "432198765432"})
     assert utr_res.status_code == 200
     assert utr_res.json()["status"] == 200
-    admin_login = client.post("/api/account/phone/login", json={"phone": "919999999999", "pwd": "AdminPassword123!"})
+    admin_login = client.post("/api/account/phone/login", json=admin_login_payload)
     admin_headers = {"Token": admin_login.json()["data"]["acv"]}
     approval = client.post(
         "/api/admin/deposits/verify-utr",
@@ -52,15 +51,13 @@ def test_lottery_bets_apply_deposit_turnover(client, db_session):
 
     # Use real WinGo bets, covering red and green so the settled round pays at
     # least one winning selection while all ₹500 of turnover is recorded.
-    LotteryService.tick(db_session)
-    period_res = client.get("/api/v1/lottery/current-period", params={"gameType": "wingo_1min"})
-    issue_number = period_res.json()["data"]["issueNumber"]
-    period = db_session.execute(
-        select(LotteryPeriod).where(LotteryPeriod.game_type == "wingo_1min", LotteryPeriod.issue_number == issue_number)
-    ).scalars().one()
-    period.start_time = datetime.utcnow() - timedelta(minutes=1)
-    period.end_time = datetime.utcnow() + timedelta(minutes=2)
+    now = datetime.now(timezone.utc)
+    # Use a controlled round so the real scheduler cannot seal it at a minute boundary.
+    period = LotteryService._new_period(db_session, "wingo_1min", int(now.timestamp()))
+    period.start_time = now.replace(tzinfo=None) - timedelta(minutes=1)
+    period.end_time = now.replace(tzinfo=None) + timedelta(minutes=2)
     db_session.commit()
+    issue_number = period.issue_number
     for color in ("RED", "GREEN"):
         bet_res = client.post(
             "/api/v1/lottery/bet",

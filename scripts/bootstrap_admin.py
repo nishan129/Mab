@@ -6,7 +6,6 @@ Run from the project root with the configured DATABASE_URL:
 from __future__ import annotations
 
 import getpass
-import re
 import sys
 from pathlib import Path
 
@@ -14,21 +13,30 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from sqlalchemy import select
 
+from app.core.password_policy import validate_new_password
 from app.core.security import get_password_hash
 from app.database import SessionLocal
+from app.core.exceptions import BadRequestException
 from app.models.user import User, UserCredential
 from app.models.wallet import Wallet
+from app.services.auth_service import AuthService
 
 
 def main() -> int:
-    phone = re.sub(r"\D", "", input("Admin mobile number (include country code): ").strip())
-    if not 10 <= len(phone) <= 15:
+    try:
+        phone = AuthService._normalize_phone(input("Admin mobile number (include country code): "))
+    except BadRequestException:
         print("Enter 10 to 15 digits, including country code.")
         return 2
     password = getpass.getpass("New admin password (minimum 12 characters): ")
     confirmation = getpass.getpass("Confirm password: ")
     if len(password) < 12 or password != confirmation:
         print("Passwords must match and contain at least 12 characters.")
+        return 2
+    try:
+        validate_new_password(password)
+    except ValueError:
+        print("Password must meet the account password policy.")
         return 2
 
     with SessionLocal() as session:

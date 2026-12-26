@@ -88,22 +88,6 @@ def test_phone_login_errors_do_not_reveal_account_registration(client: TestClien
         unknown["status"], unknown["messageCode"], unknown["message"])
 
 
-def test_sms_otp_flow(client: TestClient):
-    client.post("/api/account/register", json={"phone": "919888877777", "pwd": "pwd123password", "age": 22})
-    sms_res = client.post("/api/account/sendSMS", json={"phone": "919888877777"})
-    assert sms_res.status_code == 200
-    assert sms_res.json()["status"] == 200
-
-    login_res = client.post("/api/account/phone/sms/login", json={
-        "phone": "919888877777",
-        "code": 492018
-    })
-    assert login_res.status_code == 200
-    data = login_res.json()
-    assert data["status"] == 200
-    assert data["data"]["mobile"] == "919888877777"
-
-
 def test_login_refresh_and_logout_use_consistent_host_only_cookie_attributes(client: TestClient):
     payload = {"phone": "919800000123", "pwd": "correct-horse-battery", "age": 22, "isLogin": True}
     client.post("/api/account/register", json={"phone": payload["phone"], "pwd": payload["pwd"], "age": payload["age"]})

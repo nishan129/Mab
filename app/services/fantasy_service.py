@@ -1,4 +1,5 @@
 import json
+import secrets
 import time
 import uuid
 from datetime import datetime, timedelta
@@ -6,10 +7,13 @@ from typing import List, Dict, Any, Optional, Tuple
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy import select
 from decimal import Decimal
+from fastapi import HTTPException
+from app.config import settings
 from app.models.fantasy import FantasyMatch, FantasyContest, FantasyEntry
 from app.models.wallet import Wallet, WalletEntryType
 from app.services.wallet_ledger_service import WalletLedgerService
 from app.services.idempotency_service import execute_wallet_command
+from app.services import reward_claims
 from app.schemas.fantasy import (
     FantasyLobbyResponse,
     MatchCardData,
@@ -137,19 +141,26 @@ class FantasyService:
 
     @classmethod
     def spin_free_pass(cls, session: Session, user_id: int, idempotency_key: str | None = None) -> Dict[str, Any]:
-        import random
+        if not settings.FANTASY_FREE_PASS_ENABLED:
+            raise HTTPException(status_code=503, detail="The fantasy free pass is disabled")
+        claim_day = reward_claims.utc_day()
         prizes = [
             {"type": "FREE_PASS", "value": 5.0, "text": "₹5 Free Cricket Pass"},
             {"type": "BONUS_CASH", "value": 10.0, "text": "₹10 Bonus Cash"},
             {"type": "DISCOUNT_VOUCHER", "value": 2.0, "text": "50% Entry Discount"},
             {"type": "FREE_PASS", "value": 25.0, "text": "Mega Contest Free Pass"}
         ]
+
         def draw(reference: str):
-            won_prize = random.choice(prizes)
+            reward_claims.claim_daily_reward(session, user_id, "fantasy_free_pass", claim_day)
+            won_prize = secrets.choice(prizes)
             if won_prize["type"] == "BONUS_CASH":
                 wallet = WalletLedgerService.lock_for_user(session, user_id)
-                WalletLedgerService.credit(session, wallet.id, "bonus_balance", Decimal(str(won_prize["value"])),
-                    WalletEntryType.FANTASY_PRIZE, f"fantasy:{reference}", "FANTASY_SPIN", reference)
+                WalletLedgerService.post(
+                    session, wallet.id, "bonus_balance", Decimal(str(won_prize["value"])),
+                    WalletEntryType.FANTASY_PRIZE, transaction_id=f"fantasy:{reference}",
+                    reference_type="FANTASY_SPIN", reference_id=reference, idempotency_key=f"fantasy:{reference}",
+                )
             return {
                 "status": 200,
                 "prize": won_prize,

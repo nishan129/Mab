@@ -31,6 +31,7 @@ class UpdateHeadRequest(BaseModel):
 class BindPhoneRequest(BaseModel):
     phone: str
     code: Any
+    turnstileToken: Optional[str] = None
 
 
 class FavoriteGameRequest(BaseModel):

@@ -1,5 +1,7 @@
 import os
 import pytest
+import secrets
+from decimal import Decimal
 from typing import Generator
 from starlette.testclient import TestClient
 from sqlalchemy import create_engine
@@ -53,8 +55,12 @@ os.environ["ENVIRONMENT"] = "testing"
 from app.main import app
 from app.database import Base, get_db
 from app.init_seed import seed_database
+from app.core.security import get_password_hash
 from app.models.payment import PaymentMethod
+from app.models.user import User, UserCredential
+from app.models.wallet import Wallet, WalletEntryType
 from app.models.aviator_redis import AviatorEngineEpoch
+from app.services.wallet_ledger_service import WalletLedgerService
 test_engine = create_engine(test_database_url, pool_pre_ping=True)
 
 TestSessionLocal = sessionmaker(
@@ -64,20 +70,43 @@ TestSessionLocal = sessionmaker(
 )
 
 
+@pytest.fixture(scope="session")
+def admin_login_payload():
+    return {"phone": "12025550123", "pwd": secrets.token_urlsafe(32)}
+
+
+@pytest.fixture(scope="session")
+def admin_password_hash(admin_login_payload):
+    return get_password_hash(admin_login_payload["pwd"])
+
+
 @pytest.fixture(scope="function", autouse=True)
-def setup_test_db():
+def setup_test_db(admin_login_payload, admin_password_hash):
     # Rebuild the schema per test so metadata changes (including indexes) take
     # effect on a persistent disposable PostgreSQL test database.
     Base.metadata.drop_all(bind=test_engine)
     Base.metadata.create_all(bind=test_engine)
     with TestSessionLocal() as session:
         seed_database(session)
+        admin = User(mobile=admin_login_payload["phone"], nickname="Test Admin", role="ADMIN", status="ACTIVE")
+        session.add(admin)
+        session.flush()
+        wallet = Wallet(user_id=admin.id)
+        session.add_all([wallet, UserCredential(
+            user_id=admin.id, identity_type="PHONE_PASSWORD", identifier=admin.mobile,
+            credential_hash=admin_password_hash,
+        )])
+        session.flush()
+        WalletLedgerService.post(
+            session, wallet.id, "cash_balance", Decimal("100000.00"),
+            WalletEntryType.OPENING_BALANCE, transaction_id=f"test-admin:{admin.id}",
+            reference_type="TEST_ADMIN", reference_id=str(admin.id), idempotency_key=f"test-admin:{admin.id}",
+        )
         if session.get(AviatorEngineEpoch, 1) is None:
             from datetime import datetime
             session.add(AviatorEngineEpoch(id=1, epoch=0, wallet_stream_anchor=None,
                 updated_at=datetime.utcnow()))
         if not session.query(PaymentMethod).filter_by(code="UPI_PAYTM").first():
-            from decimal import Decimal
             session.add_all([
                 PaymentMethod(code=code, name=name, type="UPI", upi_id=f"{code.lower()}@test",
                     instructions="Pytest fixture only", min_amount=Decimal("100.00"),

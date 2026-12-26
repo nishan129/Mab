@@ -1,7 +1,7 @@
 import os
 from sqlalchemy.orm import Session
 from app.database import engine, Base, SessionLocal
-from app.init_seed import seed_database
+from app.init_seed import require_nonproduction_seed, seed_database
 from app.services.auth_service import AuthService
 from app.services.wallet_service import WalletService
 from app.services.game_service import GameService
@@ -14,6 +14,7 @@ from app.schemas.fantasy import JoinContestRequest
 from app.schemas.admin import AdminUserUpdate
 
 def test_full_platform():
+    require_nonproduction_seed()
     print("=== 1. Database & Seed Verification ===")
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:

@@ -16,6 +16,7 @@ from app.config import settings
 from app.core.security import create_access_token
 from app.core.exceptions import UnauthorizedException, AppException
 from app.services.login_rate_limit import enforce_phone_login_limit, record_failed_phone_login
+from app.services.sms_verification import LOGIN_SCOPE, OTP_TTL_SECONDS, require_sms_enabled, send_code
 
 
 def _cookie_options(path: str) -> dict:
@@ -33,9 +34,9 @@ session_router = APIRouter(prefix="/auth", tags=["Authentication & Identity"])
 logger = logging.getLogger(__name__)
 
 
-def _require_turnstile(token: str | None) -> None:
-    """Verify browser login and registration challenges in production."""
-    if settings.TESTING or settings.ENVIRONMENT.lower() != "production":
+def _require_turnstile(token: str | None, *, required: bool = False) -> None:
+    """Verify the browser challenge in production, or whenever SMS is enabled."""
+    if not required and (settings.TESTING or settings.ENVIRONMENT.lower() != "production"):
         return
     if not token:
         raise AppException(status=403, message="Complete the security check and try again.",
@@ -49,7 +50,7 @@ def _require_turnstile(token: str | None) -> None:
         response.raise_for_status()
         verified = response.json()
     except (httpx.HTTPError, ValueError):
-        logger.warning("turnstile verification service unavailable", exc_info=True)
+        logger.warning("turnstile verification service unavailable")
         raise AppException(status=503, message="Security verification is temporarily unavailable.",
             message_code="ERR_TURNSTILE_UNAVAILABLE") from None
     if not isinstance(verified, dict) or verified.get("success") is not True:
@@ -123,15 +124,22 @@ def sms_login(
     response: Response,
     db: Session = Depends(get_db)
 ):
-    client_ip = request.client.host if request.client else "127.0.0.1"
+    require_sms_enabled()
+    _require_turnstile(req.turnstileToken, required=True)
+    client_ip = request.client.host if request.client else "unknown"
     auth_data = AuthService.sms_login(db, req, client_ip=client_ip)
     return success_response(data=_set_auth_cookie(response, auth_data, request, db))
 
 
 @router.post("/sendSMS")
-def send_sms(req: SendSmsRequest, db: Session = Depends(get_db)):
-    result = AuthService.send_sms_otp(db, req)
-    return success_response(data=result, message="SMS verification code dispatched")
+def send_sms(req: SendSmsRequest, request: Request, db: Session = Depends(get_db)):
+    require_sms_enabled()
+    _require_turnstile(req.turnstileToken, required=True)
+    if req.type not in {None, "login"}:
+        raise HTTPException(status_code=400, detail="Unsupported SMS verification purpose")
+    phone = AuthService._normalize_phone(req.phone)
+    send_code(db, phone, LOGIN_SCOPE, request.client.host if request.client else "unknown")
+    return success_response(data={"status": "SENT", "expiresIn": OTP_TTL_SECONDS})
 
 
 @router.post("/logout")

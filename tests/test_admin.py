@@ -2,7 +2,7 @@ import pytest
 from starlette.testclient import TestClient
 
 
-def test_admin_backoffice_operations(client: TestClient):
+def test_admin_backoffice_operations(client: TestClient, admin_login_payload):
     # 1. Non-admin user login
     client.post("/api/account/register", json={"phone": "919777888999", "pwd": "pwd123password", "age": 22})
     player_res = client.post("/api/account/phone/login", json={"phone": "919777888999", "pwd": "pwd123password"})
@@ -13,7 +13,7 @@ def test_admin_backoffice_operations(client: TestClient):
     assert unauth_res.json()["status"] == 403
 
     # 2. Login as Administrator
-    admin_login = client.post("/api/account/phone/login", json={"phone": "919999999999", "pwd": "AdminPassword123!"})
+    admin_login = client.post("/api/account/phone/login", json=admin_login_payload)
     assert admin_login.status_code == 200
     admin_token = admin_login.json()["data"]["acv"]
     admin_headers = {"Token": admin_token}
@@ -31,13 +31,13 @@ def test_admin_backoffice_operations(client: TestClient):
     client.post("/api/pay/add/utr", headers={"Token": player_token}, json={"orderId": order_id, "utr": "999888777666"})
 
     # 5. Admin lists pending deposits
-    client.post("/api/account/phone/login", json={"phone": "919999999999", "pwd": "AdminPassword123!"})
+    client.post("/api/account/phone/login", json=admin_login_payload)
     pending_dep_res = client.get("/api/admin/deposits/pending", headers=admin_headers)
     assert pending_dep_res.status_code == 200
     assert any(o["orderId"] == order_id for o in pending_dep_res.json()["data"])
 
     # 6. Admin verifies and approves UTR
-    client.post("/api/account/phone/login", json={"phone": "919999999999", "pwd": "AdminPassword123!"})
+    client.post("/api/account/phone/login", json=admin_login_payload)
     verify_res = client.post(
         "/api/admin/deposits/verify-utr",
         headers=admin_headers,

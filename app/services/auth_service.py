@@ -1,7 +1,6 @@
 import logging
 import time
 import hashlib
-import hmac
 import re
 import secrets
 import uuid
@@ -12,14 +11,13 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.models.user import User, UserCredential
-from app.models.auth_state import SmsOtpChallenge, RefreshToken, StepUpToken
+from app.models.auth_state import RefreshToken, StepUpToken
 from app.models.wallet import Wallet
 from app.models.vip import VipLevel, UserVipProgress
 from app.schemas.auth import (
     PhoneLoginRequest,
     PhoneRegisterRequest,
     SmsLoginRequest,
-    SendSmsRequest,
     AuthResponseData,
     WalletSnapshot,
     VipInfo
@@ -34,6 +32,7 @@ from app.core.exceptions import (
 )
 from app.core.compliance_guard import compliance_guard
 from app.config import settings
+from app.services.sms_verification import LOGIN_SCOPE, consume_code
 
 logger = logging.getLogger(__name__)
 
@@ -166,14 +165,9 @@ class AuthService:
         digits = re.sub(r"\D", "", value or "")
         if len(digits) == 10:
             digits = f"{settings.DEFAULT_COUNTRY_CODE}{digits}"
-        if not (10 <= len(digits) <= 15):
+        if not digits.isascii() or not (10 <= len(digits) <= 15):
             raise BadRequestException("Enter a valid mobile number")
         return digits
-
-    @staticmethod
-    def _otp_hash(phone: str, code: str) -> str:
-        value = f"{phone}:{code}:{settings.SECRET_KEY.get_secret_value()}"
-        return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
     @staticmethod
     def _get_or_create_vip(session: Session, user_id: int) -> UserVipProgress:
@@ -383,54 +377,19 @@ class AuthService:
     @classmethod
     def sms_login(cls, session: Session, req: SmsLoginRequest, client_ip: str = "127.0.0.1") -> AuthResponseData:
         phone = cls._normalize_phone(req.phone)
-        code = str(req.code).strip()
-
-        stored = session.get(SmsOtpChallenge, phone)
-        valid = bool(
-            stored
-            and stored.expires_at >= datetime.utcnow()
-            and stored.attempts < 5
-            and hmac.compare_digest(stored.code_hash, cls._otp_hash(phone, code))
-        )
-        if not valid:
-            if stored and stored.expires_at >= datetime.utcnow() and stored.attempts < 5:
-                stored.attempts += 1
-                session.commit()
-            raise AppException(status=400, message="Invalid or expired SMS verification code", message_code="ERR_INVALID_OTP")
-        session.delete(stored)
-
+        consume_code(session, phone, LOGIN_SCOPE, req.code, client_ip)
         stmt = select(User).options(selectinload(User.wallet), selectinload(User.vip_progress)).where(User.mobile == phone)
         user = session.execute(stmt).scalars().first()
-        if not user:
-            raise AppException(status=404, message="Account not found. Please register before signing in.", message_code="ERR_ACCOUNT_NOT_FOUND")
-        if user.status in ["BANNED", "RESTRICTED"]:
-            raise AccountHoldException()
+        if not user or user.status != "ACTIVE" or user.role != "PLAYER" or user.is_guest:
+            session.commit()
+            raise AppException(status=403, message="SMS sign-in is unavailable for this account",
+                               message_code="ERR_SMS_LOGIN_UNAVAILABLE")
         user.last_login_at = datetime.utcnow()
         user.last_login_ip = client_ip
         session.commit()
 
         token = create_access_token(user.id, role=user.role, mobile=user.mobile)
         return cls._build_auth_response(user, user.wallet, user.vip_progress, token, is_reg=False)
-
-    @classmethod
-    def send_sms_otp(cls, session: Session, req: SendSmsRequest) -> Dict[str, Any]:
-        phone = cls._normalize_phone(req.phone)
-        otp_code = "492018"
-        challenge = session.get(SmsOtpChallenge, phone)
-        if challenge is None:
-            challenge = SmsOtpChallenge(
-                phone=phone,
-                code_hash=cls._otp_hash(phone, otp_code),
-                expires_at=datetime.utcnow() + timedelta(seconds=300),
-            )
-            session.add(challenge)
-        else:
-            challenge.code_hash = cls._otp_hash(phone, otp_code)
-            challenge.expires_at = datetime.utcnow() + timedelta(seconds=300)
-            challenge.attempts = 0
-            challenge.created_at = datetime.utcnow()
-        session.commit()
-        return {"phone": phone, "status": "SENT", "expiresIn": 300}
 
     @classmethod
     def logout(cls, token: str, session: Session) -> bool:

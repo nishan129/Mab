@@ -48,6 +48,7 @@ class SmsLoginRequest(BaseModel):
     loginDevice: Optional[str] = None
     referrer: Optional[str] = None
     af: Optional[str] = None
+    turnstileToken: Optional[str] = None
 
 
 class SendSmsRequest(BaseModel):

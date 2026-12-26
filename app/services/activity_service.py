@@ -1,14 +1,17 @@
-import random
+import secrets
 from decimal import Decimal
 from datetime import datetime, date, timedelta
 from typing import Dict, Any, List
 from sqlalchemy.orm import Session
 from sqlalchemy import select
+from fastapi import HTTPException
 
+from app.config import settings
 from app.models.activity import DailyAttendance, GiftCode, UserGiftRedemption
 from app.models.user import User
 from app.models.wallet import WalletEntryType
 from app.services.idempotency_service import execute_wallet_command
+from app.services import reward_claims
 from app.services.wallet_ledger_service import WalletLedgerService
 from app.schemas.activity import AttendanceStatusResponse, CheckInResponse, SpinWheelResponse, RedeemCodeResponse
 from app.core.exceptions import BadRequestException
@@ -92,6 +95,9 @@ class ActivityService:
 
     @classmethod
     def spin_wheel(cls, session: Session, user_id: int, idempotency_key: str | None = None) -> SpinWheelResponse:
+        if not settings.SPIN_WHEEL_ENABLED:
+            raise HTTPException(status_code=503, detail="The spin wheel is disabled")
+        claim_day = reward_claims.utc_day()
         prizes = [
             {"index": 0, "amount": 5.0, "title": "₹5 Bonus"},
             {"index": 1, "amount": 10.0, "title": "₹10 Bonus"},
@@ -100,13 +106,22 @@ class ActivityService:
             {"index": 4, "amount": 100.0, "title": "₹100 Jackpot"},
             {"index": 5, "amount": 500.0, "title": "₹500 Grand Prize"}
         ]
-        # Weighted random
-        weights = [45, 30, 15, 7, 2.5, 0.5]
+        # Integer weights preserve the existing distribution.
+        weights = (90, 60, 30, 14, 5, 1)
+
         def draw(reference: str):
-            chosen = random.choices(prizes, weights=weights, k=1)[0]
+            reward_claims.claim_daily_reward(session, user_id, "spin_wheel", claim_day)
+            ticket = secrets.randbelow(sum(weights))
+            for chosen, weight in zip(prizes, weights, strict=True):
+                if ticket < weight:
+                    break
+                ticket -= weight
             wallet = WalletLedgerService.lock_for_user(session, user_id)
-            WalletLedgerService.credit(session, wallet.id, "cash_balance", Decimal(str(chosen["amount"])),
-                WalletEntryType.BONUS_CREDIT, f"wheel:{reference}", "WHEEL_SPIN", reference)
+            WalletLedgerService.post(
+                session, wallet.id, "cash_balance", Decimal(str(chosen["amount"])),
+                WalletEntryType.BONUS_CREDIT, transaction_id=f"wheel:{reference}",
+                reference_type="WHEEL_SPIN", reference_id=reference, idempotency_key=f"wheel:{reference}",
+            )
             return SpinWheelResponse(
                 prizeIndex=chosen["index"], rewardAmount=chosen["amount"],
                 balance=float(wallet.cash_balance + wallet.bonus_balance), rewardTitle=chosen["title"]

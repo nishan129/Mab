@@ -15,14 +15,22 @@ class RevokedToken(Base):
     __table_args__ = (Index("idx_revoked_tokens_expiry", "expires_at"),)
 
 
-class SmsOtpChallenge(Base):
-    __tablename__ = "sms_otp_challenges"
+class SmsVerificationChallenge(Base):
+    __tablename__ = "sms_verification_challenges"
 
     phone = Column(String(20), primary_key=True)
+    scope = Column(String(32), primary_key=True)
+    generation = Column(String(32), nullable=False)
     code_hash = Column(String(64), nullable=False)
     expires_at = Column(DateTime, nullable=False, index=True)
-    attempts = Column(Integer, default=0, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class SmsRateBucket(Base):
+    __tablename__ = "sms_rate_buckets"
+
+    key = Column(String(64), primary_key=True)
+    count = Column(Integer, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
 
 
 class RefreshToken(Base):

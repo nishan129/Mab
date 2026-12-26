@@ -20,6 +20,11 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 30
     STEP_UP_TOKEN_EXPIRE_MINUTES: int = 5
+    SMS_OTP_ENABLED: bool = False
+    SMS_OTP_PROVIDER_URL: str | None = None
+    SMS_OTP_PROVIDER_TOKEN: SecretStr | None = None
+    SPIN_WHEEL_ENABLED: bool = False
+    FANTASY_FREE_PASS_ENABLED: bool = False
     
     # Database
     DATABASE_URL: SecretStr

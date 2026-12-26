@@ -4,6 +4,14 @@ from sqlalchemy.orm import relationship
 from app.database import Base
 
 
+class DailyRewardClaim(Base):
+    __tablename__ = "daily_reward_claims"
+
+    user_id = Column(BigInteger, ForeignKey("users.id", ondelete="RESTRICT"), primary_key=True)
+    reward = Column(String(32), primary_key=True)
+    claim_day = Column(Date, primary_key=True)
+
+
 class DailyAttendance(Base):
     __tablename__ = "daily_attendances"
 

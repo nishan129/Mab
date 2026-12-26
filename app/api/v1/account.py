@@ -1,14 +1,17 @@
 import time
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy import select, delete
+from sqlalchemy.exc import IntegrityError
 
+from app.api.v1.auth import _require_turnstile
 from app.database import get_db
 from app.models.user import User, UserCredential
 from app.services.wallet_service import WalletService
 from app.models.vip import UserVipProgress
 from app.models.inventory import UserBagItem, UserFavorite
 from app.schemas.common import success_response
+from app.schemas.auth import SendSmsRequest
 from app.schemas.user import (
     UpdateNameRequest,
     UpdateEmailRequest,
@@ -21,6 +24,9 @@ from app.core.dependencies import get_current_user
 from app.core.security import verify_password, get_password_hash
 from app.core.exceptions import BadRequestException
 from app.services.auth_service import AuthService
+from app.services.sms_verification import (
+    OTP_TTL_SECONDS, binding_scope, consume_code, require_sms_enabled, send_code,
+)
 
 router = APIRouter(prefix="/account", tags=["User Profile & Account"])
 
@@ -122,21 +128,48 @@ def update_avatar(
     return success_response(data={"head": current_user.avatar_id}, message="Avatar updated")
 
 
+@router.post("/bind/phone/send")
+def send_bind_phone_code(
+    req: SendSmsRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    require_sms_enabled()
+    _require_turnstile(req.turnstileToken, required=True)
+    if current_user.mobile:
+        raise HTTPException(status_code=409, detail="A phone number is already bound to this account")
+    phone = AuthService._normalize_phone(req.phone)
+    send_code(db, phone, binding_scope(current_user.id), request.client.host if request.client else "unknown")
+    return success_response(data={"status": "SENT", "expiresIn": OTP_TTL_SECONDS})
+
+
 @router.post("/bind/phone")
 def bind_phone(
     req: BindPhoneRequest,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    phone = str(req.phone).strip()
-    existing_stmt = select(User).where(User.mobile == phone, User.id != current_user.id)
-    existing = db.execute(existing_stmt).scalars().first()
-    if existing:
-        raise BadRequestException("Mobile number is already bound to another account")
-
-    current_user.mobile = phone
-    current_user.is_guest = False
-    db.commit()
+    require_sms_enabled()
+    _require_turnstile(req.turnstileToken, required=True)
+    phone = AuthService._normalize_phone(req.phone)
+    user_id = current_user.id
+    consume_code(db, phone, binding_scope(user_id), req.code, request.client.host if request.client else "unknown")
+    user = db.scalar(select(User).where(User.id == user_id).with_for_update().execution_options(populate_existing=True))
+    if user is None or user.status != "ACTIVE" or user.mobile:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="A phone number cannot be bound to this account")
+    user.mobile = phone
+    user.is_guest = False
+    db.execute(delete(UserCredential).where(
+        UserCredential.user_id == user_id, UserCredential.identity_type == "GUEST_KEY",
+    ))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="A phone number cannot be bound to this account") from None
     return success_response(data={"mobile": phone}, message="Mobile bound successfully")
 
 

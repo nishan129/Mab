@@ -1,4 +1,7 @@
-def test_fantasy_cricket_lobby_and_contests(client, db_session):
+from app.config import settings
+
+
+def test_fantasy_cricket_lobby_and_contests(client, db_session, monkeypatch):
     # 1. Fetch public cricket lobby
     lobby_res = client.get("/api/merchant/v3/lobby/public?currencyCode=INR")
     assert lobby_res.status_code == 200
@@ -44,6 +47,7 @@ def test_fantasy_cricket_lobby_and_contests(client, db_session):
     assert join_res.json()["data"]["filledSpots"] == 14821
 
     # 4. Spin for Free Pass
+    monkeypatch.setattr(settings, "FANTASY_FREE_PASS_ENABLED", True)
     spin_res = client.post("/api/og/game/dream11/free-pass/spin", headers=headers)
     assert spin_res.status_code == 200
     assert spin_res.json()["status"] == 200

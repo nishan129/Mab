@@ -1,6 +1,6 @@
 from app.database import Base
 from app.models.user import User, UserCredential
-from app.models.auth_state import RevokedToken, SmsOtpChallenge, RefreshToken, StepUpToken
+from app.models.auth_state import RevokedToken, SmsVerificationChallenge, SmsRateBucket, RefreshToken, StepUpToken
 from app.models.wallet import Wallet, WalletLedger, WalletTransaction, WalletHold
 from app.models.payment import PaymentOrder, PaymentMethod, DepositUtrClaim, PayoutMethod, WithdrawalOrder, WithdrawalLedger
 from app.models.betting import Bet
@@ -13,7 +13,7 @@ from app.models.inventory import UserBagItem, MailMessage, UserFavorite
 from app.models.compliance import ResponsibleGamblingLimit, SelfExclusion, AuditLog, IdempotencyRecord
 from app.models.cricket import CricketMatch, CricketBet, CricketFantasySnapshot, CricketProviderSyncState, CricketDemoMatchState
 from app.models.lottery import LotteryPeriod, LotteryBet
-from app.models.activity import DailyAttendance, GiftCode, UserGiftRedemption
+from app.models.activity import DailyAttendance, DailyRewardClaim, GiftCode, UserGiftRedemption
 from app.models.promotion import AffiliateCommission
 from app.models.exchange import ExchangeOrder, ExchangeMatch, ExchangeMarketState, ExchangeAuditLog
 from app.models.cricket_exchange import Market, MarketEvent, Selection, Wager
@@ -30,7 +30,8 @@ __all__ = [
     "User",
     "UserCredential",
     "RevokedToken",
-    "SmsOtpChallenge",
+    "SmsVerificationChallenge",
+    "SmsRateBucket",
     "RefreshToken",
     "StepUpToken",
     "Wallet",
@@ -67,6 +68,7 @@ __all__ = [
     "LotteryPeriod",
     "LotteryBet",
     "DailyAttendance",
+    "DailyRewardClaim",
     "GiftCode",
     "UserGiftRedemption",
     "AffiliateCommission",
