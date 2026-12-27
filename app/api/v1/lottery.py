@@ -4,6 +4,7 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from app.core.rate_limits import account_budget
+from app.core.monitoring import require_monitoring_token
 from app.database import get_db, engine
 from app.config import settings
 from app.models.user import User
@@ -56,7 +57,8 @@ async def lottery_cron_tick(
         "settlementCount": 0})
 
 
-@router.get("/metrics", include_in_schema=False, response_class=PlainTextResponse)
+@router.get("/metrics", include_in_schema=False, response_class=PlainTextResponse,
+            dependencies=[Depends(require_monitoring_token)])
 def worker_metrics():
     pool_values = database_pool_values(engine)
     pool_text = "\n".join(f"sat_{name}{{service=\"api\"}} {value}" for name, value in pool_values.items())

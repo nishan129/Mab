@@ -60,6 +60,7 @@ def production_options():
         "DATABASE_URL": "postgresql://db.example.test/sat?sslmode=verify-full&gssencmode=disable",
         "REDIS_URL": "rediss://cache.example.test/0",
         "SECRET_KEY": secrets.token_urlsafe(40),
+        "MONITORING_TOKEN": secrets.token_urlsafe(32),
         "DATA_ENCRYPTION_KEYS": {"test": secrets.token_urlsafe(40)},
         "DATA_ENCRYPTION_ACTIVE_KEY_ID": "test",
         "TURNSTILE_SECRET_KEY": secrets.token_urlsafe(32),
@@ -83,6 +84,9 @@ def test_production_accepts_tls_settings(production_options):
     ("REDIS_URL", "rediss://cache.example.test/0?ssl_cert_reqs=none", "must verify the certificate"),
     ("REDIS_URL", "rediss://cache.example.test/0?ssl_check_hostname=false", "must verify the certificate"),
     ("DB_ECHO", True, "must be false in production"),
+    ("MONITORING_TOKEN", None, "MONITORING_TOKEN must be"),
+    ("MONITORING_TOKEN", "too-short", "MONITORING_TOKEN must be"),
+    ("MONITORING_TOKEN", "x" * 48, "MONITORING_TOKEN must be"),
 ])
 def test_production_rejects_insecure_connections_and_logging(production_options, variable, value, error):
     production_options[variable] = value

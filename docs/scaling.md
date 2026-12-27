@@ -88,6 +88,8 @@ Budget database connections across **all** API and worker processes: each proces
 
 `GET /api/v1/lottery/metrics` emits Prometheus text. In production, worker gauges are shared through Redis. WebSocket connection count is local to the API replica serving that scrape, so scrape each replica separately.
 
+Production scrapes of the API lottery metrics and WebSocket gateway metrics must send `X-Monitoring-Token`. Store the token in the scraper's secret store rather than in a checked-in scrape configuration.
+
 The metrics include:
 
 - `sat_lottery_tick_duration_seconds`

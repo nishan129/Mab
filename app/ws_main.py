@@ -2,7 +2,7 @@
 from contextlib import asynccontextmanager
 import time
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.responses import PlainTextResponse
 
 from app.config import settings
@@ -13,6 +13,7 @@ from app.core.websocket_manager import ws_manager
 from app.websocket.endpoint import gateway_router
 from app.database import engine, verify_database_ready
 from app.workers.metrics import database_pool_values, prometheus_text
+from app.core.monitoring import require_monitoring_token
 
 configure_server_logging()
 initialize_sentry()
@@ -48,7 +49,8 @@ async def ready():
     return await readiness_response(ws_manager._redis, verify_database_ready)
 
 
-@app.get("/metrics", response_class=PlainTextResponse)
+@app.get("/metrics", response_class=PlainTextResponse,
+         dependencies=[Depends(require_monitoring_token)])
 async def metrics():
     pool_values = database_pool_values(engine)
     pool_text = "\n".join(f"sat_{name}{{service=\"ws_gateway\"}} {value}"

@@ -11,6 +11,10 @@ if (!['bet', 'cancel', 'cashout'].includes(action)) throw new Error('AVIATOR_ACT
 const vus = Number(__ENV.PHASE7_VUS || 20);
 const samples = Number(__ENV.PHASE7_SAMPLES || 500);
 const walletMode = __ENV.AVIATOR_WALLET_MODE || 'legacy';
+const monitoringToken = __ENV.PHASE7_METRICS_TOKEN;
+if (!monitoringToken || monitoringToken.length < 32) {
+  throw new Error('PHASE7_METRICS_TOKEN must be set to scrape protected API metrics');
+}
 if (!Number.isInteger(vus) || vus !== 20 || !Number.isInteger(samples) || samples !== 500 || users.length < samples) {
   throw new Error('Phase 1B Aviator runs require 20 VUs, 500 samples, and 500 unique staging test accounts');
 }
@@ -90,7 +94,9 @@ export function teardown() {
   const instances = {};
   const scrapeCount = Number(__ENV.PHASE7_METRICS_SCRAPES || 20);
   for (let i = 0; i < scrapeCount; i += 1) {
-    const response = http.get(`${api}/api/v1/lottery/metrics`, { tags: { route: 'metrics_scrape' } });
+    const response = http.get(`${api}/api/v1/lottery/metrics`, {
+      headers: { 'X-Monitoring-Token': monitoringToken }, tags: { route: 'metrics_scrape' },
+    });
     const text = response.body || '';
     for (const line of text.split('\n')) {
       if (!line.includes(`action="${action}"`) || !line.includes('sat_aviator_action_stage_')

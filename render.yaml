@@ -19,6 +19,8 @@ services:
         sync: false
       - key: SECRET_KEY
         sync: false
+      - key: MONITORING_TOKEN
+        sync: false
       - key: TURNSTILE_SECRET_KEY
         sync: false
       - key: BACKEND_CORS_ORIGINS
@@ -62,6 +64,8 @@ services:
       - key: REDIS_URL
         sync: false
       - key: SECRET_KEY
+        sync: false
+      - key: MONITORING_TOKEN
         sync: false
       - key: TURNSTILE_SECRET_KEY
         sync: false

@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     
     # Security & JWT
     SECRET_KEY: SecretStr
+    MONITORING_TOKEN: SecretStr | None = None
     WITHDRAWAL_ENCRYPTION_KEY: SecretStr | None = None
     DATA_ENCRYPTION_KEYS: dict[str, SecretStr] | None = None
     DATA_ENCRYPTION_ACTIVE_KEY_ID: str | None = None
@@ -267,6 +268,13 @@ class Settings(BaseSettings):
         insecure_secrets = {"secret", "changeme", "change-me", "password", "replace_with_a_random_secret_key"}
         if len(secret_key) < 32 or secret_key.lower() in insecure_secrets:
             raise ValueError("SECRET_KEY must be a strong, non-default secret in production")
+        monitoring_token = self.MONITORING_TOKEN.get_secret_value() if self.MONITORING_TOKEN else ""
+        if (len(monitoring_token.encode("utf-8")) < 32 or not monitoring_token.isascii()
+                or monitoring_token != monitoring_token.strip() or len(set(monitoring_token)) < 16
+                or monitoring_token == secret_key):
+            raise ValueError(
+                "MONITORING_TOKEN must be a unique, strong ASCII secret of at least 32 bytes in production"
+            )
         turnstile_secret = self.TURNSTILE_SECRET_KEY.strip()
         if turnstile_secret in {
             "",

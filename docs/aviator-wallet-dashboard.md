@@ -2,6 +2,8 @@
 
 Import `aviator-wallet-alerts.yml` into the Prometheus-compatible alert manager. Scrape the application's existing `/metrics` endpoint and include API and repair-worker instances. Dashboard panels should use these series:
 
+The API and WebSocket gateway metrics endpoints require the `X-Monitoring-Token` header. Configure scrapers with `MONITORING_TOKEN` from the approved secret store; do not place the token in a scrape file committed to source control.
+
 - Repair backlog: `sat_aviator_wallet_repair_unrepaired_candidates_*` and `sat_aviator_wallet_repair_oldest_age_seconds_*`, grouped by case type.
 - Repair health: `sat_aviator_wallet_repair_failures_total`, `sat_aviator_wallet_repair_attempts_total`, `sat_aviator_wallet_repair_attempt_cap_reached`, `sat_aviator_wallet_repair_worker_errors_total`, and `sat_aviator_wallet_stream_healthy`.
 - Decision gaps: `sat_aviator_wallet_decided_cashout_without_credit`, `sat_aviator_wallet_debit_without_registration`, and `sat_aviator_wallet_refund_missing`.
