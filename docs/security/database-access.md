@@ -1,0 +1,14 @@
+# PostgreSQL service roles
+
+Use these scripts against a dedicated SAT database after review. The bootstrap revokes default database and `public` schema access from `PUBLIC`. It is a one-time cluster-level role setup and assumes both role names are available.
+
+1. Create an empty SAT database using an operator account with database ownership and role creation rights. Apply [bootstrap_sat_roles.sql](../../scripts/sql/bootstrap_sat_roles.sql) while connected to that database. Keep unrelated applications and extensions with their own credentials and schemas.
+2. Provision separate login credentials for the two roles through the provider or an interactive `psql \password` session, then enable login for the provisioned accounts. The scripts contain no passwords. Keep the migration credential in the pre-deploy job and the runtime credential in the API, gateway and worker processes.
+3. Run `alembic upgrade head` as `sat_migrator` so it owns the SAT objects. Then run [grant_sat_runtime.sql](../../scripts/sql/grant_sat_runtime.sql) as that role. The grant script is transactional and repeatable. Review the table allowlist with every migration. New tables receive no runtime grants by default.
+4. On an existing database, inventory object owners and effective grants on a restored copy first. Move only SAT-owned objects to the migration role in a reviewed DBA change, including tables, sequences, the Alembic version table and trigger functions. Verify database ownership, role memberships and defaults before changing service credentials. Update deployment tooling so pre-deploy and runtime receive distinct DSNs before cutover.
+
+The runtime role can read `alembic_version` for startup checks. It can append ledger rows and audit events using the existing services, and can take row locks on mutable records. Sequence usage is limited to sequences owned by tables the role can insert into. Legacy tables without runtime callers receive no grants. The role has no ownership, schema creation, role creation, database creation, replication, RLS bypass, grant options or routine execution grants in the SAT schema. The allowlist is the union of current API, gateway and worker needs. It still permits the wallet updates required by `WalletLedgerService.post()`, so application authorization and the ledger transaction remain essential.
+
+Before rollout, verify migrations under the migration identity, signup and a wallet-ledger write under the runtime identity, and denial of schema creation, migration-table writes and ledger or audit mutation. Review any provider-supplied privileges separately.
+
+PostgreSQL references [Role attributes](https://www.postgresql.org/docs/current/role-attributes.html) and [default privileges](https://www.postgresql.org/docs/current/sql-alterdefaultprivileges.html).

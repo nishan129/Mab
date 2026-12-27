@@ -11,7 +11,7 @@ def _production_settings(**overrides):
     values = {
         "_env_file": None,
         "ENVIRONMENT": "production",
-        "DATABASE_URL": "postgresql+psycopg://sat:strong-password@db.example.net:5432/sat",
+        "DATABASE_URL": "postgresql+psycopg://sat@db.example.net:5432/sat?sslmode=verify-full&gssencmode=disable",
         "SECRET_KEY": "a-strong-production-secret-with-more-than-32-characters",
         "TURNSTILE_SECRET_KEY": "configured-test-turnstile-secret",
         "REDIS_URL": "rediss://redis.example.net:6379/0",

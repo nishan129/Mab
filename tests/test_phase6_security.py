@@ -7,7 +7,7 @@ def test_production_ws_origins_default_to_exact_api_cors_origins():
     config = Settings(
         _env_file=None,
         ENVIRONMENT="production",
-        DATABASE_URL="postgresql+psycopg://sat:pw@db.example.net:5432/sat",
+        DATABASE_URL="postgresql+psycopg://sat@db.example.net:5432/sat?sslmode=verify-full&gssencmode=disable",
         SECRET_KEY="strong-secret-key-for-production-tests-123456",
         TURNSTILE_SECRET_KEY="configured-test-turnstile-secret",
         REDIS_URL="rediss://redis.example.net:6379/0",
@@ -21,7 +21,7 @@ def test_production_ws_origins_default_to_exact_api_cors_origins():
     rollback_config = Settings(
         _env_file=None,
         ENVIRONMENT="production",
-        DATABASE_URL="postgresql+psycopg://sat:pw@db.example.net:5432/sat",
+        DATABASE_URL="postgresql+psycopg://sat@db.example.net:5432/sat?sslmode=verify-full&gssencmode=disable",
         SECRET_KEY="strong-secret-key-for-production-tests-123456",
         TURNSTILE_SECRET_KEY="configured-test-turnstile-secret",
         REDIS_URL="rediss://redis.example.net:6379/0",
@@ -38,7 +38,7 @@ def test_production_rejects_different_ws_and_api_origin_lists():
         Settings(
             _env_file=None,
             ENVIRONMENT="production",
-            DATABASE_URL="postgresql+psycopg://sat:pw@db.example.net:5432/sat",
+            DATABASE_URL="postgresql+psycopg://sat@db.example.net:5432/sat?sslmode=verify-full&gssencmode=disable",
             SECRET_KEY="strong-secret-key-for-production-tests-123456",
             TURNSTILE_SECRET_KEY="configured-test-turnstile-secret",
             REDIS_URL="rediss://redis.example.net:6379/0",
@@ -71,7 +71,7 @@ def test_credentialed_origin_lists_reject_wildcards_and_paths():
         try:
             Settings(
                 _env_file=None,
-                DATABASE_URL="postgresql+psycopg://sat:pw@db.example.net:5432/sat",
+                DATABASE_URL="postgresql+psycopg://sat@db.example.net:5432/sat?sslmode=verify-full&gssencmode=disable",
                 SECRET_KEY="test-secret",
                 BACKEND_CORS_ORIGINS=[origin],
             )

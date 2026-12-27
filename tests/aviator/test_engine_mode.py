@@ -112,8 +112,8 @@ def test_main_wallet_mode_is_allowed_outside_staging():
     # These deliberately non-routable .invalid endpoints satisfy production
     # validation without connecting to any external database or Redis service.
     production = Settings(SECRET_KEY="local-only-test-secret-not-for-production-000000",
-        DATABASE_URL="postgresql+psycopg://unit:unit@database.invalid/sat_test",
-        REDIS_URL="redis://redis.invalid:6379/15",
+        DATABASE_URL="postgresql+psycopg://unit@database.invalid/sat_test?sslmode=verify-full&gssencmode=disable",
+        REDIS_URL="rediss://redis.invalid:6379/15",
         DATA_ENCRYPTION_KEYS={"primary": "dedicated-data-encryption-test-material-123456"},
         DATA_ENCRYPTION_ACTIVE_KEY_ID="primary",
         TURNSTILE_SECRET_KEY="local-only-test-turnstile-value",
