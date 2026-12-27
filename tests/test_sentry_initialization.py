@@ -1,3 +1,4 @@
+import logging
 import sys
 from types import SimpleNamespace
 
@@ -21,6 +22,8 @@ def test_sentry_initializes_with_environment_release_and_privacy(monkeypatch):
     assert calls[0]["environment"] == "testing"
     assert calls[0]["release"] == "test-release"
     assert calls[0]["send_default_pii"] is False
+    assert calls[0]["max_request_body_size"] == "never"
+    assert calls[0]["include_local_variables"] is False
     assert callable(calls[0]["before_send"])
 
 
@@ -52,3 +55,12 @@ def test_sentry_event_scrubber_removes_request_credentials():
     assert sanitized["extra"] == {
         "message": "token=[Filtered] SECRET_KEY=[Filtered] Cookie: [Filtered]"
     }
+
+
+def test_uvicorn_websocket_handshake_log_omits_ticket(caplog):
+    observability.configure_server_logging()
+    logger = logging.getLogger("uvicorn.error")
+    with caplog.at_level(logging.INFO, logger=logger.name):
+        logger.info('%s - "WebSocket %s" %d', "test-client", "/ws?ticket=local-marker", 403)
+    assert '"WebSocket /ws" 403' in caplog.text
+    assert "local-marker" not in caplog.text

@@ -5,6 +5,7 @@ from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.config import settings
+from app.core.http_security import security_headers
 
 logger = logging.getLogger("api_errors")
 
@@ -61,18 +62,29 @@ async def app_exception_handler(request: Request, exc: AppException) -> JSONResp
 
 
 async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
-    errors = exc.errors()
-    # Admin verification is submitted alongside the action. Malformed JSON can
-    # place the whole request in a validation error, including both factors.
-    if request.url.path.startswith("/api/admin/") or request.url.path == f"{settings.API_V1_STR}/account/register":
-        errors = [{key: item[key] for key in ("type", "loc", "msg") if key in item} for item in errors]
-    first_error = errors[0] if errors else {}
-    msg = f"{first_error.get('loc', ['parameter'])[-1]}: {first_error.get('msg', 'validation error')}"
+    # Input can appear in custom messages, context, and user-provided mapping keys.
+    messages = {
+        "missing": "A required field is missing.",
+        "json_invalid": "The request body must contain valid JSON.",
+        "string_type": "A field must be text.",
+        "string_too_short": "A text field is too short.",
+        "string_too_long": "A text field is too long.",
+    }
+    errors = []
+    for error in exc.errors():
+        error_type = error.get("type")
+        location = error.get("loc") or ()
+        source = location[0] if location and location[0] in ("body", "path", "query", "header", "cookie") else "request"
+        errors.append({
+            "type": error_type if error_type in messages else "invalid_value",
+            "loc": [source],
+            "msg": messages.get(error_type, "A field has an invalid value."),
+        })
     return JSONResponse(
         status_code=200,
         content={
             "status": 400,
-            "message": msg,
+            "message": errors[0]["msg"] if errors else "Invalid request.",
             "messageCode": "ERR_VALIDATION",
             "data": errors
         }
@@ -88,7 +100,9 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException) 
 
 
 async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
-    logger.exception("Unhandled API error for %s %s", request.method, request.url.path, exc_info=exc)
+    route = request.scope.get("route")
+    logger.error("Unhandled API error method=%s route=%s type=%s",
+                 request.method, getattr(route, "path", "-"), type(exc).__name__)
     return JSONResponse(status_code=500, content={
         "status": 500, "message": "The server could not complete the request. Please try again.", "data": None,
-    })
+    }, headers=security_headers(settings.ENVIRONMENT == "production"))

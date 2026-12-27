@@ -277,15 +277,26 @@ class Settings(BaseSettings):
             raise ValueError("TURNSTILE_SECRET_KEY must be explicitly configured in production")
 
         from sqlalchemy.engine import make_url
-        database = make_url(self.DATABASE_URL.get_secret_value())
+        database = make_url(self.DATABASE_URL.get_secret_value().strip())
         if not database.host or database.host.lower() in {"localhost", "127.0.0.1", "::1"}:
             raise ValueError("DATABASE_URL must use a non-local PostgreSQL host in production")
+        if database.query.get("sslmode") not in ("require", "verify-ca", "verify-full"):
+            raise ValueError("DATABASE_URL must require PostgreSQL TLS in production")
+        if database.query.get("gssencmode") != "disable":
+            raise ValueError("DATABASE_URL must set gssencmode=disable to enforce TLS in production")
+        if self.DB_ECHO:
+            raise ValueError("DB_ECHO must be false in production")
 
         if not self.REDIS_URL:
             raise ValueError("REDIS_URL is required in production")
+        from urllib.parse import parse_qs
         redis_url = urlsplit(self.REDIS_URL.get_secret_value())
-        if redis_url.scheme not in {"redis", "rediss"} or not redis_url.hostname:
-            raise ValueError("REDIS_URL must be a valid Redis URL in production")
+        if redis_url.scheme != "rediss" or not redis_url.hostname:
+            raise ValueError("REDIS_URL must use rediss in production")
+        redis_options = parse_qs(redis_url.query, keep_blank_values=True)
+        if (redis_options.get("ssl_cert_reqs", ["required"]) != ["required"]
+                or redis_options.get("ssl_check_hostname", ["true"]) != ["true"]):
+            raise ValueError("REDIS_URL must verify the certificate and hostname in production")
         if redis_url.hostname.lower() in {"localhost", "127.0.0.1", "::1"}:
             raise ValueError("REDIS_URL must use a non-local Redis host in production")
 
@@ -308,6 +319,7 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         case_sensitive=True,
+        hide_input_in_errors=True,
         extra="allow"
     )
 

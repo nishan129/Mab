@@ -51,7 +51,7 @@ services:
     numInstances: 2
     dockerfilePath: ./Dockerfile
     dockerContext: .
-    dockerCommand: uvicorn app.ws_main:app --host 0.0.0.0 --port $PORT --workers 1
+    dockerCommand: uvicorn app.ws_main:app --host 0.0.0.0 --port $PORT --workers 1 --no-access-log
     healthCheckPath: /health
     envVars:
       - fromGroup: sat-data-encryption-keyring

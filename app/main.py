@@ -9,9 +9,11 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.config import settings
-from app.core.observability import initialize_sentry
+from app.core.observability import configure_server_logging, initialize_sentry
+from app.core.http_security import SecurityHeadersMiddleware
 from app.core.readiness import readiness_response
 
+configure_server_logging()
 initialize_sentry()
 
 from app.database import engine, verify_database_ready, SessionLocal
@@ -151,11 +153,15 @@ async def lifespan(app: FastAPI):
         engine.dispose()
 
 
+production = settings.ENVIRONMENT == "production"
 app = FastAPI(
     title=settings.PROJECT_NAME,
     version=settings.VERSION,
     description="Enterprise REST & WebSocket backend recreated from 7E.GAME / 7E.plus REA reverse-engineering analysis.",
-    lifespan=lifespan
+    lifespan=lifespan,
+    docs_url=None if production else "/docs",
+    redoc_url=None if production else "/redoc",
+    openapi_url=None if production else "/openapi.json",
 )
 
 # Exception handlers for standard 7E response contracts
@@ -170,8 +176,9 @@ async def log_request_duration(request: Request, call_next):
     started_at = time.perf_counter()
     response = await call_next(request)
     cookie_present = settings.AUTH_COOKIE_NAME in request.cookies
-    logger.info("http.request method=%s path=%s status=%s auth_cookie=%s duration_ms=%.1f",
-                request.method, request.url.path, response.status_code, cookie_present,
+    route = request.scope.get("route")
+    logger.info("http.request method=%s route=%s status=%s auth_cookie=%s duration_ms=%.1f",
+                request.method, getattr(route, "path", "-"), response.status_code, cookie_present,
                 (time.perf_counter() - started_at) * 1000)
     return response
 
@@ -196,9 +203,11 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "Token", "X-Cron-Secret", "X-Idempotency-Key", "X-Step-Up-Token"],
     max_age=600,
 )
-
-
-
+app.add_middleware(
+    SecurityHeadersMiddleware,
+    production=production,
+    docs_paths=() if production else ("/docs", "/docs/oauth2-redirect", "/redoc"),
+)
 
 # Mount API Routers
 app.include_router(auth_router, prefix=settings.API_V1_STR)
@@ -245,9 +254,7 @@ async def readiness_check():
 
 @app.get("/", tags=["Root"])
 async def root():
-    return {
-        "name": settings.PROJECT_NAME,
-        "version": settings.VERSION,
-        "docs": "/docs",
-        "redoc": "/redoc"
-    }
+    metadata = {"name": settings.PROJECT_NAME, "version": settings.VERSION}
+    if not production:
+        metadata.update({"docs": "/docs", "redoc": "/redoc"})
+    return metadata

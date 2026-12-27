@@ -70,47 +70,26 @@ COOKIE_JAR = CookieJar()
 OPENER = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(COOKIE_JAR))
 
 
-def _safe_for_log(value):
-    if isinstance(value, dict):
-        return {key: ("<redacted>" if str(key).lower() in {
-            "pwd", "password", "token", "acv", "ticket", "access_token"} else _safe_for_log(item))
-            for key, item in value.items()}
-    if isinstance(value, list):
-        return [_safe_for_log(item) for item in value]
-    return value
-
-
 def call(method, path, payload=None, token=None):
     body = json.dumps(payload).encode() if payload is not None else None
-    headers = {"Content-Type": "application/json"}
-    if token:
-        headers["Authorization"] = "Bearer <redacted>"
     request_headers = {"Content-Type": "application/json"}
     if token:
         request_headers["Authorization"] = "Bearer " + token
     req = urllib.request.Request(BASE + path, data=body, headers=request_headers, method=method)
-    print("\nHTTP_REQUEST", json.dumps({"method": method, "url": BASE + path,
-        "headers": headers, "body": _safe_for_log(payload)}, sort_keys=True))
+    print("\nHTTP_REQUEST", method, path.split("?", 1)[0])
     try:
         with OPENER.open(req, timeout=15) as response:
             text = response.read().decode()
-            try:
-                rendered = json.dumps(_safe_for_log(json.loads(text)), sort_keys=True)
-            except ValueError:
-                rendered = text
-            print("HTTP_RESPONSE", response.status, rendered)
+            print("HTTP_RESPONSE", response.status)
             return response.status, json.loads(text) if text else None
     except urllib.error.HTTPError as exc:
         text = exc.read().decode()
-        try:
-            rendered = json.dumps(_safe_for_log(json.loads(text)), sort_keys=True)
-        except ValueError:
-            rendered = text
-        print("HTTP_RESPONSE", exc.code, rendered)
+        print("HTTP_RESPONSE", exc.code)
         return exc.code, json.loads(text) if text else None
     except Exception as exc:
-        print("HTTP_RESPONSE_ERROR", type(exc).__name__, str(exc))
-        return 0, {"error": str(exc)}
+        error_type = type(exc).__name__
+        print("HTTP_RESPONSE_ERROR", error_type)
+        return 0, {"error": error_type}
 
 
 def account(label, seed=None):
@@ -213,7 +192,6 @@ async def ws_action(token, payload):
                 snapshot = parsed
                 break
         print("WS_FIRST_SNAPSHOT", json.dumps(snapshot, sort_keys=True))
-        print("WS_REQUEST", json.dumps(payload, sort_keys=True))
         await socket.send(json.dumps(payload))
         for _ in range(24):
             raw = await asyncio.wait_for(socket.recv(), 8)

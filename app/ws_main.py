@@ -6,13 +6,15 @@ from fastapi import FastAPI
 from fastapi.responses import PlainTextResponse
 
 from app.config import settings
-from app.core.observability import initialize_sentry
+from app.core.observability import configure_server_logging, initialize_sentry
+from app.core.http_security import SecurityHeadersMiddleware
 from app.core.readiness import readiness_response
 from app.core.websocket_manager import ws_manager
 from app.websocket.endpoint import gateway_router
 from app.database import engine, verify_database_ready
 from app.workers.metrics import database_pool_values, prometheus_text
 
+configure_server_logging()
 initialize_sentry()
 
 
@@ -31,6 +33,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="SAT WebSocket Gateway", lifespan=lifespan,
     docs_url=None, redoc_url=None, openapi_url=None)
+app.add_middleware(SecurityHeadersMiddleware, production=settings.ENVIRONMENT == "production")
 app.include_router(gateway_router)
 
 
