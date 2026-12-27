@@ -6,9 +6,10 @@ from threading import Lock
 from time import monotonic, time
 
 import httpx
+import jwt
 from cryptography.x509 import load_pem_x509_certificate
 from fastapi import HTTPException
-from jose import JWTError, jwt
+from jwt.exceptions import PyJWTError
 
 from app.config import settings
 
@@ -49,7 +50,7 @@ def verify_signup_phone(token: str) -> VerifiedSignupPhone:
     invalid = HTTPException(400, "Phone verification is invalid or expired. Verify your mobile number again.")
     try:
         header = jwt.get_unverified_header(token)
-    except (JWTError, ValueError, TypeError):
+    except (PyJWTError, ValueError, TypeError):
         raise invalid from None
     key_id = header.get("kid")
     if header.get("alg") != "RS256" or not isinstance(key_id, str) or not key_id:
@@ -65,15 +66,14 @@ def verify_signup_phone(token: str) -> VerifiedSignupPhone:
         claims = jwt.decode(
             token, key, algorithms=["RS256"], audience=project_id,
             issuer=f"https://securetoken.google.com/{project_id}",
-            options={"require_aud": True, "require_iss": True, "require_exp": True,
-                     "require_iat": True, "require_sub": True},
+            options={"require": ["aud", "iss", "exp", "iat", "sub"], "strict_aud": True},
         )
-    except (JWTError, ValueError, TypeError):
+    except (PyJWTError, ValueError, TypeError):
         raise invalid from None
     now = int(time())
     phone, subject, auth_time = claims.get("phone_number"), claims.get("sub"), claims.get("auth_time")
     provider = claims.get("firebase")
-    if (claims.get("aud") != project_id or not isinstance(subject, str) or not 1 <= len(subject) <= 128
+    if (not isinstance(subject, str) or not 1 <= len(subject) <= 128
             or not isinstance(provider, dict) or provider.get("sign_in_provider") != "phone"
             or not isinstance(phone, str) or not re.fullmatch(r"\+[1-9][0-9]{9,14}", phone)
             or type(claims.get("iat")) is not int or type(claims.get("exp")) is not int

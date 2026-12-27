@@ -1,6 +1,6 @@
 # Phase 5 security verification
 
-Scope covers the committed Phase 4 baseline, the SAT backend and frontend lockfiles, local test runs, and the proposed PostgreSQL role scripts. Production databases, live payment providers, live SMS, and deployment control planes are outside the evidence.
+Scope covers the committed Phase 4 baseline, the SAT backend and frontend lockfiles, local test runs, and the proposed PostgreSQL role scripts. The JWT dependency follow-up is recorded below. Production databases, live payment providers, live SMS, and deployment control planes are outside the evidence.
 
 ## Original audit findings
 
@@ -38,10 +38,10 @@ Scope covers the committed Phase 4 baseline, the SAT backend and frontend lockfi
 
 | Finding | Severity | Status | Evidence and next step |
 |---|---|---|---|
-| `python-jose==3.5.0` advisory | Critical package advisory | Open | [Backend lockfile](../../uv.lock#L1080). [SAT JWT decoding](../../app/core/security.py#L85) binds the allowed algorithm to configuration and [Firebase proof checking](../../app/services/firebase_phone.py#L65) pins RS256. No vulnerable application path was verified. Keep explicit algorithm and key-type separation and plan a reviewed move to a maintained dependency. The audit returned no fixed version. [CVE-2026-85394](https://github.com/advisories/GHSA-3qf3-8w2g-rqmx) |
-| `ecdsa==0.19.2` advisory | High package advisory | Open | [Transitive dependency](../../uv.lock#L324). Application token algorithms reviewed were SAT's default HS256 and Firebase RS256. The advisory applies to ECDSA operations. Review deployment algorithm configuration and remove the affected dependency where feasible. The audit returned no fixed version. [CVE-2024-23342](https://github.com/advisories/GHSA-wj6h-64fc-37mp) |
+| `python-jose==3.5.0` advisory | Critical package advisory | Fixed | [The backend lockfile](../../uv.lock#L1021) now uses PyJWT. [SAT JWT decoding](../../app/core/security.py#L87) enforces the configured algorithm and exact audience. [Firebase proof checking](../../app/services/firebase_phone.py#L65) pins RS256 and verifies the project issuer and audience. [CVE-2026-85394](https://github.com/advisories/GHSA-3qf3-8w2g-rqmx) |
+| `ecdsa==0.19.2` advisory | High package advisory | Fixed | Replacing `python-jose` removed its `ecdsa` dependency from the [frozen backend lockfile](../../uv.lock#L1021) and local test environment. [CVE-2024-23342](https://github.com/advisories/GHSA-wj6h-64fc-37mp) |
 
-The frontend advisory audit reported zero findings. The locked Python runtime export produced two distinct advisory IDs across the 51 packages checked. No dependency changes were made in Phase 5.
+The original Phase 5 Python audit reported two distinct advisories across 51 checked packages. The follow-up audit reported zero advisories and zero skipped packages across all 49 frozen backend runtime versions, including the conditional pins for other platforms. The frontend advisory audit reported zero findings both times.
 
 Gitleaks 8.30.1 reported 16 generic matches across 212 commits reachable from local refs and reflogs, and eight generic matches in the tracked HEAD snapshot. The review found empty historical cricket-key slots in `.env.example:74–75` at `9424219d`, synthetic inputs in [auth tests](../../tests/test_auth.py#L55), and idempotency values in [wallet tests](../../tests/aviator/test_main_wallet_routing.py#L70) and [cricket verification](../../verify_cricket_system.py#L65). The scan identified no confirmed live secret. Its coverage is limited to the available local repository and detectable formats.
 
@@ -54,6 +54,12 @@ Gitleaks 8.30.1 reported 16 generic matches across 212 commits reachable from lo
 - **Fixture correction rerun:** 30 passed, including all eight baseline failures. Only tests changed. [Production configuration](../../tests/test_production_config.py#L10), [WebSocket origin](../../tests/test_phase6_security.py#L6) and [Aviator engine](../../tests/aviator/test_engine_mode.py#L111) fixtures were updated to Phase 4's TLS configuration. [Aviator authenticated-user fixtures](../../tests/aviator/test_main_wallet_transactions.py#L676) now supply the session expiry required by the Phase 3 contract. The final fixtures were verified by targeted reruns.
 - **Targeted backend concurrency:** 126 tests passed, including [concurrent daily rewards](../../tests/test_security_phase1.py#L122), [duplicate wallet debits and concurrent overdraft prevention](../../tests/test_wallet_core.py#L176), [concurrent lottery settlement](../../tests/test_lottery_phase8.py#L111), [PostgreSQL idempotency](../../tests/test_idempotency_postgres_concurrency.py#L17), and the optional PostgreSQL outbox checks.
 
+## JWT dependency follow-up
+
+Local compatibility checks verified access tokens, refresh tokens, both WebSocket ticket types, and a Firebase phone proof legitimately signed using the previous library. The [credential regression test](../../tests/aviator/test_credential_separation.py#L45) also covers missing expiry or subject claims and rejects a list-valued audience where SAT expects one exact string.
+
+The full backend suite passed all 628 tests against disposable loopback PostgreSQL and local Redis DB 15, including the opt-in PostgreSQL idempotency and outbox tests and the Mini Roulette gateway test.
+
 ## Before production sign-off
 
-Resolve the two Python dependency advisories and verify the replacement or mitigation against the JWT and Firebase tests. Provision distinct production database identities and validate effective privileges and TLS in an approved staging environment before a credential cutover. Managed settings and live Firebase, SMS and payment flows remain unverified. RLS remains a separate proposal for approval.
+Provision distinct production database identities and validate effective privileges and TLS in an approved staging environment before a credential cutover. Managed settings and live Firebase, SMS and payment flows remain unverified. RLS remains a separate proposal for approval.

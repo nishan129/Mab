@@ -2,8 +2,8 @@ import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
 
+import jwt
 import pytest
-from jose import jwt
 from starlette.websockets import WebSocketDisconnect
 
 from app.config import settings
@@ -45,8 +45,9 @@ def test_http_auth_rejects_aviator_ticket_and_refresh_token(client, credentials)
 def test_http_auth_requires_both_access_claims(client, credentials):
     access, _, _ = credentials
     for claim, value in (("purpose", "ws_ticket"), ("aud", "aviator_ws"),
-                         ("purpose", None), ("aud", None)):
-        claims = jwt.get_unverified_claims(access)
+                         ("aud", ["sat_api"]), ("purpose", None), ("aud", None),
+                         ("exp", None), ("sub", None)):
+        claims = jwt.decode(access, options={"verify_signature": False})
         if value is None:
             claims.pop(claim)
         else:
@@ -72,9 +73,9 @@ def test_aviator_socket_requires_its_ticket(client, credentials, credential):
 
 def test_aviator_socket_accepts_its_ticket(client, credentials):
     access, _, ticket = credentials
-    access_claims = jwt.get_unverified_claims(access)
+    access_claims = jwt.decode(access, options={"verify_signature": False})
     assert (access_claims["purpose"], access_claims["aud"]) == ("access", "sat_api")
-    ticket_claims = jwt.get_unverified_claims(ticket)
+    ticket_claims = jwt.decode(ticket, options={"verify_signature": False})
     assert (ticket_claims["purpose"], ticket_claims["aud"]) == ("ws_ticket", "aviator_ws")
     with client.websocket_connect(f"/ws/aviator?ticket={ticket}") as socket:
         snapshot = socket.receive_json()
@@ -89,7 +90,7 @@ def test_aviator_socket_accepts_its_ticket(client, credentials):
 ])
 def test_aviator_socket_requires_both_ticket_claims(client, credentials, claim, value):
     _, _, ticket = credentials
-    claims = jwt.get_unverified_claims(ticket)
+    claims = jwt.decode(ticket, options={"verify_signature": False})
     if value is None:
         claims.pop(claim)
     else:
@@ -121,7 +122,7 @@ def test_refresh_endpoint_checks_credential_type_and_rotates(client, credentials
     replacement = response.cookies[settings.REFRESH_COOKIE_NAME]
     assert replacement != refresh
     for original in (refresh, replacement):
-        claims = jwt.get_unverified_claims(original)
+        claims = jwt.decode(original, options={"verify_signature": False})
         assert claims["purpose"] == "refresh"
         assert claims["aud"] == "sat_auth_refresh"
     assert client.get("/api/aviator/ws-ticket").status_code == 200

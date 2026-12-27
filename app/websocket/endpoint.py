@@ -3,9 +3,10 @@ import json
 import logging
 import secrets
 from datetime import datetime, timedelta, timezone
+
+import jwt
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from fastapi import Depends, HTTPException
-from jose import jwt
 from starlette.concurrency import run_in_threadpool
 from app.core.security import SOCKET_TICKET_PURPOSE, credential_is_revoked, decode_credential, decode_token
 from app.core.dependencies import get_current_user

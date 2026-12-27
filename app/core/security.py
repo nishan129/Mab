@@ -1,11 +1,13 @@
-import bcrypt
 import hashlib
 import secrets
 from datetime import datetime, timedelta, timezone
+from typing import Optional, Any, Union
+
+import bcrypt
+import jwt
 from cryptography.exceptions import InvalidKey
 from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
-from typing import Optional, Any, Union
-from jose import jwt, JWTError
+from jwt.exceptions import PyJWTError
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 from app.config import settings
@@ -87,10 +89,10 @@ def decode_credential(token: str, *, purpose: str, audience: str) -> Optional[di
     try:
         payload = jwt.decode(token, settings.SECRET_KEY.get_secret_value(),
             algorithms=[settings.ALGORITHM], audience=audience,
-            options={"require_aud": True, "require_exp": True, "require_sub": True})
-    except (JWTError, ValueError, TypeError):
+            options={"require": ["aud", "exp", "sub"], "strict_aud": True})
+    except (PyJWTError, ValueError, TypeError):
         return None
-    if payload.get("purpose") != purpose or payload["aud"] != audience:
+    if payload.get("purpose") != purpose:
         return None
     deadline = payload.get("session_exp")
     if deadline is not None and (type(deadline) is not int or deadline <= datetime.now(timezone.utc).timestamp()):

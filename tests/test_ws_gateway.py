@@ -1,7 +1,7 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 
-from jose import jwt
+import jwt
 from starlette.websockets import WebSocketDisconnect
 
 from app.config import settings

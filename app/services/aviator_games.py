@@ -16,8 +16,8 @@ from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, ROUND_DOWN, localcontext
 
+import jwt
 from fastapi import APIRouter, Body, Depends, Query, WebSocket, WebSocketDisconnect, HTTPException
-from jose import jwt
 from sqlalchemy import and_, func, select, update
 from sqlalchemy.exc import IntegrityError
 

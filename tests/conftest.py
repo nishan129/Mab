@@ -11,7 +11,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 from cryptography.hazmat.primitives.twofactor.totp import TOTP
-from jose import jwt
+import jwt
 from typing import Generator
 from starlette.testclient import TestClient
 from sqlalchemy import create_engine
