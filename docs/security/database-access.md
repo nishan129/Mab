@@ -1,14 +1,30 @@
-# PostgreSQL service roles
+# PostgreSQL runtime and migration access
 
-Use these scripts against a dedicated SAT database after review. The bootstrap revokes default database and `public` schema access from `PUBLIC`. It is a one-time cluster-level role setup and assumes both role names are available.
+## Identities and privileges
 
-1. Create an empty SAT database using an operator account with database ownership and role creation rights. Apply [bootstrap_sat_roles.sql](../../scripts/sql/bootstrap_sat_roles.sql) while connected to that database. Keep unrelated applications and extensions with their own credentials and schemas.
-2. Provision separate login credentials for the two roles through the provider or an interactive `psql \password` session, then enable login for the provisioned accounts. The scripts contain no passwords. Keep the migration credential in the pre-deploy job and the runtime credential in the API, gateway and worker processes.
-3. Run `alembic upgrade head` as `sat_migrator` so it owns the SAT objects. Then run [grant_sat_runtime.sql](../../scripts/sql/grant_sat_runtime.sql) as that role. The grant script is transactional and repeatable. Review the table allowlist with every migration. New tables receive no runtime grants by default.
-4. On an existing database, inventory object owners and effective grants on a restored copy first. Move only SAT-owned objects to the migration role in a reviewed DBA change, including tables, sequences, the Alembic version table and trigger functions. Verify database ownership, role memberships and defaults before changing service credentials. Update deployment tooling so pre-deploy and runtime receive distinct DSNs before cutover.
+Use two PostgreSQL login roles in the dedicated SAT database:
 
-The runtime role can read `alembic_version` for startup checks. It can append ledger rows and audit events using the existing services, and can take row locks on mutable records. Sequence usage is limited to sequences owned by tables the role can insert into. Legacy tables without runtime callers receive no grants. The role has no ownership, schema creation, role creation, database creation, replication, RLS bypass, grant options or routine execution grants in the SAT schema. The allowlist is the union of current API, gateway and worker needs. It still permits the wallet updates required by `WalletLedgerService.post()`, so application authorization and the ledger transaction remain essential.
+- `sat_migrator` is used only by Alembic. It owns the SAT schema objects and has `USAGE, CREATE` on `public`.
+- `sat_runtime` is used by the API, WebSocket gateway, workers, and database-backed cron processes. It has no ownership, database or schema `CREATE`, `SUPERUSER`, `CREATEROLE`, `CREATEDB`, replication, or `BYPASSRLS` capability.
 
-Before rollout, verify migrations under the migration identity, signup and a wallet-ledger write under the runtime identity, and denial of schema creation, migration-table writes and ledger or audit mutation. Review any provider-supplied privileges separately.
+Run [bootstrap_sat_roles.sql](../../scripts/sql/bootstrap_sat_roles.sql) as the database operator. It is repeatable and contains no password. Provision each role's password through the database provider's secret UI or an interactive password command. Do not grant `sat_runtime` membership in `sat_migrator` or another privileged role.
 
-PostgreSQL references [Role attributes](https://www.postgresql.org/docs/current/role-attributes.html) and [default privileges](https://www.postgresql.org/docs/current/sql-alterdefaultprivileges.html).
+Run Alembic with `MIGRATION_DATABASE_URL` only. It refuses to use `DATABASE_URL` as a fallback. In production set `MIGRATION_MODE=true`; the migration process then requires a TLS-verified migration DSN and rejects a runtime `DATABASE_URL`. Runtime processes require `DATABASE_URL` and reject `MIGRATION_DATABASE_URL`. Both production DSNs require `sslmode=require`, `verify-ca`, or `verify-full`, plus `gssencmode=disable`.
+
+After each migration, run [grant_sat_runtime.sql](../../scripts/sql/grant_sat_runtime.sql) as `sat_migrator`. The grant script first revokes current grants and reapplies the explicit runtime table/column allowlist. Default privileges revoke future table, sequence, and function access from `PUBLIC` and `sat_runtime`; new objects remain private until their runtime use is reviewed and added to the allowlist. The script checks role attributes, database/schema `CREATE`, and ownership.
+
+On an existing database, first inventory owners and grants on a restored copy. Do not change owners in place until the provider's database owner, extensions, and current object ownership have been reviewed. Migrations must run as `sat_migrator` so new tables and sequences receive the expected owner and default ACLs.
+
+## Release ordering
+
+Render service auto-deploy is disabled for all API, gateway, worker, and cron services in `render.yaml`; the API's pre-deploy migration command is removed. The separate GitHub Actions workflow `.github/workflows/render-migrate.yml` is a manual migration job. It receives only `MIGRATION_DATABASE_URL`, checks out the selected release ref, and runs `alembic upgrade head`.
+
+Configure the GitHub environment `sat-production-migrations` with required reviewer approval and add `MIGRATION_DATABASE_URL` as an environment secret. Do not add that value to any Render service or shared Render environment group. After the workflow succeeds, deploy the **same commit** manually to each Render API, gateway, worker, and cron service. Do not deploy application services while the migration workflow is pending or failed. Runtime services also check `alembic_version` against the code's Alembic head before serving traffic or starting database-backed worker/cron work, so a service deployed early fails closed instead of operating against an older schema.
+
+Migrations still need the expand/migrate/contract pattern so the old release can operate while an additive migration is applied. Keep the previous release active until the migration job succeeds. For this Phase 2 change, rollback means redeploying the previous application commit against the unchanged schema; do not run an Alembic downgrade as an automatic rollback. If a future migration is not backward-compatible, pause traffic/workers and use its reviewed recovery plan instead of rolling application code back.
+
+## Local verification
+
+Use disposable local PostgreSQL databases and roles. Run the bootstrap script twice, run `alembic upgrade head` as `sat_migrator`, then apply the grants as `sat_migrator`. Connect as `sat_runtime` and verify the wallet, betting, settlement, and admin application flows. Confirm a runtime `CREATE TABLE` fails, `sat_runtime` owns no database/schema objects, and its PostgreSQL role attributes are all restricted. Keep the runtime table allowlist current with each schema change.
+
+The SQL follows PostgreSQL's [role attribute](https://www.postgresql.org/docs/current/role-attributes.html), [default privilege](https://www.postgresql.org/docs/current/sql-alterdefaultprivileges.html), and [grant](https://www.postgresql.org/docs/current/sql-grant.html) rules.

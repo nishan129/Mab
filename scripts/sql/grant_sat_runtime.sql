@@ -6,8 +6,33 @@ BEGIN
     IF current_user <> 'sat_migrator' THEN
         RAISE EXCEPTION 'SAT runtime grants must be applied as sat_migrator';
     END IF;
+    IF EXISTS (
+        SELECT 1 FROM pg_roles
+        WHERE rolname = 'sat_runtime'
+          AND (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls OR rolreplication)
+    ) THEN
+        RAISE EXCEPTION 'sat_runtime has a prohibited PostgreSQL role attribute';
+    END IF;
+    IF pg_has_role('sat_runtime', 'sat_migrator', 'MEMBER') THEN
+        RAISE EXCEPTION 'sat_runtime must not be a member of sat_migrator';
+    END IF;
 END
 $$;
+
+-- Keep future objects private. New runtime access must be explicitly reviewed
+-- and added to the allowlist below after each migration.
+ALTER DEFAULT PRIVILEGES FOR ROLE sat_migrator
+    REVOKE ALL ON TABLES FROM PUBLIC, sat_runtime;
+ALTER DEFAULT PRIVILEGES FOR ROLE sat_migrator
+    REVOKE ALL ON SEQUENCES FROM PUBLIC, sat_runtime;
+ALTER DEFAULT PRIVILEGES FOR ROLE sat_migrator
+    REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC, sat_runtime;
+ALTER DEFAULT PRIVILEGES FOR ROLE sat_migrator IN SCHEMA public
+    REVOKE ALL ON TABLES FROM PUBLIC, sat_runtime;
+ALTER DEFAULT PRIVILEGES FOR ROLE sat_migrator IN SCHEMA public
+    REVOKE ALL ON SEQUENCES FROM PUBLIC, sat_runtime;
+ALTER DEFAULT PRIVILEGES FOR ROLE sat_migrator IN SCHEMA public
+    REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC, sat_runtime;
 
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC, sat_runtime;
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC, sat_runtime;
@@ -27,6 +52,8 @@ GRANT SELECT, INSERT ON
     public.vip_levels, public.wallet_ledger, public.wallet_transactions,
     public.withdrawal_ledger
 TO sat_runtime;
+-- AdminService fills the idempotency request key after the receipt row is flushed.
+GRANT UPDATE (request_key) ON public.wallet_transactions TO sat_runtime;
 
 -- Aviator retries lock action receipts. PostgreSQL requires UPDATE on at least
 -- one column for SELECT FOR UPDATE, so the replay payload remains read-only.
@@ -84,6 +111,29 @@ BEGIN
     LOOP
         EXECUTE format('GRANT USAGE ON SEQUENCE %s TO sat_runtime', sequence_name);
     END LOOP;
+END
+$$;
+
+DO $$
+BEGIN
+    IF has_database_privilege('sat_runtime', current_database(), 'CREATE')
+       OR has_schema_privilege('sat_runtime', 'public', 'CREATE') THEN
+        RAISE EXCEPTION 'sat_runtime has DDL privilege';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM pg_class
+        WHERE relnamespace = 'public'::regnamespace
+          AND relowner = 'sat_runtime'::regrole
+          AND relkind IN ('r', 'p', 'S', 'v', 'm', 'f')
+    ) THEN
+        RAISE EXCEPTION 'sat_runtime owns an object in public';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM pg_database
+        WHERE datname = current_database() AND datdba = 'sat_runtime'::regrole
+    ) THEN
+        RAISE EXCEPTION 'sat_runtime owns the SAT database';
+    END IF;
 END
 $$;
 

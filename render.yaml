@@ -1,6 +1,7 @@
 services:
   - type: web
     name: sat-api
+    autoDeployTrigger: off
     runtime: docker
     region: singapore
     plan: 1c-2g
@@ -8,7 +9,6 @@ services:
     dockerfilePath: ./Dockerfile
     dockerContext: .
     healthCheckPath: /health
-    preDeployCommand: alembic upgrade head
     envVars:
       - fromGroup: sat-data-encryption-keyring
       - fromGroup: sat-api-config
@@ -47,6 +47,7 @@ services:
 
   - type: web
     name: sat-ws-gateway
+    autoDeployTrigger: off
     runtime: docker
     region: singapore
     plan: 1c-2g
@@ -103,6 +104,7 @@ services:
 
   - type: worker
     name: sat-lottery-worker
+    autoDeployTrigger: off
     runtime: docker
     region: singapore
     plan: 0.5c-512mb
@@ -129,6 +131,7 @@ services:
 
   - type: worker
     name: sat-cricket-worker
+    autoDeployTrigger: off
     runtime: docker
     region: singapore
     plan: 0.5c-512mb
@@ -156,6 +159,7 @@ services:
 
   - type: worker
     name: sat-outbox-relay
+    autoDeployTrigger: off
     runtime: docker
     region: singapore
     plan: 0.5c-512mb
@@ -181,6 +185,7 @@ services:
 
   - type: worker
     name: sat-aviator-engine
+    autoDeployTrigger: off
     runtime: docker
     region: singapore
     plan: 0.5c-512mb
@@ -206,6 +211,7 @@ services:
 
   - type: worker
     name: sat-aviator-wallet-repair
+    autoDeployTrigger: off
     runtime: docker
     region: singapore
     plan: 0.5c-512mb
@@ -231,6 +237,7 @@ services:
 
   - type: cron
     name: sat-lottery-tick-cron
+    autoDeployTrigger: off
     runtime: docker
     region: singapore
     plan: 0.5c-512mb
@@ -260,6 +267,7 @@ services:
 
   - type: cron
     name: sat-road-crossing-recovery
+    autoDeployTrigger: off
     runtime: docker
     region: singapore
     plan: 0.5c-512mb
@@ -281,6 +289,7 @@ services:
 
   - type: cron
     name: sat-wallet-reconciliation
+    autoDeployTrigger: off
     runtime: docker
     region: singapore
     plan: 0.5c-512mb
@@ -306,6 +315,7 @@ services:
 
   - type: cron
     name: sat-market-report
+    autoDeployTrigger: off
     runtime: docker
     region: singapore
     plan: 0.5c-512mb

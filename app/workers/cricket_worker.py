@@ -7,7 +7,7 @@ from datetime import datetime
 from sqlalchemy import func, select, text
 from app.config import settings
 from app.core.observability import initialize_sentry
-from app.database import SessionLocal, engine
+from app.database import SessionLocal, engine, verify_database_ready
 from app.models.cricket import CricketBet
 from app.services.cricket_service import CricketService
 from app.services.cricket_live_stream import start_exchange_redis_fanout, stop_exchange_redis_fanout
@@ -103,4 +103,5 @@ async def run():
 
 
 if __name__ == "__main__":
+    verify_database_ready()
     asyncio.run(run())

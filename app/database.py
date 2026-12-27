@@ -14,7 +14,7 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 
-database_url = normalize_database_url(settings.DATABASE_URL.get_secret_value())
+database_url = normalize_database_url(settings.require_runtime_database_url())
 
 engine: Engine = create_engine(
     database_url,

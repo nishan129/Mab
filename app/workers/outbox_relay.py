@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.core.observability import initialize_sentry
-from app.database import SessionLocal, engine
+from app.database import SessionLocal, engine, verify_database_ready
 from app.models.outbox import OutboxEvent
 from app.workers.metrics import publish as publish_metrics
 from app.workers.runtime import (bounded_backoff_seconds, heartbeat,
@@ -193,4 +193,5 @@ async def run() -> None:
 
 
 if __name__ == "__main__":
+    verify_database_ready()
     asyncio.run(run())

@@ -33,6 +33,43 @@ def test_non_metrics_production_settings_can_load_without_monitoring_secret():
     assert _production_settings(MONITORING_TOKEN=None).ENVIRONMENT == "production"
 
 
+def _production_migration_settings(**overrides):
+    values = {
+        "_env_file": None,
+        "ENVIRONMENT": "production",
+        "MIGRATION_MODE": True,
+        "DATABASE_URL": None,
+        "MIGRATION_DATABASE_URL": "postgresql+psycopg://migrator@db.example.net:5432/sat?sslmode=verify-full&gssencmode=disable",
+    }
+    values.update(overrides)
+    return Settings(**values)
+
+
+def test_production_migration_job_accepts_only_migration_dsn():
+    settings = _production_migration_settings()
+    assert settings.DATABASE_URL is None
+    assert settings.require_migration_database_url().startswith("postgresql+psycopg://migrator@")
+
+
+def test_production_migration_job_requires_migration_dsn_and_tls():
+    with pytest.raises(ValidationError, match="MIGRATION_DATABASE_URL is required"):
+        _production_migration_settings(MIGRATION_DATABASE_URL=None)
+    with pytest.raises(ValidationError, match="MIGRATION_DATABASE_URL must require PostgreSQL TLS"):
+        _production_migration_settings(MIGRATION_DATABASE_URL="postgresql://migrator@db.example.net/sat")
+
+
+def test_alembic_never_falls_back_to_runtime_database_url():
+    settings = _production_settings()
+    with pytest.raises(RuntimeError, match="never used"):
+        settings.require_migration_database_url()
+
+
+def test_runtime_production_settings_reject_migration_credential():
+    with pytest.raises(ValidationError, match="reserved for the separate migration job"):
+        _production_settings(MIGRATION_DATABASE_URL=
+            "postgresql+psycopg://migrator@db.example.net:5432/sat?sslmode=verify-full&gssencmode=disable")
+
+
 def test_production_requires_dedicated_data_encryption_keyring():
     with pytest.raises(ValidationError, match="dedicated production data-encryption keyring"):
         _production_settings(DATA_ENCRYPTION_KEYS=None, DATA_ENCRYPTION_ACTIVE_KEY_ID=None)

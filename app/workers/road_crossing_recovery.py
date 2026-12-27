@@ -5,7 +5,7 @@ import json
 import logging
 
 from app.core.observability import initialize_sentry
-from app.database import SessionLocal, engine
+from app.database import SessionLocal, engine, verify_database_ready
 from app.services.road_crossing_service import recover_expired_rounds
 
 logging.basicConfig(level=logging.INFO)
@@ -26,4 +26,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    verify_database_ready()
     raise SystemExit(main())

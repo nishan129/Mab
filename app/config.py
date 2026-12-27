@@ -12,7 +12,7 @@ class Settings(BaseSettings):
     WS_STR: str = "/ws"
     
     # Security & JWT
-    SECRET_KEY: SecretStr
+    SECRET_KEY: SecretStr | None = None
     MONITORING_TOKEN: SecretStr | None = None
     WITHDRAWAL_ENCRYPTION_KEY: SecretStr | None = None
     DATA_ENCRYPTION_KEYS: dict[str, SecretStr] | None = None
@@ -30,7 +30,9 @@ class Settings(BaseSettings):
     FANTASY_FREE_PASS_ENABLED: bool = False
     
     # Database
-    DATABASE_URL: SecretStr
+    DATABASE_URL: SecretStr | None = None
+    MIGRATION_DATABASE_URL: SecretStr | None = None
+    MIGRATION_MODE: bool = False
     REDIS_URL: SecretStr | None = None
     SENTRY_DSN: SecretStr | None = None
     SENTRY_RELEASE: str | None = None
@@ -172,17 +174,29 @@ class Settings(BaseSettings):
     EXCHANGE_ORDERS_PER_MINUTE: int = 30
     EXCHANGE_HOUSE_LIQUIDITY_ENABLED: bool = False
 
-    @field_validator("DATABASE_URL")
+    @field_validator("DATABASE_URL", "MIGRATION_DATABASE_URL")
     @classmethod
-    def require_postgresql(cls, value: SecretStr) -> SecretStr:
+    def require_postgresql(cls, value: SecretStr | None, info) -> SecretStr | None:
+        if value is None:
+            return None
         from sqlalchemy.engine import make_url
         try:
             url = make_url(value.get_secret_value().strip())
         except Exception:
-            raise ValueError("DATABASE_URL must be a valid PostgreSQL URL") from None
+            raise ValueError(f"{info.field_name} must be a valid PostgreSQL URL") from None
         if not url.drivername.startswith("postgresql"):
-            raise ValueError("DATABASE_URL must point to PostgreSQL")
+            raise ValueError(f"{info.field_name} must point to PostgreSQL")
         return value
+
+    def require_runtime_database_url(self) -> str:
+        if self.DATABASE_URL is None:
+            raise RuntimeError("DATABASE_URL is required by runtime services")
+        return self.DATABASE_URL.get_secret_value()
+
+    def require_migration_database_url(self) -> str:
+        if self.MIGRATION_DATABASE_URL is None:
+            raise RuntimeError("MIGRATION_DATABASE_URL is required for Alembic; runtime DATABASE_URL is never used")
+        return self.MIGRATION_DATABASE_URL.get_secret_value()
 
     @field_validator("ENVIRONMENT", mode="before")
     @classmethod
@@ -233,6 +247,20 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_settings(self):
+        if self.MIGRATION_MODE:
+            if self.ENVIRONMENT == "production":
+                if self.DATABASE_URL is not None:
+                    raise ValueError("Migration jobs must not receive runtime DATABASE_URL")
+                self._validate_production_postgresql_url(self.MIGRATION_DATABASE_URL, "MIGRATION_DATABASE_URL")
+            return self
+
+        if self.DATABASE_URL is None:
+            raise ValueError("DATABASE_URL is required by runtime services")
+        if self.SECRET_KEY is None:
+            raise ValueError("SECRET_KEY is required by runtime services")
+        if self.MIGRATION_DATABASE_URL is not None and self.ENVIRONMENT == "production":
+            raise ValueError("MIGRATION_DATABASE_URL is reserved for the separate migration job")
+
         if self.AVIATOR_MAX_BET < self.AVIATOR_MIN_BET:
             raise ValueError("AVIATOR_MAX_BET must be greater than or equal to AVIATOR_MIN_BET")
         if self.LIVE_WINS_MAX_STREAMS < 1 or self.LIVE_WINS_POLL_SECONDS <= 0:
@@ -277,14 +305,7 @@ class Settings(BaseSettings):
         }:
             raise ValueError("TURNSTILE_SECRET_KEY must be explicitly configured in production")
 
-        from sqlalchemy.engine import make_url
-        database = make_url(self.DATABASE_URL.get_secret_value().strip())
-        if not database.host or database.host.lower() in {"localhost", "127.0.0.1", "::1"}:
-            raise ValueError("DATABASE_URL must use a non-local PostgreSQL host in production")
-        if database.query.get("sslmode") not in ("require", "verify-ca", "verify-full"):
-            raise ValueError("DATABASE_URL must require PostgreSQL TLS in production")
-        if database.query.get("gssencmode") != "disable":
-            raise ValueError("DATABASE_URL must set gssencmode=disable to enforce TLS in production")
+        self._validate_production_postgresql_url(self.DATABASE_URL, "DATABASE_URL")
         if self.DB_ECHO:
             raise ValueError("DB_ECHO must be false in production")
 
@@ -315,6 +336,19 @@ class Settings(BaseSettings):
         if self.PAYMENT_STUB_ENABLED:
             raise ValueError("PAYMENT_STUB_ENABLED must be false in production")
         return self
+
+    @staticmethod
+    def _validate_production_postgresql_url(value: SecretStr | None, name: str) -> None:
+        if value is None:
+            raise ValueError(f"{name} is required in production")
+        from sqlalchemy.engine import make_url
+        database = make_url(value.get_secret_value().strip())
+        if not database.host or database.host.lower() in {"localhost", "127.0.0.1", "::1"}:
+            raise ValueError(f"{name} must use a non-local PostgreSQL host in production")
+        if database.query.get("sslmode") not in ("require", "verify-ca", "verify-full"):
+            raise ValueError(f"{name} must require PostgreSQL TLS in production")
+        if database.query.get("gssencmode") != "disable":
+            raise ValueError(f"{name} must set gssencmode=disable to enforce TLS in production")
     
     model_config = SettingsConfigDict(
         env_file=".env",

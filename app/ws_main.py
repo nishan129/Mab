@@ -25,6 +25,7 @@ initialize_sentry()
 async def lifespan(_app: FastAPI):
     if not settings.REDIS_URL:
         raise RuntimeError("REDIS_URL is required by the WebSocket gateway")
+    verify_database_ready()
     try:
         await ws_manager.start()
         if not ws_manager._redis_ready:

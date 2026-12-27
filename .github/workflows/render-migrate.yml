@@ -1,0 +1,39 @@
+name: Render production database migration
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sat-production-database-migration
+  cancel-in-progress: false
+
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: sat-production-migrations
+    steps:
+      - name: Check out selected release commit
+        uses: actions/checkout@v4
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --disable-pip-version-check uv==0.11.25
+          uv sync --frozen --no-dev --no-install-project
+
+      - name: Apply Alembic migrations
+        env:
+          ENVIRONMENT: production
+          MIGRATION_MODE: "true"
+          MIGRATION_DATABASE_URL: ${{ secrets.MIGRATION_DATABASE_URL }}
+        run: uv run --no-sync alembic upgrade head
+
+      - name: Apply runtime privilege allowlist
+        env:
+          ENVIRONMENT: production
+          MIGRATION_MODE: "true"
+          MIGRATION_DATABASE_URL: ${{ secrets.MIGRATION_DATABASE_URL }}
+        run: uv run --no-sync python -m scripts.apply_runtime_grants

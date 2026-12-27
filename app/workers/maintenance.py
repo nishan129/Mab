@@ -15,7 +15,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert
 
 from app.config import settings
-from app.database import SessionLocal
+from app.database import SessionLocal, verify_database_ready
 from app.models.wallet import Wallet, WalletReconciliationProgress
 from app.services.market_analysis_service import MarketAnalysisService
 from app.services.wallet_ledger_service import WalletLedgerService
@@ -127,4 +127,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    verify_database_ready()
     main()

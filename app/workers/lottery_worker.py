@@ -8,7 +8,7 @@ from datetime import datetime
 
 from sqlalchemy import func, select
 
-from app.database import SessionLocal, engine
+from app.database import SessionLocal, engine, verify_database_ready
 from app.models.lottery import LotteryBet, LotteryPeriod
 from app.services.lottery_service import LotteryService
 from app.services.lottery_service import LIVE_GAME_TYPES
@@ -206,4 +206,5 @@ def settings_interval():
 
 
 if __name__ == "__main__":
+    verify_database_ready()
     asyncio.run(run())
