@@ -2,7 +2,7 @@ import importlib.util
 import secrets
 
 import pytest
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 from starlette.testclient import TestClient
 
 from app.config import Settings, settings
@@ -34,6 +34,7 @@ def test_api_headers_and_documentation(environment, expect_docs, monkeypatch):
     from app import main
 
     monkeypatch.setattr(settings, "ENVIRONMENT", environment)
+    monkeypatch.setattr(settings, "MONITORING_TOKEN", SecretStr(secrets.token_urlsafe(32)))
     monkeypatch.setattr(settings, "SENTRY_DSN", None)
     # Exercise route registration at startup without invoking network-dependent lifespan hooks.
     spec = importlib.util.spec_from_file_location("phase4_api_test", main.__file__)
@@ -84,9 +85,6 @@ def test_production_accepts_tls_settings(production_options):
     ("REDIS_URL", "rediss://cache.example.test/0?ssl_cert_reqs=none", "must verify the certificate"),
     ("REDIS_URL", "rediss://cache.example.test/0?ssl_check_hostname=false", "must verify the certificate"),
     ("DB_ECHO", True, "must be false in production"),
-    ("MONITORING_TOKEN", None, "MONITORING_TOKEN must be"),
-    ("MONITORING_TOKEN", "too-short", "MONITORING_TOKEN must be"),
-    ("MONITORING_TOKEN", "x" * 48, "MONITORING_TOKEN must be"),
 ])
 def test_production_rejects_insecure_connections_and_logging(production_options, variable, value, error):
     production_options[variable] = value

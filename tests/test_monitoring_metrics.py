@@ -5,10 +5,27 @@ from starlette.testclient import TestClient
 from app import ws_main
 from app.api.v1 import lottery
 from app.config import settings
+from app.core.monitoring import validate_monitoring_settings
 from app.main import app as api_app
 
 
 MONITORING_TOKEN = "local-test-monitoring-token-with-32-byte-strength-123"
+
+
+@pytest.mark.parametrize("token", [None, "too-short", "x" * 48])
+def test_production_metrics_services_reject_missing_or_weak_token(token, monkeypatch):
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(settings, "MONITORING_TOKEN", SecretStr(token) if token is not None else None)
+
+    with pytest.raises(RuntimeError, match="MONITORING_TOKEN"):
+        validate_monitoring_settings()
+
+
+def test_production_metrics_services_accept_strong_token(monkeypatch):
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(settings, "MONITORING_TOKEN", SecretStr(MONITORING_TOKEN))
+
+    validate_monitoring_settings()
 
 
 def _stub_metrics(monkeypatch):

@@ -12,6 +12,9 @@ from app.config import settings
 from app.core.observability import configure_server_logging, initialize_sentry
 from app.core.http_security import SecurityHeadersMiddleware
 from app.core.readiness import readiness_response
+from app.core.monitoring import validate_monitoring_settings
+
+validate_monitoring_settings()
 
 configure_server_logging()
 initialize_sentry()

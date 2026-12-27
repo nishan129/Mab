@@ -29,6 +29,10 @@ def test_production_requires_redis_url():
         _production_settings(REDIS_URL=None)
 
 
+def test_non_metrics_production_settings_can_load_without_monitoring_secret():
+    assert _production_settings(MONITORING_TOKEN=None).ENVIRONMENT == "production"
+
+
 def test_production_requires_dedicated_data_encryption_keyring():
     with pytest.raises(ValidationError, match="dedicated production data-encryption keyring"):
         _production_settings(DATA_ENCRYPTION_KEYS=None, DATA_ENCRYPTION_ACTIVE_KEY_ID=None)
@@ -59,9 +63,6 @@ def test_production_requires_database_and_secret_settings(field):
     {"DATABASE_URL": "postgresql+psycopg://sat:pw@localhost:5432/sat"},
     {"SECRET_KEY": "REPLACE_WITH_A_RANDOM_SECRET_KEY"},
     {"SECRET_KEY": "tiny"},
-    {"MONITORING_TOKEN": None},
-    {"MONITORING_TOKEN": "too-short"},
-    {"MONITORING_TOKEN": "x" * 48},
     {"TURNSTILE_SECRET_KEY": "0x4AAAAAAAbcDeF123456789"},
     {"REDIS_URL": "redis://localhost:6379/0"},
     {"BACKEND_CORS_ORIGINS": ["http://app.example.com"]},

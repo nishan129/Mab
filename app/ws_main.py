@@ -13,7 +13,9 @@ from app.core.websocket_manager import ws_manager
 from app.websocket.endpoint import gateway_router
 from app.database import engine, verify_database_ready
 from app.workers.metrics import database_pool_values, prometheus_text
-from app.core.monitoring import require_monitoring_token
+from app.core.monitoring import require_monitoring_token, validate_monitoring_settings
+
+validate_monitoring_settings()
 
 configure_server_logging()
 initialize_sentry()
