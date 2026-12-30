@@ -12,17 +12,27 @@ class Settings(BaseSettings):
     WS_STR: str = "/ws"
     
     # Security & JWT
-    SECRET_KEY: SecretStr
+    SECRET_KEY: SecretStr | None = None
+    MONITORING_TOKEN: SecretStr | None = None
     WITHDRAWAL_ENCRYPTION_KEY: SecretStr | None = None
     DATA_ENCRYPTION_KEYS: dict[str, SecretStr] | None = None
     DATA_ENCRYPTION_ACTIVE_KEY_ID: str | None = None
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 30
+    AUTH_ABSOLUTE_SESSION_DAYS: int = Field(default=30, ge=1, le=365)
+    FIREBASE_PROJECT_ID: str | None = Field(default=None, min_length=1, max_length=100)
     STEP_UP_TOKEN_EXPIRE_MINUTES: int = 5
+    SMS_OTP_ENABLED: bool = False
+    SMS_OTP_PROVIDER_URL: str | None = None
+    SMS_OTP_PROVIDER_TOKEN: SecretStr | None = None
+    SPIN_WHEEL_ENABLED: bool = False
+    FANTASY_FREE_PASS_ENABLED: bool = False
     
     # Database
-    DATABASE_URL: SecretStr
+    DATABASE_URL: SecretStr | None = None
+    MIGRATION_DATABASE_URL: SecretStr | None = None
+    MIGRATION_MODE: bool = False
     REDIS_URL: SecretStr | None = None
     SENTRY_DSN: SecretStr | None = None
     SENTRY_RELEASE: str | None = None
@@ -71,7 +81,6 @@ class Settings(BaseSettings):
         default_factory=lambda: ["aviator", "aviator_wallet_repair", "cricket", "lottery", "outbox"]
     )
     LOTTERY_WORKER_INTERVAL_SECONDS: float = 1.0
-    CRICKET_WORKER_INTERVAL_SECONDS: int = 1800
 
     @field_validator("AVIATOR_ENGINE_MODE", mode="before")
     @classmethod
@@ -101,7 +110,6 @@ class Settings(BaseSettings):
     ]
     
     # Risk & Regulatory Compliance
-    TURNSTILE_SECRET_KEY: str = "0x4AAAAAAABcDeF123456789"
     DEFAULT_COUNTRY_CODE: str = "91"
     MIN_AGE_REQUIREMENT: int = 18
     RESTRICTED_INDIAN_STATES: List[str] = [
@@ -119,19 +127,19 @@ class Settings(BaseSettings):
 
     # Keep provider usage inside a 100-unit/day plan by default. Raise via env for
     # subscriptions with a larger quota.
-    CRICKET_SYNC_INTERVAL_SECONDS: int = 1800
+    CRICKET_DAILY_HIT_LIMIT: int = Field(100, ge=1)
+    # These affect exchange quote freshness only. The worker uses the daily cap.
     CRICKET_LIVE_SYNC_INTERVAL_SECONDS: int = Field(15, ge=5)
-    CRICKET_MAX_DISCOVERY_PAGES: int = Field(10, ge=1)
-    CRICKET_MAX_DETAIL_LOOKUPS: int = Field(5, ge=0)
-    CRICKET_DAILY_HIT_LIMIT: int = Field(1000, ge=1)
-    CRICKET_QUOTA_RESERVE: int = Field(5, ge=0)
     CRICKET_LOW_QUOTA_MODE: bool = False
-    CRICKET_SCORE_POLL_SECONDS: int = Field(45, ge=15, le=50)
     CRICKET_FANTASY_CACHE_SECONDS: int = 7200
     CRICKET_SSE_REDIS_ENABLED: bool = False
     CRICKET_SSE_MAX_CONNECTIONS_PER_PROCESS: int = 1000
     CRICKET_SSE_CLIENT_QUEUE_SIZE: int = 200
     CRICKET_SSE_PUBLISH_QUEUE_SIZE: int = 1000
+
+    @property
+    def cricket_fetch_interval_seconds(self) -> float:
+        return 86_400 / self.CRICKET_DAILY_HIT_LIMIT
     API_WEBSOCKET_ROUTES_ENABLED: bool = True
     WS_ALLOWED_ORIGINS: List[str] = []
     WS_MAX_CONNECTIONS_PER_PROCESS: int = 2000
@@ -164,17 +172,29 @@ class Settings(BaseSettings):
     EXCHANGE_ORDERS_PER_MINUTE: int = 30
     EXCHANGE_HOUSE_LIQUIDITY_ENABLED: bool = False
 
-    @field_validator("DATABASE_URL")
+    @field_validator("DATABASE_URL", "MIGRATION_DATABASE_URL")
     @classmethod
-    def require_postgresql(cls, value: SecretStr) -> SecretStr:
+    def require_postgresql(cls, value: SecretStr | None, info) -> SecretStr | None:
+        if value is None:
+            return None
         from sqlalchemy.engine import make_url
         try:
             url = make_url(value.get_secret_value().strip())
         except Exception:
-            raise ValueError("DATABASE_URL must be a valid PostgreSQL URL") from None
+            raise ValueError(f"{info.field_name} must be a valid PostgreSQL URL") from None
         if not url.drivername.startswith("postgresql"):
-            raise ValueError("DATABASE_URL must point to PostgreSQL")
+            raise ValueError(f"{info.field_name} must point to PostgreSQL")
         return value
+
+    def require_runtime_database_url(self) -> str:
+        if self.DATABASE_URL is None:
+            raise RuntimeError("DATABASE_URL is required by runtime services")
+        return self.DATABASE_URL.get_secret_value()
+
+    def require_migration_database_url(self) -> str:
+        if self.MIGRATION_DATABASE_URL is None:
+            raise RuntimeError("MIGRATION_DATABASE_URL is required for Alembic; runtime DATABASE_URL is never used")
+        return self.MIGRATION_DATABASE_URL.get_secret_value()
 
     @field_validator("ENVIRONMENT", mode="before")
     @classmethod
@@ -225,6 +245,20 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_settings(self):
+        if self.MIGRATION_MODE:
+            if self.ENVIRONMENT == "production":
+                if self.DATABASE_URL is not None:
+                    raise ValueError("Migration jobs must not receive runtime DATABASE_URL")
+                self._validate_production_postgresql_url(self.MIGRATION_DATABASE_URL, "MIGRATION_DATABASE_URL")
+            return self
+
+        if self.DATABASE_URL is None:
+            raise ValueError("DATABASE_URL is required by runtime services")
+        if self.SECRET_KEY is None:
+            raise ValueError("SECRET_KEY is required by runtime services")
+        if self.MIGRATION_DATABASE_URL is not None and self.ENVIRONMENT == "production":
+            raise ValueError("MIGRATION_DATABASE_URL is reserved for the separate migration job")
+
         if self.AVIATOR_MAX_BET < self.AVIATOR_MIN_BET:
             raise ValueError("AVIATOR_MAX_BET must be greater than or equal to AVIATOR_MIN_BET")
         if self.LIVE_WINS_MAX_STREAMS < 1 or self.LIVE_WINS_POLL_SECONDS <= 0:
@@ -260,25 +294,21 @@ class Settings(BaseSettings):
         insecure_secrets = {"secret", "changeme", "change-me", "password", "replace_with_a_random_secret_key"}
         if len(secret_key) < 32 or secret_key.lower() in insecure_secrets:
             raise ValueError("SECRET_KEY must be a strong, non-default secret in production")
-        turnstile_secret = self.TURNSTILE_SECRET_KEY.strip()
-        if turnstile_secret in {
-            "",
-            "0x4AAAAAAABcDeF123456789",
-            "0x4AAAAAAAbcDeF123456789",
-            "1x0000000000000000000000000000000AA",
-        }:
-            raise ValueError("TURNSTILE_SECRET_KEY must be explicitly configured in production")
 
-        from sqlalchemy.engine import make_url
-        database = make_url(self.DATABASE_URL.get_secret_value())
-        if not database.host or database.host.lower() in {"localhost", "127.0.0.1", "::1"}:
-            raise ValueError("DATABASE_URL must use a non-local PostgreSQL host in production")
+        self._validate_production_postgresql_url(self.DATABASE_URL, "DATABASE_URL")
+        if self.DB_ECHO:
+            raise ValueError("DB_ECHO must be false in production")
 
         if not self.REDIS_URL:
             raise ValueError("REDIS_URL is required in production")
+        from urllib.parse import parse_qs
         redis_url = urlsplit(self.REDIS_URL.get_secret_value())
-        if redis_url.scheme not in {"redis", "rediss"} or not redis_url.hostname:
-            raise ValueError("REDIS_URL must be a valid Redis URL in production")
+        if redis_url.scheme != "rediss" or not redis_url.hostname:
+            raise ValueError("REDIS_URL must use rediss in production")
+        redis_options = parse_qs(redis_url.query, keep_blank_values=True)
+        if (redis_options.get("ssl_cert_reqs", ["required"]) != ["required"]
+                or redis_options.get("ssl_check_hostname", ["true"]) != ["true"]):
+            raise ValueError("REDIS_URL must verify the certificate and hostname in production")
         if redis_url.hostname.lower() in {"localhost", "127.0.0.1", "::1"}:
             raise ValueError("REDIS_URL must use a non-local Redis host in production")
 
@@ -296,11 +326,25 @@ class Settings(BaseSettings):
         if self.PAYMENT_STUB_ENABLED:
             raise ValueError("PAYMENT_STUB_ENABLED must be false in production")
         return self
+
+    @staticmethod
+    def _validate_production_postgresql_url(value: SecretStr | None, name: str) -> None:
+        if value is None:
+            raise ValueError(f"{name} is required in production")
+        from sqlalchemy.engine import make_url
+        database = make_url(value.get_secret_value().strip())
+        if not database.host or database.host.lower() in {"localhost", "127.0.0.1", "::1"}:
+            raise ValueError(f"{name} must use a non-local PostgreSQL host in production")
+        if database.query.get("sslmode") not in ("require", "verify-ca", "verify-full"):
+            raise ValueError(f"{name} must require PostgreSQL TLS in production")
+        if database.query.get("gssencmode") != "disable":
+            raise ValueError(f"{name} must set gssencmode=disable to enforce TLS in production")
     
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
         case_sensitive=True,
+        hide_input_in_errors=True,
         extra="allow"
     )
 

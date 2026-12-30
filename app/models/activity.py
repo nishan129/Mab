@@ -1,7 +1,15 @@
 from datetime import datetime, date
 from sqlalchemy import Column, Integer, BigInteger, String, Numeric, DateTime, Date, ForeignKey, Index, Boolean
 from sqlalchemy.orm import relationship
-from app.database import Base
+from app.model_base import Base
+
+
+class DailyRewardClaim(Base):
+    __tablename__ = "daily_reward_claims"
+
+    user_id = Column(BigInteger, ForeignKey("users.id", ondelete="RESTRICT"), primary_key=True)
+    reward = Column(String(32), primary_key=True)
+    claim_day = Column(Date, primary_key=True)
 
 
 class DailyAttendance(Base):

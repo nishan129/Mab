@@ -51,29 +51,3 @@ def test_live_wins_snapshot_poller_reads_once_for_all_streams(monkeypatch):
 
     asyncio.run(run())
     assert calls == [50]
-
-
-def test_login_rate_limit_uses_shared_failure_counters(monkeypatch):
-    from app.services import login_rate_limit
-
-    class FakeRedis:
-        counts = {}
-
-        def mget(self, *keys):
-            return [self.counts.get(key) for key in keys]
-
-        def eval(self, _script, _key_count, ip_key, phone_key, _window, max_ip, max_phone):
-            self.counts[ip_key] = self.counts.get(ip_key, 0) + 1
-            self.counts[phone_key] = self.counts.get(phone_key, 0) + 1
-            return int(self.counts[ip_key] <= max_ip and self.counts[phone_key] <= max_phone)
-
-    redis = FakeRedis()
-    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
-    monkeypatch.setattr(login_rate_limit, "_redis_client", lambda: redis)
-    phone = "919" + str(id(redis))[-9:]
-    for _ in range(login_rate_limit.MAX_PER_PHONE):
-        login_rate_limit.enforce_phone_login_limit(phone, "198.51.100.24")
-        login_rate_limit.record_failed_phone_login(phone, "198.51.100.24")
-    with pytest.raises(HTTPException) as error:
-        login_rate_limit.enforce_phone_login_limit(phone, "198.51.100.24")
-    assert error.value.status_code == 429

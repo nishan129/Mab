@@ -128,12 +128,14 @@ def test_vip_claim_once_per_period_or_level(db_session, player, kind, value):
 def test_spin_retries_replay_original_draw(db_session, player, client, monkeypatch, path, entry, field):
     user, wallet = player
     headers = {"Token": create_access_token(user.id), "Idempotency-Key": uuid4().hex}
-    monkeypatch.setattr("random.choices", lambda prizes, **kw: [prizes[1]])
-    monkeypatch.setattr("random.choice", lambda prizes: prizes[1])
+    monkeypatch.setattr("app.config.settings.SPIN_WHEEL_ENABLED", True)
+    monkeypatch.setattr("app.config.settings.FANTASY_FREE_PASS_ENABLED", True)
+    monkeypatch.setattr("secrets.randbelow", lambda upper: 90)
+    monkeypatch.setattr("secrets.choice", lambda prizes: prizes[1])
     first = client.post(path, headers=headers)
     assert first.json()["status"] == 200
-    monkeypatch.setattr("random.choices", lambda prizes, **kw: [prizes[2]])
-    monkeypatch.setattr("random.choice", lambda prizes: prizes[2])
+    monkeypatch.setattr("secrets.randbelow", lambda upper: 150)
+    monkeypatch.setattr("secrets.choice", lambda prizes: prizes[2])
     assert client.post(path, headers=headers).json() == first.json()
     db_session.refresh(wallet)
     assert movements(db_session, wallet) == [(entry, field, 10)]

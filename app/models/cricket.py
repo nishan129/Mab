@@ -1,7 +1,8 @@
 from datetime import datetime
 from sqlalchemy import Column, Integer, BigInteger, String, Numeric, Float, Boolean, DateTime, ForeignKey, Index, UniqueConstraint, Text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
-from app.database import Base
+from app.model_base import Base
 
 
 class CricketMatch(Base):
@@ -83,6 +84,11 @@ class CricketProviderSyncState(Base):
     next_sync_at = Column(DateTime, nullable=True)
     hits_today = Column(Integer, nullable=True)
     hits_limit = Column(Integer, nullable=True)
+    current_offset = Column(Integer, nullable=False, server_default="0")
+    archive_offset = Column(Integer, nullable=False, server_default="0")
+    last_error = Column(Text, nullable=True)
+    scoreboard_fixtures = Column(JSONB, nullable=True)
+    scoreboard_synced_at = Column(DateTime, nullable=True)
 
 
 class CricketDemoMatchState(Base):

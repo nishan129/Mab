@@ -46,7 +46,7 @@ services:
 
   api-1:
     <<: *aviator-app
-    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "10000"]
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "10000", "--no-access-log"]
     environment:
       <<: *aviator-environment
       AVIATOR_ENGINE_MODE: api
@@ -62,7 +62,7 @@ services:
 
   api-2:
     <<: *aviator-app
-    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "10000"]
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "10000", "--no-access-log"]
     environment:
       <<: *aviator-environment
       AVIATOR_ENGINE_MODE: api

@@ -110,36 +110,127 @@ async function exchangeGet<T>(url: string): Promise<T> {
 }
 
 // A published fixture can precede the worker's local match. Only local rows have markets.
-export type CricketFixture = Omit<CricketMatch, 'markets'> & { markets?: CricketMatch['markets'] };
+export type CricketFixture = Omit<CricketMatch, 'markets'> & {
+  markets?: CricketMatch['markets'];
+  fixtureOnly?: boolean;
+};
 type Listing<T> = { matches: T[]; total: number; stale?: boolean; error?: string };
 type ProviderFixture = Pick<CricketMatch, 'home' | 'away' | 'startTime' | 'matchType' | 'category'> & {
   localId: string; name: string; venue: string; status: string;
+  dateTimeGMT?: string | null;
+  fixtureOnly?: boolean;
 };
+
+const cricketDate = new Intl.DateTimeFormat('en-IN', {
+  timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit',
+});
+
+const preStartStatus = /^(?:match\s+)?(?:starts?\s+at\b|(?:has\s+)?not\s+started\b|yet\s+to\s+begin\b|scheduled\b)/i;
+
+export function normalizeCricketStatus<T extends CricketFixture>(match: T, now = Date.now()): T {
+  const hasScheduledStatus = preStartStatus.test(match.statusText?.trim() ?? '');
+  if (!hasScheduledStatus || match.category === 'COMPLETED' || match.category === 'STALE') return match;
+
+  if (match.category === 'LIVE' && (match.home.score || match.away.score)) {
+    return { ...match, statusText: 'Score available · awaiting a play update', liveSummary: undefined };
+  }
+
+  const start = Date.parse(match.scheduledAt ?? '');
+  const statusText = start <= now ? 'Awaiting start confirmation' : 'Scheduled';
+  const category = match.category === 'LIVE' ? cricketFixtureDay(match, now) ?? 'UPCOMING' : match.category;
+  return { ...match, category, statusText, liveSummary: undefined };
+}
+
+export function cricketLiveLabel(match: Pick<CricketFixture, 'statusText'>): string {
+  if (/\bstumps\b/i.test(match.statusText)) return 'Stumps';
+  if (/\b(?:innings break|lunch|tea break|drinks break)\b/i.test(match.statusText)) return 'Break';
+  if (/\b(?:rain delay|play suspended|delayed due to rain|bad light)\b/i.test(match.statusText)) return 'Play delayed';
+  if (match.statusText === 'Score available · awaiting a play update') return 'In progress';
+  return 'Live';
+}
+
+export function cricketFixtureDay(
+  match: Pick<CricketFixture, 'scheduledAt' | 'category'>,
+  now = Date.now(),
+): 'TODAY' | 'TOMORROW' | undefined {
+  const scheduled = Date.parse(match.scheduledAt ?? '');
+  if (!Number.isFinite(scheduled)) {
+    return match.category === 'TODAY' || match.category === 'TOMORROW' ? match.category : undefined;
+  }
+  const matchDate = cricketDate.format(scheduled);
+  if (matchDate === cricketDate.format(now)) return 'TODAY';
+  if (matchDate === cricketDate.format(now + 86_400_000)) return 'TOMORROW';
+}
+
+function storedMatchesForCategory(matches: CricketMatch[], category: string): CricketMatch[] {
+  const normalized = category.toUpperCase();
+  if (normalized === 'LIVE' || normalized === 'INPLAY') {
+    return matches.filter(match => match.category === 'LIVE');
+  }
+  if (normalized === 'TODAY' || normalized === 'TOMORROW') {
+    const now = Date.now();
+    return matches.filter(match => cricketFixtureDay(match, now) === normalized);
+  }
+  if (normalized === 'COMPLETED') {
+    return matches.filter(match => match.category === normalized);
+  }
+  return matches;
+}
 
 function getMatches(): Promise<Listing<CricketMatch>>;
 function getMatches(category: string): Promise<Listing<CricketFixture>>;
 async function getMatches(category?: string): Promise<Listing<CricketFixture>> {
-  if (!category) return api.get('/api/cricket/matches');
-  const [provider, local] = await Promise.all([
+  if (!category) {
+    const listing = await api.get<Listing<CricketMatch>>('/api/cricket/matches');
+    return { ...listing, matches: listing.matches.map(match => normalizeCricketStatus(match)) };
+  }
+  const [providerResult, localResult] = await Promise.allSettled([
     api.get<Listing<ProviderFixture>>(`/api/cricket/matches/${category.toLowerCase()}`),
-    api.get<Listing<CricketMatch>>('/api/cricket/matches').catch(() => {
-      console.warn('Cricket match details unavailable. Showing provider fixtures only.');
-      return null;
-    }),
+    api.get<Listing<CricketMatch>>('/api/cricket/matches'),
   ]);
-  const existing = new Map<string, CricketMatch>(local?.matches.map(match => [match.id, match]));
-  const matches = provider.matches.map(row => {
-    const stored = existing.get(row.localId);
-    const match = stored?.home.name === row.home.name && stored.away.name === row.away.name ? stored : undefined;
+  const local = localResult.status === 'fulfilled' ? localResult.value : null;
+  const stored = storedMatchesForCategory(local?.matches.map(match => normalizeCricketStatus(match)) ?? [], category);
+
+  if (providerResult.status === 'rejected') {
+    if (!stored.length) throw providerResult.reason;
+    console.warn('Cricket tab listing unavailable. Showing stored database matches.');
     return {
+      matches: stored,
+      total: stored.length,
+      stale: true,
+      error: 'Showing the latest saved match data while this tab refreshes.',
+    };
+  }
+
+  const provider = providerResult.value;
+  const providerMatches = Array.isArray(provider.matches) ? provider.matches : [];
+  if (!providerMatches.length && stored.length) {
+    return {
+      ...provider,
+      matches: stored,
+      total: stored.length,
+      stale: Boolean(provider.stale || local?.stale),
+      error: provider.error || local?.error,
+    };
+  }
+
+  const existing = new Map<string, CricketMatch>(local?.matches.map(match => [match.id, match]));
+  const matches = providerMatches.map(row => {
+    const stored = existing.get(row.localId);
+    // A newer scoreboard can update a match that already has a stored market record.
+    const match = stored?.home.name === row.home.name && stored.away.name === row.away.name ? stored : undefined;
+    return normalizeCricketStatus({
       ...match, id: row.localId, category: row.category, matchType: row.matchType,
+      fixtureOnly: row.fixtureOnly === true && !stored,
       tournament: row.name, stadium: row.venue, stadiumImage: match?.stadiumImage ?? '',
       statusText: row.status, liveSummary: row.status, startTime: row.startTime,
+      scheduledAt: row.dateTimeGMT ?? stored?.scheduledAt,
       home: { ...row.home, code: match?.home.code ?? row.home.code },
       away: { ...row.away, code: match?.away.code ?? row.away.code },
-    };
+    });
   });
-  return { ...provider, matches };
+  const visible = category.toUpperCase() === 'LIVE' ? matches.filter(match => match.category === 'LIVE') : matches;
+  return { ...provider, matches: visible, total: visible.length };
 }
 
 export const cricketService = {

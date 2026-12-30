@@ -8,17 +8,19 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import declarative_base, sessionmaker, Session
+from sqlalchemy.orm import sessionmaker, Session
 
 from app.config import settings
+from app.model_base import Base
 
 logger = logging.getLogger(__name__)
 
-database_url = normalize_database_url(settings.DATABASE_URL.get_secret_value())
+database_url = normalize_database_url(settings.require_runtime_database_url())
 
 engine: Engine = create_engine(
     database_url,
     echo=settings.DB_ECHO,
+    hide_parameters=True,
     pool_pre_ping=settings.DB_POOL_PRE_PING,
     pool_recycle=settings.DB_POOL_RECYCLE,
     pool_size=settings.DB_POOL_SIZE,
@@ -34,14 +36,12 @@ def _start_query_timer(_conn, _cursor, _statement, _parameters, context, _execut
 
 
 @event.listens_for(engine, "after_cursor_execute")
-def _log_query_duration(_conn, _cursor, statement, _parameters, context, _executemany):
+def _log_query_duration(_conn, _cursor, _statement, _parameters, context, _executemany):
     started_at = getattr(context, "_sat_query_started_at", None)
     if started_at is not None:
-        logger.info("db.query duration_ms=%.1f sql=%s", (time.perf_counter() - started_at) * 1000,
-                    " ".join(statement.split())[:160])
+        logger.info("db.query duration_ms=%.1f", (time.perf_counter() - started_at) * 1000)
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-Base = declarative_base()
 
 
 def verify_database_ready() -> None:

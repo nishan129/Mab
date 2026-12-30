@@ -31,7 +31,7 @@ export const Footer: React.FC = () => {
             <Lock className="w-9 h-9 text-emerald-400 shrink-0" />
             <div>
               <p className="font-bold text-gray-200 text-[13px]">256-Bit SSL</p>
-              <p className="text-[11px] text-gray-400">Encrypted instant payouts</p>
+              <p className="text-[11px] text-gray-400">Payout requests are reviewed</p>
             </div>
           </div>
 
@@ -39,7 +39,7 @@ export const Footer: React.FC = () => {
             <Award className="w-9 h-9 text-amber-400 shrink-0" />
             <div>
               <p className="font-bold text-gray-200 text-[13px]">Provably Fair</p>
-              <p className="text-[11px] text-gray-400">Certified RNG algorithms</p>
+              <p className="text-[11px] text-gray-400">Round verification where available</p>
             </div>
           </div>
         </div>
@@ -51,11 +51,11 @@ export const Footer: React.FC = () => {
             <span>•</span>
             <Link href="/responsible-gambling" className="hover:text-emerald-400 transition-colors">Deposit Limits & Cool-off</Link>
             <span>•</span>
-            <a href="#terms" className="hover:text-gray-100 transition-colors">Terms of Service</a>
+            <Link href="/site-policies#terms" className="hover:text-gray-100 transition-colors">Terms of Service</Link>
             <span>•</span>
-            <a href="#privacy" className="hover:text-gray-100 transition-colors">Privacy Policy</a>
+            <Link href="/site-policies#privacy" className="hover:text-gray-100 transition-colors">Privacy Policy</Link>
             <span>•</span>
-            <a href="#provably-fair" className="hover:text-gray-100 transition-colors">RNG Certification</a>
+            <Link href="/site-policies#game-fairness" className="hover:text-gray-100 transition-colors">Game fairness</Link>
           </div>
 
           <p className="text-gray-400">

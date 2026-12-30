@@ -679,7 +679,7 @@ def test_stale_round_cannot_change_current_slot_or_wallet(
     factory, user_id, current = main_wallet_player
     monkeypatch.setattr(aviator_games.ws_manager, "_redis", None)
     client.app.dependency_overrides[aviator_games.get_current_user] = lambda: SimpleNamespace(
-        id=user_id, is_guest=False, auth_family_id=None)
+        id=user_id, is_guest=False, auth_family_id=None, auth_session_exp=int(time.time()) + 300)
     if action == "cancel":
         placed = aviator_games._main_bet_cancel_transaction(user_id, {
             "t": "bet", "slot": 1, "round_id": current, "amount": 100, "idempotency_key": _key()})
@@ -712,7 +712,7 @@ def test_http_fallback_replays_socket_bet_and_cancel_only_for_original_round(
     factory, user_id, rid = main_wallet_player
     monkeypatch.setattr(aviator_games.ws_manager, "_redis", None)
     client.app.dependency_overrides[aviator_games.get_current_user] = lambda: SimpleNamespace(
-        id=user_id, is_guest=False, auth_family_id=None)
+        id=user_id, is_guest=False, auth_family_id=None, auth_session_exp=int(time.time()) + 300)
     ticket = client.get("/api/aviator/ws-ticket").json()["data"]["ticket"]
     with client.websocket_connect(f"/ws/aviator?ticket={ticket}") as socket:
         for action in ("bet", "cancel"):
@@ -823,7 +823,8 @@ def test_websocket_bet_cashout_flow_uses_postgres_when_redis_is_unreachable(
         projected_round.server_seed = "websocket-secret-seed-must-not-leak"
         projected_round.crash_point = Decimal("10.00")
     from types import SimpleNamespace
-    user = SimpleNamespace(id=user_id, is_guest=False, auth_family_id=None)
+    user = SimpleNamespace(id=user_id, is_guest=False, auth_family_id=None,
+                           auth_session_exp=int(time.time()) + 300)
     client.app.dependency_overrides[aviator_games.get_current_user] = lambda: user
     ticket_response = client.get("/api/aviator/ws-ticket")
     assert ticket_response.status_code == 200

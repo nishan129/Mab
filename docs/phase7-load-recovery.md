@@ -105,6 +105,10 @@ virtual bet in a suitable round first; cashout waits for that round to enter `RU
 Use low-stake staging test accounts and stop if an action wave spills into an unintended
 round.
 
+The teardown metrics scrape requires `PHASE7_METRICS_TOKEN` from the authorized staging
+secret store. The runner sends it as `X-Monitoring-Token`; do not put its value in the
+script or source control.
+
 ```powershell
 $env:PHASE7_VUS = '20'
 $env:AVIATOR_TEST_AMOUNT = '1'

@@ -22,6 +22,23 @@ Copy `.env.example` to `.env.local` to configure the frontend. For an existing l
 
 Use origins without path segments, and rebuild after changing public production variables. Authentication continues to use the existing API session cookies. Configure the existing API to allow the frontend origin if you use a direct cross-origin API URL.
 
+## Signup phone verification
+
+`auth.js` reads the Firebase Web app settings below. Put them in `frontend/.env.local` for development and in the frontend build environment for deployment. Use the Web app config from one Firebase project. Keep service account credentials out of the frontend.
+
+| Firebase Web app field | Next.js variable |
+| --- | --- |
+| `apiKey` | `NEXT_PUBLIC_FIREBASE_API_KEY` |
+| `authDomain` | `NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN` |
+| `projectId` | `NEXT_PUBLIC_FIREBASE_PROJECT_ID` |
+| `appId` | `NEXT_PUBLIC_FIREBASE_APP_ID` |
+
+Set `FIREBASE_PROJECT_ID` to that same `projectId` in the repository root `.env` or the deployed `sat-api` environment. Restart the API and Next.js after local changes. Rebuild the frontend after changing deployment variables.
+
+On Register, choose exactly eight characters using A–Z, a–z, numbers, `@` and `#`. Include an uppercase letter, a lowercase letter, a digit and at least one of the two symbols.
+
+**Send OTP** uses Firebase Phone Authentication and reCAPTCHA. Check that Phone is enabled for the project and the site domain is authorized. Use a configured Firebase fictional phone number for local verification. Enter its six-digit code and select **Verify OTP & Create Account**. The API verifies the signed Firebase ID token and checks its phone number against the submitted number before creating an account. Mobile and password login does not use OTP.
+
 ## Production and verification
 
 ```sh

@@ -15,7 +15,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
-from app.database import SessionLocal
+from app.database import SessionLocal, verify_database_ready
 from app.models.aviator import AviatorBet
 from app.models.aviator_redis import (AviatorEngineEpoch, AviatorWalletRepair,
     AviatorRedisRound)
@@ -593,4 +593,5 @@ async def main() -> None:
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO,
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+    verify_database_ready()
     asyncio.run(main())

@@ -1,9 +1,9 @@
 import { useMemo, type ReactNode } from 'react';
-import { ChevronRight, CircleDot, Flame, Gamepad2, Radio, Rocket, Spade, Wrench } from 'lucide-react';
+import { ChevronRight, CircleDot, Flame, Gamepad2, Radio, Rocket, Spade } from 'lucide-react';
 import Link from 'next/link';
 import { useGameBrowser } from '../games/useGameBrowser';
 import type { useLobby } from '../games/useLobby';
-import { HeroBanner } from './HeroBanner';
+import { GamingShowcase } from '../games/GamingShowcase';
 import { HomeCommunity } from './HomeCommunity';
 import { HomeRail } from './HomeRail';
 import { RecentActivity, RecentBigWin } from './WinnerTicker';
@@ -28,8 +28,7 @@ export function HomeLobby({ children, ...catalog }: ReturnType<typeof useLobby> 
   const inactive = filtered.filter(card => !playable(card) && (!catalog.failed || isPreview(card)));
   const trending = trendingCards(active);
   const ready = !catalog.failed && !catalog.loading;
-  const maintenance = !catalog.loading && inactive.length > 0 && <section aria-label="Maintenance" className="cx-ui home-section home-maintenance">
-    <header><Wrench size={20} aria-hidden/><h2>Maintenance</h2><span>{inactive.length}</span></header>
+  const gameRails = !catalog.loading && inactive.length > 0 && <section aria-label="More games" className="cx-ui home-section home-game-rails">
     {groups.map(({ category, title: heading, icon }) => {
       const games = inactive.filter(card => category === 'OTHER'
         ? !groups.some(group => group.category !== 'OTHER' && group.category === card.category)
@@ -42,7 +41,6 @@ export function HomeLobby({ children, ...catalog }: ReturnType<typeof useLobby> 
 
   return <>
     <div className="cx-ui cx-discover">
-      <HeroBanner games={catalog.games} />
       <section className="cx-grid" aria-label="Game lobby" aria-busy={catalog.loading}>
         {tools}
         {error}
@@ -54,16 +52,17 @@ export function HomeLobby({ children, ...catalog }: ReturnType<typeof useLobby> 
           </header>
           {featured && trending.length >= 5
             ? <div className="home-trending" data-count={trending.length}>{trending.map(({ card, favoriteKey }) => tile(card, favoriteKey))}</div>
-            : <div className="cx-tiles">{active.map(card => tile(card))}</div>}
+            : <div className={featured ? 'cx-tiles home-trending-fallback' : 'cx-tiles'}>{active.map(card => tile(card))}</div>}
         </>}
         {ready && empty}
         {dialog}
       </section>
     </div>
-    {!featured && maintenance}
+    {featured && <GamingShowcase />}
+    {!featured && gameRails}
     <RecentBigWin wins={wins} cards={cards}/>
     {children}
-    {featured && maintenance}
+    {featured && gameRails}
     <RecentActivity wins={wins} cards={cards}/>
     <HomeCommunity />
   </>;

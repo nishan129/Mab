@@ -46,3 +46,13 @@ def test_game_catalog_filters_use_real_categories_and_hot_flag(client):
     assert all(game["category"] == "LOTTERY" for game in lottery_response.json()["data"]["games"])
     assert hot_response.json()["status"] == 200
     assert all(game["isHot"] is True for game in hot_response.json()["data"]["games"])
+
+
+def test_public_catalog_get_matches_legacy_filtered_catalog(client):
+    filters = {"category": "LOTTERY", "provider": "INTERNAL", "search": "WinGo"}
+    public = client.get("/api/get/game/list", params=filters)
+    legacy = client.post("/api/get/game/list", json=filters)
+
+    assert public.status_code == legacy.status_code == 200
+    assert public.json()["data"]["games"]
+    assert public.json()["data"] == legacy.json()["data"]

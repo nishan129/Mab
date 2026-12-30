@@ -25,8 +25,7 @@ Client (browser):
     es.addEventListener("snapshot", e => render(JSON.parse(e.data)));
     es.addEventListener("score",    e => update(JSON.parse(e.data)));
 
-Every worker runs its own poller. The DB cooldown inside sync_live_matches guarantees only
-one of them actually calls the provider per interval; the others just read the fresh rows.
+The poller reads match rows written by the dedicated Cricket fetch worker.
 """
 import asyncio
 import json
@@ -46,7 +45,6 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 
 from app.config import settings
-from app.core.exceptions import AppException
 from app.models.cricket import CricketMatch
 from app.models.exchange import ExchangeMatch, ExchangeMarketState, ExchangeOrder
 from app.models.user import User
@@ -465,14 +463,8 @@ async def stream_exchange_events(request: Request, last_event_id: Optional[int] 
 
 
 def _poll_once(session_factory: Callable, watermark: Optional[datetime]):
-    """Blocking work (runs in a threadpool): sync with provider, then read rows touched since watermark."""
-    sync_error: Optional[AppException] = None
+    """Read rows touched since the watermark without calling the provider."""
     with session_factory() as session:
-        try:
-            CricketService.sync_live_matches(session)
-        except AppException as exc:
-            session.rollback()
-            sync_error = exc
         query = session.query(CricketMatch).filter(CricketMatch.id.like(f"{PROVIDER_MATCH_PREFIX}%"))
         if watermark:
             query = query.filter(or_(CricketMatch.updated_at > watermark - timedelta(seconds=5),
@@ -480,7 +472,7 @@ def _poll_once(session_factory: Callable, watermark: Optional[datetime]):
         rows = query.all()
         payload = [CricketService._to_match_dict(row) for row in rows]
         new_mark = max((row.updated_at for row in rows if row.updated_at), default=watermark)
-    return payload, new_mark, sync_error
+    return payload, new_mark
 
 
 async def live_score_poller(session_factory: Callable, stop: asyncio.Event) -> None:
@@ -490,15 +482,10 @@ async def live_score_poller(session_factory: Callable, stop: asyncio.Event) -> N
     while not stop.is_set():
         delay = tick
         try:
-            payload, watermark, sync_error = await run_in_threadpool(_poll_once, session_factory, watermark)
+            payload, watermark = await run_in_threadpool(_poll_once, session_factory, watermark)
             for match in payload:
                 broadcaster.publish(match)
-            if sync_error is not None:
-                failures += 1
-                delay = min(60.0, tick * (2 ** failures))
-                logger.warning("Provider sync failed (%s); backing off %.0fs", sync_error.message_code, delay)
-            else:
-                failures = 0
+            failures = 0
         except Exception:
             failures += 1
             delay = min(60.0, tick * (2 ** failures))

@@ -3,16 +3,20 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { X } from 'lucide-react';
+import Link from 'next/link';
 import { gameService } from '../services/gameService';
-import { lotteryService, LotteryBetReceipt, LotteryHistoryItem, LotteryMyBet } from '../services/lotteryService';
+import { lotteryService, LotteryBetReceipt, LotteryMyBet } from '../services/lotteryService';
 import { GameItem } from '../types';
 import { useAuth } from '../context/AuthContext';
 import { BetSheet, FiveDControls, K3Controls, RulesDialog, WinGoControls } from '../components/lottery/LotteryBetting';
 import { FiveDResultSummary, GameTabs, RoundSection } from '../components/lottery/LotteryRound';
 import { HistoryPanel } from '../components/lottery/LotteryHistory';
 import { DataTab, Family, Pick, Selection, errMsg, gameSeconds, haptic, resultPayload } from '../components/lottery/lotteryTypes';
-import { useLotteryRound } from '../components/lottery/useLotteryRound';
+import { useCountdown, useLotteryRound } from '../components/lottery/useLotteryRound';
 import { wsService } from '../services/websocketService';
+import { secondsUntil } from '../services/serverClock';
+
+const sealWindowSeconds = 5;
 
 export const LotteryPage: React.FC = () => {
   const { isAuthenticated, refreshAccount, wallet } = useAuth();
@@ -21,44 +25,53 @@ export const LotteryPage: React.FC = () => {
 
   const [games, setGames] = useState<GameItem[]>([]);
   const [gamesLoading, setGamesLoading] = useState(true);
-  const [listError, setListError] = useState<string | null>(null);
+  const [listError, setListError] = useState(false);
+  const [catalogAttempt, setCatalogAttempt] = useState(0);
   const requestedGame = searchParams.get('game') || '';
-  const selectedGame = gamesLoading || listError || games.some(game => game.gameId === requestedGame)
-    ? requestedGame : games[0]?.gameId || '';
+  const requestedFamily = /^(wingo|k3|5d)_/.exec(requestedGame)?.[1];
+  const selectedGame = gamesLoading || listError ? '' :
+    (games.find(game => game.gameId === requestedGame) ??
+      games.find(game => requestedFamily && game.gameId.startsWith(requestedFamily + '_')) ??
+      games[0])?.gameId ?? '';
 
   const { period, history, loading: roundLoading, error: roundError, reload } = useLotteryRound(selectedGame);
+  const secondsLeft = useCountdown(period?.periodEnd, period?.issueNumber, period?.serverTimeOffset);
+  const canBet = !!period && !roundError && period.status === 'OPEN' && secondsLeft > sealWindowSeconds;
 
   const [tab, setTab] = useState<DataTab>('RESULTS');
   const [showRules, setShowRules] = useState(false);
   const [myBets, setMyBets] = useState<LotteryMyBet[]>([]);
   const [trend, setTrend] = useState<unknown>(null);
 
-  const [selection, setSelection] = useState<Selection | null>(null);
+  const [selection, setSelection] = useState<(Selection & { issue: string }) | null>(null);
   const [receipt, setReceipt] = useState<LotteryBetReceipt | null>(null);
   const [betError, setBetError] = useState<string | null>(null);
   const [tabError, setTabError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const loading = gamesLoading || roundLoading;
-  const error = betError || tabError || listError || roundError;
   const isK3 = selectedGame.startsWith('k3_');
   const isFiveD = selectedGame.startsWith('5d_');
-  const family: Family = isK3 ? 'K3' : isFiveD ? '5D' : 'WinGo';
+  const family: Family = isK3 || (!selectedGame && requestedFamily === 'k3') ? 'K3' :
+    isFiveD || (!selectedGame && requestedFamily === '5d') ? '5D' : 'WinGo';
 
-  /* load game list once */
   useEffect(() => {
     let active = true;
     gameService
       .getGameList({ category: 'LOTTERY' })
       .then(({ games: list }) => {
         if (!active) return;
-        setGames(list);
+        setGames(list.filter(game => /^(wingo|k3|5d)_/.test(game.gameId)));
       })
-      .catch((e) => active && setListError(errMsg(e, 'Could not load games.')))
+      .catch(() => active && setListError(true))
       .finally(() => active && setGamesLoading(false));
     return () => { active = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [catalogAttempt]);
+  const retryCatalog = () => {
+    setListError(false);
+    setGamesLoading(true);
+    setCatalogAttempt(attempt => attempt + 1);
+  };
 
   /* keep URL in sync */
   useEffect(() => {
@@ -103,11 +116,12 @@ export const LotteryPage: React.FC = () => {
 
   /* actions (stable identities so memoised children don't re-render) */
   const openBet = useCallback<Pick>((type, value) => {
+    if (!canBet || !period) return;
     haptic(8);
-    setSelection({ type, value });
+    setSelection({ type, value, issue: period.issueNumber });
     setReceipt(null);
     setBetError(null);
-  }, []);
+  }, [canBet, period]);
   const closeBet = useCallback(() => setSelection(null), []);
   const openRules = useCallback(() => setShowRules(true), []);
   const closeRules = useCallback(() => setShowRules(false), []);
@@ -116,11 +130,18 @@ export const LotteryPage: React.FC = () => {
     window.history.replaceState(null, '', `?${new URLSearchParams({ game: id })}`);
     setSelection(null);
     setReceipt(null);
+    setTabError(null);
+    setTrend(null);
+    setMyBets([]);
   }, []);
 
   const placeBet = async (amount: string, multiple: number) => {
-    if (!isAuthenticated) { router.push('/login'); return; }
-    if (!period || !selectedGame || !selection) return;
+    if (!period || !selectedGame || !selection || !canBet || selection.issue !== period.issueNumber ||
+        secondsUntil(period.periodEnd ?? 0, Date.now(), -(period.serverTimeOffset ?? 0)) <= sealWindowSeconds) return;
+    if (!isAuthenticated) {
+      router.push('/login?' + new URLSearchParams({ from: '/lottery?game=' + encodeURIComponent(selectedGame) }));
+      return;
+    }
 
     setBusy(true);
     setBetError(null);
@@ -156,19 +177,37 @@ export const LotteryPage: React.FC = () => {
   const latestPayload = useMemo(() => resultPayload(latestResult), [latestResult]);
 
   return (
-    <main className="lt-page">
+    <div className="lt-page">
       <div className="lt-shell">
-        <GameTabs family={family} games={familyGames} selectedId={selectedGame} loading={gamesLoading} onSelect={selectGame} />
+        <h1 className="text-xl font-bold">Lottery</h1>
+        {gamesLoading ? <p className="lt-banner" role="status">Checking available lottery games…</p> :
+          listError ? <div className="lt-banner error">
+            <p role="alert">Couldn’t load lottery games. Betting is unavailable until the list loads.</p>
+            <button type="button" className="lt-howto lt-pressable" onClick={retryCatalog}>Retry</button>
+          </div> : !selectedGame ? <p className="lt-banner" role="status">No lottery games are available right now.</p> : null}
+        {!selectedGame && !gamesLoading && <div className="flex flex-wrap gap-3">
+          <Link className="lt-howto" href="/games">Back to Game Lobby</Link>
+          {requestedFamily && <button type="button" className="lt-howto lt-pressable" onClick={openRules}>How to play {family}</button>}
+        </div>}
+        {selectedGame && <>
+        <GameTabs family={family} games={familyGames} selectedId={selectedGame} loading={false} onSelect={selectGame} />
 
+        {roundError ? <div className="lt-banner error">
+          <p role="alert">Couldn’t verify the current round. Betting is paused.</p>
+          <button type="button" className="lt-howto lt-pressable" onClick={refresh}>Retry round</button>
+        </div> : !period && <p role="status" className="lt-banner">{roundLoading ? 'Loading the current round…' : 'Waiting for the next round.'}</p>}
+        {(!period || roundError) && <button type="button" className="lt-howto lt-pressable" onClick={openRules}>How to play {family}</button>}
+
+        {period && !roundError && <>
         {isFiveD && <FiveDResultSummary row={latestResult} digits={latestPayload.digits} />}
-
-        <RoundSection period={period} loading={loading} family={family} payload={latestPayload} onShowRules={openRules} />
-
-        <div key={family} className="lt-swap">
+        <RoundSection period={period} loading={false} family={family} payload={latestPayload} onShowRules={openRules} />
+        {!canBet && <p className="lt-banner" role="status">Betting is closed for this round.</p>}
+        <fieldset key={family} className="lt-swap min-w-0 disabled:opacity-60" aria-label={family + ' bet selections'} disabled={!canBet}>
           {isK3 ? <K3Controls onPick={openBet} markets={period?.markets ?? []} selection={selection} /> : isFiveD ? <FiveDControls onPick={openBet} selection={selection} /> : <WinGoControls onPick={openBet} selection={selection} />}
-        </div>
+        </fieldset>
+        </>}
 
-        {error && <p role="alert" className="lt-banner error">{error}</p>}
+        {tabError && <p role="alert" className="lt-banner error">Couldn’t load this view. Try again in a moment.</p>}
         {receipt && (
           <p role="status" className="lt-banner ok">
             <span>Bet placed for {receipt.issueNumber}. Amount ₹{receipt.netAmount}; balance ₹{receipt.balance}.</span>
@@ -189,6 +228,7 @@ export const LotteryPage: React.FC = () => {
           latestResult={history[0]}
           onRefresh={refresh}
         />
+        </>}
       </div>
 
       {selection && (
@@ -196,7 +236,8 @@ export const LotteryPage: React.FC = () => {
           key={`${selection.type}-${selection.value}`}
           selection={selection}
           balance={wallet?.balance ?? 0}
-          canSubmit={!!period}
+          canSubmit={canBet && selection.issue === period?.issueNumber}
+          error={betError}
           busy={busy}
           onClose={closeBet}
           onSubmit={(amount, multiple) => void placeBet(amount, multiple)}
@@ -204,6 +245,6 @@ export const LotteryPage: React.FC = () => {
       )}
 
       {showRules && <RulesDialog family={family} onClose={closeRules} />}
-    </main>
+    </div>
   );
 };

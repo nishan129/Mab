@@ -15,7 +15,7 @@ from sqlalchemy import (
     func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
-from app.database import Base
+from app.model_base import Base
 
 
 class Market(Base):

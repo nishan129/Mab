@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import Link from 'next/link';
 import confetti from 'canvas-confetti';
 import { 
   Wallet, 
@@ -18,10 +18,18 @@ import {
 import { walletService, WithdrawalInfo } from '../services/walletService';
 import { PayoutMethod } from '../types';
 import { useAuth } from '../context/AuthContext';
+import { Modal } from '../components/layout/Modal';
+
+function payoutLabel(method: PayoutMethod) {
+  if (method.type === 'BANK') {
+    return `${method.bankName || 'Bank account'}${method.accountNumber ? ' ending in ' + method.accountNumber.slice(-4) : ''}`;
+  }
+  const [name, provider] = method.upiId?.split('@') ?? [];
+  return name && provider ? `UPI •••${name.length > 3 ? name.slice(-3) : ''}@${provider}` : 'UPI account';
+}
 
 export const WithdrawPage: React.FC = () => {
   const { wallet, refreshAccount } = useAuth();
-  const router = useRouter();
 
   const [withdrawInfo, setWithdrawInfo] = useState<WithdrawalInfo | null>(null);
   const [selectedPayTypeId, setSelectedPayTypeId] = useState<number | null>(null);
@@ -30,6 +38,10 @@ export const WithdrawPage: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [submittedOrder, setSubmittedOrder] = useState<string | null>(null);
+  const [review, setReview] = useState<{ amount: number; method: PayoutMethod } | null>(null);
+  const [password, setPassword] = useState('');
+  const [reviewError, setReviewError] = useState<string | null>(null);
 
   // Bind payout method modal
   const [showBindModal, setShowBindModal] = useState<boolean>(false);
@@ -91,28 +103,42 @@ export const WithdrawPage: React.FC = () => {
       return;
     }
 
-    if (!window.confirm(`Submit a withdrawal request for ₹${amount.toFixed(2)} to the selected destination? The amount will be reserved while an admin reviews it.`)) return;
-    let password = window.prompt('Re-enter your account password to verify this withdrawal.');
-    if (password === null || !password.trim()) return;
-
+    const method = withdrawInfo.payTypes?.find(item => item.id === selectedPayTypeId);
+    if (!method) {
+      setErrorMsg('Select a valid payout destination.');
+      return;
+    }
     setErrorMsg(null);
+    setReviewError(null);
+    setReview({ amount, method });
+  };
+
+  const closeReview = () => {
+    if (isSubmitting) return;
+    setPassword('');
+    setReview(null);
+  };
+
+  const submitWithdrawal = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!review || isSubmitting || !password.trim()) return;
+
+    setReviewError(null);
     setIsSubmitting(true);
     try {
       const verification = await walletService.stepUp(password);
-      password = '';
-      const res = await walletService.applyWithdrawal(amount, selectedPayTypeId, verification.token);
-      setSuccessMsg(res.message || 'Withdrawal application submitted successfully!');
-      confetti({ particleCount: 75, spread: 65, origin: { y: 0.6 } });
+      const result = await walletService.applyWithdrawal(review.amount, review.method.id, verification.token);
+      setSubmittedOrder(result.orderId);
+      setReview(null);
+      setSuccessMsg('Withdrawal request submitted for review. Track its status in Transaction History.');
+      confetti({ particleCount: 75, spread: 65, origin: { y: 0.6 }, disableForReducedMotion: true });
       // The withdrawal is already committed at this point. A failed balance
       // refresh must not make the user think the submission itself failed.
       await Promise.allSettled([refreshAccount(), fetchInfo()]);
-      setTimeout(() => {
-        router.push('/history?tab=orders&filter=WITHDRAWAL');
-      }, 2500);
     } catch (e: any) {
-      password = '';
-      setErrorMsg(e.message || 'Failed to submit withdrawal request.');
+      setReviewError(e.message || 'Failed to submit withdrawal request.');
     } finally {
+      setPassword('');
       setIsSubmitting(false);
     }
   };
@@ -160,24 +186,25 @@ export const WithdrawPage: React.FC = () => {
         
         {/* Header */}
         <div>
-          <h2 className="text-2xl font-black text-white tracking-wide">Withdraw Funds</h2>
-          <p className="text-xs text-gray-400">Direct instant transfer to your verified Bank Account or UPI ID</p>
+          <h1 className="text-2xl font-black text-white tracking-wide">Withdraw Funds</h1>
+          <p className="text-sm text-gray-300">Request a payout to your linked bank account or UPI ID. The amount is reserved while your request is reviewed.</p>
         </div>
 
         {/* Notifications */}
-        {errorMsg && (
-          <div className="p-3 bg-rose-500/15 border border-rose-500/30 rounded-2xl flex items-center gap-2 text-rose-300 text-xs font-semibold">
+        {errorMsg && !showBindModal && (
+          <div role="alert" className="p-3 bg-rose-500/15 border border-rose-500/30 rounded-2xl flex items-center gap-2 text-rose-300 text-xs font-semibold">
             <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
             <span>{errorMsg}</span>
           </div>
         )}
 
-        {successMsg && (
-          <div className="p-3 bg-emerald-500/15 border border-emerald-500/30 rounded-2xl flex items-center gap-2 text-emerald-300 text-xs font-semibold">
+        {successMsg && (<>
+          <div role="status" className="p-3 bg-emerald-500/15 border border-emerald-500/30 rounded-2xl flex items-center gap-2 text-emerald-300 text-xs font-semibold">
             <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
             <span>{successMsg}</span>
           </div>
-        )}
+          {submittedOrder && <Link className="cx-btn cx-primary w-fit" href={'/history?' + new URLSearchParams({ tab: 'orders', filter: 'WITHDRAWAL', order: submittedOrder })}>Track withdrawal {submittedOrder}</Link>}
+        </>)}
 
         {/* Balances & Rollover Status */}
         <div className="grid grid-cols-2 gap-3">
@@ -217,10 +244,10 @@ export const WithdrawPage: React.FC = () => {
           {/* Payout Methods List */}
           <div className="space-y-3">
             <div className="flex items-center justify-between">
-              <label className="text-xs font-bold text-gray-300">1. Select Withdrawal Destination</label>
+              <h2 id="withdraw-destination" className="text-xs font-bold text-gray-300">1. Select Withdrawal Destination</h2>
               <button
                 type="button"
-                onClick={() => setShowBindModal(true)}
+                onClick={() => { setErrorMsg(null); setShowBindModal(true); }}
                 className="text-xs font-bold text-amber-400 hover:text-amber-300 flex items-center gap-1"
               >
                 <Plus className="w-3.5 h-3.5" />
@@ -229,12 +256,14 @@ export const WithdrawPage: React.FC = () => {
             </div>
 
             {withdrawInfo?.payTypes && withdrawInfo.payTypes.length > 0 ? (
-              <div className="space-y-2">
+              <div className="space-y-2" role="group" aria-labelledby="withdraw-destination">
                 {withdrawInfo.payTypes.map((pm) => (
-                  <div
+                  <button
                     key={pm.id}
+                    type="button"
+                    aria-pressed={selectedPayTypeId === pm.id}
                     onClick={() => setSelectedPayTypeId(pm.id)}
-                    className={`p-3.5 rounded-2xl border cursor-pointer transition-all flex items-center justify-between ${
+                    className={`w-full text-left p-3.5 rounded-2xl border cursor-pointer transition-all flex items-center justify-between ${
                       selectedPayTypeId === pm.id
                         ? 'bg-amber-500/15 border-amber-500 text-white shadow-md'
                         : 'bg-[var(--casino-surface)] border-[var(--casino-border)] text-gray-300 hover:border-gray-500'
@@ -247,7 +276,7 @@ export const WithdrawPage: React.FC = () => {
                       <div>
                         <p className="text-xs font-extrabold">{pm.accountHolder}</p>
                         <p className="text-[11px] text-gray-400 font-mono">
-                          {pm.type === 'BANK' ? `${pm.bankName || 'Bank'} · ${pm.accountNumber} (${pm.ifsc})` : pm.upiId}
+                          {payoutLabel(pm)}
                         </p>
                       </div>
                     </div>
@@ -255,28 +284,28 @@ export const WithdrawPage: React.FC = () => {
                     <span className="text-[10px] font-black uppercase bg-[var(--casino-raised)] px-2 py-0.5 rounded text-gray-300 border border-[var(--casino-border)]">
                       {pm.type}
                     </span>
-                  </div>
+                  </button>
                 ))}
               </div>
             ) : (
-              <div
-                onClick={() => setShowBindModal(true)}
-                className="p-6 border-2 border-dashed border-[var(--casino-border)] rounded-2xl text-center cursor-pointer hover:border-amber-500/50 transition-colors space-y-1"
+              <button type="button"
+                onClick={() => { setErrorMsg(null); setShowBindModal(true); }}
+                className="w-full p-6 border-2 border-dashed border-[var(--casino-border)] rounded-2xl text-center cursor-pointer hover:border-amber-500/50 transition-colors space-y-1"
               >
                 <Plus className="w-6 h-6 text-amber-400 mx-auto" />
                 <p className="text-xs font-bold text-gray-300">No payout method linked</p>
                 <p className="text-[11px] text-gray-500">Click to add Bank Account or UPI ID</p>
-              </div>
+              </button>
             )}
           </div>
 
           {/* Amount Selection */}
           <form noValidate onSubmit={handleWithdraw} className="space-y-4">
             <div className="space-y-2">
-              <label className="text-xs font-bold text-gray-300">2. Enter Withdrawal Amount (₹)</label>
+              <label htmlFor="withdraw-amount" className="text-xs font-bold text-gray-300">2. Enter Withdrawal Amount (₹)</label>
               <div className="relative">
                 <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-black text-amber-400">₹</span>
-                <input
+                <input id="withdraw-amount"
                   type="number"
                   min={withdrawInfo?.minWithdrawal || 200}
                   max={withdrawInfo?.maxWithdrawal || 50000}
@@ -312,38 +341,59 @@ export const WithdrawPage: React.FC = () => {
             {/* Submit Button */}
             <button
               type="submit"
-              disabled={isSubmitting || isLoading}
+              disabled={isSubmitting || isLoading || !!successMsg}
               className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-400 text-black font-black text-sm shadow-xl shadow-amber-500/20 active:scale-95 transition-all flex items-center justify-center gap-2"
             >
               <ArrowUpRight className="w-4 h-4 stroke-[2.5]" />
-              <span>{isLoading ? 'Loading wallet…' : isSubmitting ? 'Submitting request…' : `Withdraw ₹${amount}`}</span>
+              <span>{isLoading ? 'Loading wallet…' : successMsg ? 'Request submitted' : isSubmitting ? 'Submitting request…' : `Review withdrawal · ₹${amount}`}</span>
             </button>
           </form>
 
         </div>
 
-        {/* Modal: Bind Payout Method */}
+        {review && <Modal labelledBy="withdraw-review-title" describedBy="withdraw-review-note" onDismiss={closeReview}>
+          <div className="fixed inset-0 grid place-items-center bg-black/80 p-4">
+            <form onSubmit={submitWithdrawal} className="max-h-[90dvh] w-full max-w-md space-y-4 overflow-auto rounded-2xl border border-[var(--casino-border)] bg-[var(--casino-raised)] p-5">
+              <h2 id="withdraw-review-title" className="text-lg font-bold">Review withdrawal</h2>
+              <p>₹{review.amount.toFixed(2)} to {payoutLabel(review.method)}</p>
+              <p id="withdraw-review-note" className="text-sm text-gray-300">This amount will be reserved while your request is reviewed. You can track the request in Transaction History.</p>
+              <label className="block text-sm font-bold">Account password
+                <input type="password" autoComplete="current-password" required value={password} onChange={event => setPassword(event.target.value)} disabled={isSubmitting}
+                  className="mt-2 block min-h-11 w-full rounded-xl border border-[var(--casino-border)] bg-[var(--casino-surface)] px-3" />
+              </label>
+              {reviewError && <p role="alert" className="text-sm text-rose-300">{reviewError}</p>}
+              <div className="flex flex-wrap justify-end gap-2">
+                <button type="button" className="cx-btn" disabled={isSubmitting} onClick={closeReview}>Cancel</button>
+                <button type="submit" className="cx-btn cx-primary" disabled={isSubmitting || !password.trim()}>{isSubmitting ? 'Submitting…' : 'Submit request'}</button>
+              </div>
+            </form>
+          </div>
+        </Modal>}
+
         {showBindModal && (
+          <Modal labelledBy="withdraw-payout-title" onDismiss={() => { if (!isBinding) setShowBindModal(false); }}>
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
-            <div className="bg-[var(--casino-raised)] border border-[var(--casino-border)] rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4 animate-in zoom-in-95">
+            <div className="bg-[var(--casino-raised)] border border-[var(--casino-border)] rounded-3xl max-w-md w-full max-h-[90dvh] overflow-auto p-6 shadow-2xl space-y-4">
               <div className="flex items-center justify-between pb-3 border-b border-[var(--casino-border)]">
-                <h3 className="text-base font-black text-white">Add Payout Account</h3>
-                <button onClick={() => setShowBindModal(false)} className="text-gray-400 hover:text-white">✕</button>
+                <h3 id="withdraw-payout-title" className="text-base font-black text-white">Add Payout Account</h3>
+                <button type="button" aria-label="Close payout account form" disabled={isBinding} onClick={() => setShowBindModal(false)} className="grid h-10 w-10 place-items-center text-gray-400 hover:text-white">✕</button>
               </div>
 
               {/* Type selector */}
               <div className="flex gap-2 p-1 bg-[var(--casino-surface)] rounded-xl border border-[var(--casino-border)]">
                 <button
                   type="button"
+                  aria-pressed={bindType === 'UPI'}
                   onClick={() => setBindType('UPI')}
                   className={`flex-1 py-1.5 rounded-lg text-xs font-black ${
                     bindType === 'UPI' ? 'bg-amber-500 text-black' : 'text-gray-400'
                   }`}
                 >
-                  UPI ID (Fastest)
+                  UPI ID
                 </button>
                 <button
                   type="button"
+                  aria-pressed={bindType === 'BANK'}
                   onClick={() => setBindType('BANK')}
                   className={`flex-1 py-1.5 rounded-lg text-xs font-black ${
                     bindType === 'BANK' ? 'bg-amber-500 text-black' : 'text-gray-400'
@@ -354,9 +404,10 @@ export const WithdrawPage: React.FC = () => {
               </div>
 
               <form onSubmit={handleBindMethod} className="space-y-3">
+                {errorMsg && <p role="alert" className="text-sm text-rose-300">{errorMsg}</p>}
                 <div>
-                  <label className="text-xs font-bold text-gray-300 block mb-1">Account Holder Legal Name</label>
-                  <input
+                  <label htmlFor="payout-holder" className="text-xs font-bold text-gray-300 block mb-1">Account Holder Legal Name</label>
+                  <input id="payout-holder"
                     type="text"
                     placeholder="As printed on Bank / PAN"
                     value={holderName}
@@ -368,8 +419,8 @@ export const WithdrawPage: React.FC = () => {
 
                 {bindType === 'UPI' ? (
                   <div>
-                    <label className="text-xs font-bold text-gray-300 block mb-1">UPI ID (VPA)</label>
-                    <input
+                    <label htmlFor="payout-upi" className="text-xs font-bold text-gray-300 block mb-1">UPI ID (VPA)</label>
+                    <input id="payout-upi"
                       type="text"
                       placeholder="e.g. yourname@okaxis or 9876543210@paytm"
                       value={upiId}
@@ -381,13 +432,14 @@ export const WithdrawPage: React.FC = () => {
                 ) : (
                   <>
                     <div>
-                      <label className="text-xs font-bold text-gray-300 block mb-1">Bank Name</label>
-                      <input type="text" placeholder="e.g. State Bank of India" value={bankName} onChange={(e) => setBankName(e.target.value)} className="w-full bg-[var(--casino-surface)] border border-[var(--casino-border)] rounded-xl px-3 py-2 text-xs text-white font-bold focus:outline-none focus:border-amber-500" required />
+                      <label htmlFor="payout-bank" className="text-xs font-bold text-gray-300 block mb-1">Bank Name</label>
+                      <input id="payout-bank" type="text" placeholder="e.g. State Bank of India" value={bankName} onChange={(e) => setBankName(e.target.value)} className="w-full bg-[var(--casino-surface)] border border-[var(--casino-border)] rounded-xl px-3 py-2 text-xs text-white font-bold focus:outline-none focus:border-amber-500" required />
                     </div>
                     <div>
-                      <label className="text-xs font-bold text-gray-300 block mb-1">Bank Account Number</label>
-                      <input
+                      <label htmlFor="payout-number" className="text-xs font-bold text-gray-300 block mb-1">Bank Account Number</label>
+                      <input id="payout-number"
                         type="text"
+                        inputMode="numeric"
                         placeholder="e.g. 50100234567890"
                         value={accountNumber}
                         onChange={(e) => setAccountNumber(e.target.value)}
@@ -396,12 +448,12 @@ export const WithdrawPage: React.FC = () => {
                       />
                     </div>
                     <div>
-                      <label className="text-xs font-bold text-gray-300 block mb-1">Confirm Account Number</label>
-                      <input type="text" inputMode="numeric" placeholder="Re-enter account number" value={confirmAccountNumber} onChange={(e) => setConfirmAccountNumber(e.target.value)} className="w-full bg-[var(--casino-surface)] border border-[var(--casino-border)] rounded-xl px-3 py-2 text-xs text-white font-bold focus:outline-none focus:border-amber-500" required />
+                      <label htmlFor="payout-confirm-number" className="text-xs font-bold text-gray-300 block mb-1">Confirm Account Number</label>
+                      <input id="payout-confirm-number" type="text" inputMode="numeric" placeholder="Re-enter account number" value={confirmAccountNumber} onChange={(e) => setConfirmAccountNumber(e.target.value)} className="w-full bg-[var(--casino-surface)] border border-[var(--casino-border)] rounded-xl px-3 py-2 text-xs text-white font-bold focus:outline-none focus:border-amber-500" required />
                     </div>
                     <div>
-                      <label className="text-xs font-bold text-gray-300 block mb-1">IFSC Code</label>
-                      <input
+                      <label htmlFor="payout-ifsc" className="text-xs font-bold text-gray-300 block mb-1">IFSC Code</label>
+                      <input id="payout-ifsc"
                         type="text"
                         placeholder="e.g. HDFC0000123"
                         value={ifscCode}
@@ -423,6 +475,7 @@ export const WithdrawPage: React.FC = () => {
               </form>
             </div>
           </div>
+          </Modal>
         )}
 
       </div>

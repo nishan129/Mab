@@ -6,7 +6,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.clock import utcnow
-from app.database import Base
+from app.model_base import Base
 
 
 class AviatorRound(Base):

@@ -3,10 +3,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { ActiveLink } from './ActiveLink';
+import { ProfileAvatar } from './ProfileAvatar';
 import { usePathname, useRouter } from 'next/navigation';
 import {
   CirclePlus, Crown, Gamepad2, History, House, LogOut, Menu, Plus, ShieldCheck,
-  SlidersHorizontal, Trophy, UserRound, Wallet, X,
+  SlidersHorizontal, Trophy, Wallet, X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import './site.css';
@@ -20,7 +21,7 @@ const navigation = [
   { to: '/responsible-gambling', label: 'Play Safe', icon: ShieldCheck },
 ];
 const account = [
-  { to: '/dashboard', label: 'My account', icon: UserRound },
+  { to: '/dashboard', label: 'My account', icon: ProfileAvatar },
   { to: '/deposit', label: 'Deposit', icon: CirclePlus },
   { to: '/withdraw', label: 'Withdraw', icon: Wallet },
   { to: '/history', label: 'Bets & order history', icon: History },
@@ -77,7 +78,7 @@ function Navigation() {
         </>}
         <div ref={menu} className={isAuthenticated ? 'cx-menu' : 'cx-menu cx-guest'}>
           <button ref={toggle} className="cx-toggle" aria-expanded={open} aria-label="Toggle navigation menu" onClick={() => setOpen(!open)}>
-            {open ? <X/> : isAuthenticated ? <UserRound/> : <Menu/>}
+            {open ? <X/> : isAuthenticated ? <ProfileAvatar /> : <Menu/>}
           </button>
           {open && <nav className="cx-flyout" aria-label="Quick links" onClick={() => setOpen(false)}>
             {isAuthenticated && <div>
@@ -111,13 +112,6 @@ function MobileNav() {
 function SiteFooter() {
   return <footer className="cx-footer">
     <div className="cx-wrap">
-      <div className="cx-foot-links">
-        <Brand />
-        <Link href="/games">Games</Link><Link href="/vip">VIP Club</Link>
-        <Link href="/responsible-gambling">Responsible gaming & limits</Link>
-        <a href="#terms">Terms of Service</a><a href="#privacy">Privacy Policy</a>
-        <a href="#provably-fair">RNG Certification</a>
-      </div>
       <div className="cx-foot-note">
         <span><b>18+</b> Adults only. Play responsibly.</span>
         <span>© {year} CRICX Gaming & Sports Entertainment Ltd. All rights reserved.</span>
@@ -129,18 +123,20 @@ function SiteFooter() {
 export function SiteFrame({ children, ageGate }: { children: ReactNode; ageGate: ReactNode }) {
   const pathname = usePathname();
   const route = pathname.toLowerCase().replace(/\/+$/, '') || '/';
-  // Game content keeps its existing theme while sharing the site's navigation.
+  // Cricket follows the lobby palette. Other games keep their own play surfaces.
   if (['/cricket','/lottery','/aviator','/mini-roulette','/road-crossing'].includes(route)) {
-    return <><div className="cx-game-age">{ageGate}</div><div className="cx-game-shell flex flex-col bg-[var(--casino-bg)] text-gray-100 selection:bg-amber-500 selection:text-black">
-      <Navigation key={route} /><main className="cx-game-main">{children}</main><MobileNav />
+    return <><div className="cx-game-age">{ageGate}</div><div className={`cx-game-shell flex flex-col bg-[var(--casino-bg)] text-gray-100${route === '/cricket' ? ' cx-cricket-theme' : ' selection:bg-amber-500 selection:text-black'}`}>
+      <a className="cx-skip" href="#main-content">Skip to content</a>
+      <Navigation key={route} /><main id="main-content" tabIndex={-1} className="cx-game-main">{children}</main><MobileNav />
     </div></>;
   }
   const lobby = ['/', '/games', '/mobileallgame'].includes(route);
   const admin = route === '/admin';
   return <div className="cx-site">
+    <a className="cx-skip" href="#main-content">Skip to content</a>
     <Navigation key={route} />
     <div className="cx-ui cx-age">{ageGate}</div>
-    <main className={lobby ? 'cx-lobby' : admin ? 'cx-ui cx-controls' : 'cx-ui cx-controls cx-player'}>{children}</main>
+    <main id="main-content" tabIndex={-1} className={lobby ? 'cx-lobby' : admin ? 'cx-ui cx-controls' : 'cx-ui cx-controls cx-player'}>{children}</main>
     {!admin && <><SiteFooter /><MobileNav /></>}
   </div>;
 }

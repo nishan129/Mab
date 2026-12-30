@@ -1,7 +1,7 @@
 from datetime import datetime
 from sqlalchemy import Column, Integer, BigInteger, String, Numeric, Boolean, DateTime, ForeignKey, Index, Text
 from sqlalchemy.orm import relationship
-from app.database import Base
+from app.model_base import Base
 
 
 class PaymentOrder(Base):

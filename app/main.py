@@ -6,12 +6,16 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from sqlalchemy import text
 
 from app.config import settings
-from app.core.observability import initialize_sentry
+from app.core.observability import configure_server_logging, initialize_sentry
+from app.core.http_security import SecurityHeadersMiddleware
 from app.core.readiness import readiness_response
+from app.core.monitoring import validate_monitoring_settings
 
+validate_monitoring_settings()
+
+configure_server_logging()
 initialize_sentry()
 
 from app.database import engine, verify_database_ready, SessionLocal
@@ -39,7 +43,6 @@ from app.api.v1.live_wins import router as live_wins_router
 from app.api.v1.mini_roulette import router as mini_roulette_router
 from app.api.v1.road_crossing import router as road_crossing_router
 from app.websocket.endpoint import router as ws_router, ticket_router as ws_ticket_router
-from app.services.cricket_service import CricketService
 from app.services.cricket_live_stream import (exchange_router as cricket_exchange_stream_router,
     start_exchange_redis_fanout, stop_exchange_redis_fanout)
 from app.services.game_service import GameService
@@ -85,41 +88,10 @@ async def lifespan(app: FastAPI):
         logger.info("startup.catalog_seed duration_ms=%.1f", (time.perf_counter() - seed_started) * 1000)
     await ws_manager.start()
     await start_exchange_redis_fanout()
-    def sync_cricket_once():
-        with SessionLocal() as db:
-            # One provider request per database cluster even when multiple app workers run.
-            acquired = db.execute(text("SELECT pg_try_advisory_xact_lock(:lock_key)"), {"lock_key": 2026112301}).scalar()
-            if not acquired:
-                return None
-            return CricketService.sync_live_matches(db)
-
-    async def cricket_clock():
-        interval = max(30, settings.CRICKET_SYNC_INTERVAL_SECONDS)
-        while True:
-            delay = interval
-            if settings.CRICKET_API_KEY.strip():
-                try:
-                    result = await asyncio.to_thread(sync_cricket_once)
-                    if result is None:
-                        await asyncio.sleep(interval)
-                        continue
-                    delay = max(1, result.get("nextSyncInSeconds", interval))
-                    for match in result.get("matches", []):
-                        await ws_manager.broadcast_json({"code": "CRICKET_MATCH_UPDATED", "data": {"match": match}})
-                    for settlement in result.get("settlements", []):
-                        await ws_manager.push_balance_update(
-                            settlement["userId"], settlement["cash"], settlement["deposit"],
-                            settlement["bonus"], settlement["wagerReq"], settlement["balance"],
-                        )
-                except AppException as exc:
-                    logger.warning("Cricket provider sync unavailable (%s): %s", exc.message_code or "provider_error", exc.message)
-                except Exception:
-                    logger.exception("Cricket provider sync failed")
-            await asyncio.sleep(delay)
-
-    cricket_task = None if settings.TESTING or not settings.ENABLE_BACKGROUND_CLOCK or not settings.CRICKET_API_KEY.strip() else asyncio.create_task(cricket_clock())
     aviator_fanout_task = None
     aviator_leader_monitor_task = None
+    cricket_stopping = asyncio.Event()
+    cricket_task = None
     logger.info("startup.aviator_runtime commit=%s engine_mode=%s wallet_mode=%s engine_started=false",
         git_commit_hash(), aviator_engine_mode(), settings.AVIATOR_WALLET_MODE)
     if not settings.TESTING:
@@ -129,16 +101,19 @@ async def lifespan(app: FastAPI):
         aviator_leader_monitor_task = asyncio.create_task(
             monitor_worker_leader(lambda: ws_manager._redis),
             name="aviator-worker-leader-monitor")
+        if settings.ENVIRONMENT in {"development", "staging"} and settings.CRICKET_API_KEY.strip():
+            from app.workers.cricket_worker import run_cricket_worker
+
+            cricket_task = asyncio.create_task(run_cricket_worker(cricket_stopping), name="cricket-worker")
+            logger.info("startup.cricket_worker interval_seconds=%.1f daily_limit=%d",
+                        settings.cricket_fetch_interval_seconds, settings.CRICKET_DAILY_HIT_LIMIT)
     try:
         yield
     finally:
+        if cricket_task is not None:
+            cricket_stopping.set()
+            await cricket_task
         await stop_exchange_redis_fanout()
-        if cricket_task:
-            cricket_task.cancel()
-            try:
-                await cricket_task
-            except asyncio.CancelledError:
-                pass
         if aviator_fanout_task:
             await stop_event_fanout(aviator_fanout_task)
         if aviator_leader_monitor_task:
@@ -151,11 +126,15 @@ async def lifespan(app: FastAPI):
         engine.dispose()
 
 
+production = settings.ENVIRONMENT == "production"
 app = FastAPI(
     title=settings.PROJECT_NAME,
     version=settings.VERSION,
     description="Enterprise REST & WebSocket backend recreated from 7E.GAME / 7E.plus REA reverse-engineering analysis.",
-    lifespan=lifespan
+    lifespan=lifespan,
+    docs_url=None if production else "/docs",
+    redoc_url=None if production else "/redoc",
+    openapi_url=None if production else "/openapi.json",
 )
 
 # Exception handlers for standard 7E response contracts
@@ -170,8 +149,9 @@ async def log_request_duration(request: Request, call_next):
     started_at = time.perf_counter()
     response = await call_next(request)
     cookie_present = settings.AUTH_COOKIE_NAME in request.cookies
-    logger.info("http.request method=%s path=%s status=%s auth_cookie=%s duration_ms=%.1f",
-                request.method, request.url.path, response.status_code, cookie_present,
+    route = request.scope.get("route")
+    logger.info("http.request method=%s route=%s status=%s auth_cookie=%s duration_ms=%.1f",
+                request.method, getattr(route, "path", "-"), response.status_code, cookie_present,
                 (time.perf_counter() - started_at) * 1000)
     return response
 
@@ -196,9 +176,11 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "Token", "X-Cron-Secret", "X-Idempotency-Key", "X-Step-Up-Token"],
     max_age=600,
 )
-
-
-
+app.add_middleware(
+    SecurityHeadersMiddleware,
+    production=production,
+    docs_paths=() if production else ("/docs", "/docs/oauth2-redirect", "/redoc"),
+)
 
 # Mount API Routers
 app.include_router(auth_router, prefix=settings.API_V1_STR)
@@ -245,9 +227,7 @@ async def readiness_check():
 
 @app.get("/", tags=["Root"])
 async def root():
-    return {
-        "name": settings.PROJECT_NAME,
-        "version": settings.VERSION,
-        "docs": "/docs",
-        "redoc": "/redoc"
-    }
+    metadata = {"name": settings.PROJECT_NAME, "version": settings.VERSION}
+    if not production:
+        metadata.update({"docs": "/docs", "redoc": "/redoc"})
+    return metadata

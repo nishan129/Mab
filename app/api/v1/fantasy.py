@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, Header, Response, status
 from typing import Optional
 from sqlalchemy.orm import Session
 
+from app.core.rate_limits import account_budget
 from app.database import get_db
 from app.models.user import User
 from app.schemas.common import success_response
@@ -40,7 +41,7 @@ def get_lobby_cards(
     return success_response(data=lobby_data.data)
 
 
-@router.post("/api/merchant/v2/lobby-card")
+@router.post("/api/merchant/v2/lobby-card", dependencies=[account_budget("bet")])
 def join_fantasy_contest(
     req: JoinContestRequest,
     current_user: User = Depends(get_current_user),
@@ -50,7 +51,7 @@ def join_fantasy_contest(
     return success_response(data=result, message="Joined fantasy contest")
 
 
-@router.post("/api/og/game/dream11/free-pass/spin")
+@router.post("/api/og/game/dream11/free-pass/spin", dependencies=[account_budget("reward")])
 def spin_free_pass(
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
     current_user: User = Depends(get_current_user),

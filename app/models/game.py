@@ -1,7 +1,7 @@
 from datetime import datetime
 from sqlalchemy import Column, String, Numeric, Boolean, Integer, DateTime
 from sqlalchemy.orm import relationship
-from app.database import Base
+from app.model_base import Base
 
 
 class Game(Base):

@@ -17,7 +17,11 @@ export interface HomeBanner {
 
 export const gameService = {
   async getGameList(params?: { category?: string; provider?: string; search?: string }): Promise<{ games: GameItem[]; total: number }> {
-    return api.post('/api/get/game/list', params || {});
+    const query = new URLSearchParams();
+    if (params?.category) query.set('category', params.category);
+    if (params?.provider) query.set('provider', params.provider);
+    if (params?.search) query.set('search', params.search);
+    return api.get('/api/get/game/list' + (query.size ? '?' + query : ''));
   },
 
   async getHomeGroupConfig(): Promise<HomeGroupConfig[]> {

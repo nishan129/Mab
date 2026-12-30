@@ -2,7 +2,7 @@ from datetime import datetime
 
 from sqlalchemy import BigInteger, CheckConstraint, Column, DateTime, String
 
-from app.database import Base
+from app.model_base import Base
 
 
 class LeadershipEpoch(Base):

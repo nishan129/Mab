@@ -1,5 +1,7 @@
 # Security Audit
 
+See the [Phase 5 verification report](docs/security/phase-5-review.md) for current findings and test results. The material below records the original audit.
+
 **Scope:** Current working tree in this repository. This review is static and local; it did not contact production or third-party services. The working tree was already modified before the audit began, so findings describe the files as they stood during review and may not match `HEAD`.
 
 ## Executive summary

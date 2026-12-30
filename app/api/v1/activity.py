@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, Header
 from sqlalchemy.orm import Session
 
+from app.core.rate_limits import account_budget
 from app.database import get_db
 from app.models.user import User
 from app.schemas.common import success_response
@@ -26,7 +27,7 @@ def get_attendance_status(
     return success_response(data=status.model_dump())
 
 
-@router.post("/attendance/checkin")
+@router.post("/attendance/checkin", dependencies=[account_budget("reward")])
 def daily_checkin(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -35,7 +36,7 @@ def daily_checkin(
     return success_response(data=res.model_dump(), message=res.message)
 
 
-@router.post("/spin-wheel")
+@router.post("/spin-wheel", dependencies=[account_budget("reward")])
 def spin_lucky_wheel(
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
     current_user: User = Depends(get_current_user),
@@ -45,7 +46,7 @@ def spin_lucky_wheel(
     return success_response(data=res.model_dump(), message=f"You won {res.rewardTitle}!")
 
 
-@router.post("/redeem-code")
+@router.post("/redeem-code", dependencies=[account_budget("reward")])
 def redeem_gift_code(
     req: RedeemCodeRequest,
     current_user: User = Depends(get_current_user),

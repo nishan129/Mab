@@ -60,7 +60,7 @@ def payout_decryption_keys() -> list[bytes]:
 
 
 def seed_key(game: str, key_id: str) -> bytes:
-    if game not in {"mini-roulette", "road-crossing"}:
+    if game not in {"mini-roulette", "road-crossing", "admin-totp"}:
         raise ValueError("Unknown game seed encryption domain")
     key_material = _configured_keys().get(key_id)
     if key_material is None:
@@ -85,6 +85,8 @@ def seed_key_from_material(game: str, material: str) -> bytes:
         salt, info = b"sat-mini-roulette-keys-v1", b"aes256gcm-server-seed-encryption"
     elif game == "road-crossing":
         salt, info = b"sat-road-crossing-keys-v1", b"road-crossing-aes256gcm"
+    elif game == "admin-totp":
+        salt, info = b"sat-admin-totp-keys-v1", b"fernet-authenticator-seed"
     else:
         raise ValueError("Unknown game seed encryption domain")
     return HKDF(algorithm=hashes.SHA256(), length=32, salt=salt, info=info).derive(material.encode("utf-8"))

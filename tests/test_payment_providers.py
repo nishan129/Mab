@@ -12,11 +12,11 @@ from app.services.payment_providers import STUB_GATEWAY_PROVIDER
 from app.services.wallet_ledger_service import WalletLedgerService
 
 
-def test_stub_gateway_webhook_verifies_signature_and_settles_deposit(client, db_session, monkeypatch):
+def test_stub_gateway_webhook_verifies_signature_and_settles_deposit(client, db_session, monkeypatch, firebase_signup, signup_password):
     monkeypatch.setattr(settings, "PAYMENT_WEBHOOK_SECRET", SecretStr("phase6-test-hook-secret"))
     monkeypatch.setattr(settings, "PAYMENT_STUB_ENABLED", True)
-    client.post("/api/account/register", json={"phone": "919222333444", "pwd": "pwd123password", "age": 22})
-    login = client.post("/api/account/phone/login", json={"phone": "919222333444", "pwd": "pwd123password"})
+    client.post("/api/account/register", json=firebase_signup({"phone": "919222333444", "pwd": signup_password, "age": 22}))
+    login = client.post("/api/account/phone/login", json={"phone": "919222333444", "pwd": signup_password})
     assert login.status_code == 200
 
     created = client.post("/api/pay/scrNew/createscr", headers={"X-Idempotency-Key": "stub-gateway-order-0001"},

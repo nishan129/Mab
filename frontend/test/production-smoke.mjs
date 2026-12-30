@@ -30,6 +30,21 @@ const routes = ['/', '/games', '/cricket', '/lottery', '/aviator', '/mini-roulet
 
 let socket;
 try {
+  const nonceFrom = async () => {
+    const response = await fetch(origin + '/login');
+    assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(response.headers.get('x-frame-options'), 'DENY');
+    assert.match(response.headers.get('strict-transport-security'), /max-age=31536000/);
+    assert.match(response.headers.get('cache-control'), /no-store/);
+    const policy = response.headers.get('content-security-policy');
+    assert.match(policy, /frame-ancestors 'none'/);
+    const scriptPolicy = policy.split('; ').find(value => value.startsWith('script-src '));
+    assert.doesNotMatch(scriptPolicy, /unsafe-inline|unsafe-eval/);
+    const nonce = scriptPolicy.match(/'nonce-([^']+)'/)[1];
+    assert.ok((await response.text()).includes(`nonce="${nonce}"`));
+    return nonce;
+  };
+  assert.notEqual(await nonceFrom(), await nonceFrom());
   await Promise.all(routes.map(async route => {
     const response = await fetch(origin + route, { redirect: 'manual' });
     assert.equal(response.status, 200, route);
@@ -52,6 +67,7 @@ try {
       vip: { vipLevel: 0, experience: 0, dailyCashBack: 0, monthlyCashBack: 0 } } };
   const paths = [];
   const lotteryReads = new Set();
+  let turnstileLoaded = false;
   const games = [1, 3].map(minutes => ({ gameId: `wingo_${minutes}min`, gameName: `WinGo ${minutes} Min`,
     category: 'LOTTERY', provider: 'INTERNAL', isHot: false, isNew: false, minBet: 10, maxBet: 5000, rtp: 96 }));
   const send = (method, params = {}) => new Promise((resolve, reject) => {
@@ -72,6 +88,12 @@ try {
     } else if (message.method === 'Fetch.requestPaused') {
       const { requestId, request } = message.params;
       const url = new URL(request.url);
+      if (url.origin === 'https://challenges.cloudflare.com' && url.pathname === '/turnstile/v0/api.js') {
+        turnstileLoaded = true;
+        void send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' })
+          .catch(error => errors.push(error.message));
+        return;
+      }
       const path = url.pathname;
       paths.push(path);
       let responseCode = 200;
@@ -92,7 +114,6 @@ try {
       else if (path.startsWith('/api/cricket/matches')) response.data = { matches: [], total: 0 };
       else if (path === '/api/withdrawals/history') response.data = { withdrawals: [] };
       else if (path === '/api/live-wins') response.data = { wins: [] };
-      else if (path === '/api/account/register') response.data = { userId: 1, mobile: account.mobile };
       else if (/^\/api\/(aviator|v1\/(mini-roulette|road-crossing)|pay|wallet)\//.test(path)) {
         responseCode = 503; response = { status: 503, message: 'Mock endpoint offline' };
       }
@@ -110,7 +131,10 @@ try {
   const click = text => evaluate(`Array.from(document.querySelectorAll('button')).find(button => button.textContent.includes(${JSON.stringify(text)}))?.click()`);
   await send('Page.enable');
   await send('Runtime.enable');
-  await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*' }, { urlPattern: '*/bpi/*' }] });
+  await send('Fetch.enable', { patterns: [
+    { urlPattern: '*/api/*' }, { urlPattern: '*/bpi/*' },
+    { urlPattern: 'https://challenges.cloudflare.com/turnstile/v0/api.js*' },
+  ] });
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await visit('/');
   await until(() => evaluate(`document.body.innerText.includes('I Am 18+ & Agree')`), 'age gate hydration');
@@ -133,24 +157,16 @@ try {
   await visit('/register');
   await until(() => evaluate(`location.pathname === '/register' && document.querySelector('input[type=tel]') &&
     Object.keys(document.querySelector('input[type=tel]')).some(key => key.startsWith('__reactProps$'))`), 'registration hydration');
-  await evaluate(`(() => {
-    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-    for (const [selector, value] of [['input[type=tel]', '9876543210'], ['input[type=password]', 'mock-password']]) {
-      const input = document.querySelector(selector);
-      setValue.call(input, value);
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    }
-    document.querySelector('#ageCheckbox').click();
-  })()`);
-  await click('Complete Registration');
-  await until(() => paths.includes('/api/account/register'), 'registration API request');
-  await until(() => evaluate(`location.pathname === '/login' && document.body.innerText.includes('Account created.')`), 'registration handoff');
-  assert.equal(await evaluate(`document.querySelector('input[type=tel]').value`), '9876543210');
+  assert.equal(await evaluate(`document.querySelector('button[type=submit]').disabled`), true);
+  assert.equal(paths.includes('/api/account/register'), false);
   await visit('/history?tab=orders&filter=WITHDRAWAL');
   await until(() => evaluate(`location.pathname === '/login' && document.body.innerText.includes('Guest demo')`), 'protected route redirect');
   assert.equal(await evaluate(`new URLSearchParams(location.search).get('from')`), '/history?tab=orders&filter=WITHDRAWAL');
   await click('Guest demo');
   await until(() => evaluate(`document.body.innerText.includes('Continue as guest')`), 'guest demo tab');
+  await until(() => evaluate(`[...document.querySelectorAll('button')].some(
+    button => button.textContent.includes('Continue as guest') && !button.disabled)`), 'guest sign-in enabled');
+  assert.equal(turnstileLoaded, false, 'Signup and login should not load Turnstile');
   await click('Continue as guest');
   await until(() => evaluate(`location.pathname === '/history' && document.body.innerText.includes('Account History')`), 'authenticated return');
   assert.equal(await evaluate('location.search'), '?tab=orders&filter=WITHDRAWAL');
@@ -163,7 +179,7 @@ try {
   await visit('/admin');
   await until(() => evaluate(`location.pathname === '/' && !!document.querySelector('.cx-home')`), 'non-admin redirect');
   assert.deepEqual(errors, []);
-  console.log(`Passed ${routes.length} production routes, image loading, age gate, client navigation, responsive layouts, registration handoff and player/admin route guards.`);
+  console.log(`Passed security headers, nonce rotation, ${routes.length} production routes, image loading, age gate, client navigation, responsive layouts, signup OTP gating and player/admin route guards.`);
 } finally {
   socket?.close();
   chrome.kill();

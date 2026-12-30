@@ -1,7 +1,7 @@
 from datetime import datetime
 from sqlalchemy import Column, BigInteger, Integer, String, Numeric, Boolean, DateTime, ForeignKey, Index
 from sqlalchemy.orm import relationship
-from app.database import Base
+from app.model_base import Base
 
 
 class UserBagItem(Base):

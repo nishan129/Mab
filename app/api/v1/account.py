@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, Header
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy import select, delete
 
+from app.core.rate_limits import account_budget
 from app.database import get_db
 from app.models.user import User, UserCredential
 from app.services.wallet_service import WalletService
@@ -14,7 +15,6 @@ from app.schemas.user import (
     UpdateEmailRequest,
     UpdatePasswordRequest,
     UpdateHeadRequest,
-    BindPhoneRequest,
     FavoriteGameRequest
 )
 from app.core.dependencies import get_current_user
@@ -88,7 +88,7 @@ def update_email(
     return success_response(data={"email": current_user.email}, message="Email updated")
 
 
-@router.post("/md/passwd")
+@router.post("/md/passwd", dependencies=[account_budget("password-change")])
 def update_password(
     req: UpdatePasswordRequest,
     current_user: User = Depends(get_current_user),
@@ -122,24 +122,6 @@ def update_avatar(
     return success_response(data={"head": current_user.avatar_id}, message="Avatar updated")
 
 
-@router.post("/bind/phone")
-def bind_phone(
-    req: BindPhoneRequest,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    phone = str(req.phone).strip()
-    existing_stmt = select(User).where(User.mobile == phone, User.id != current_user.id)
-    existing = db.execute(existing_stmt).scalars().first()
-    if existing:
-        raise BadRequestException("Mobile number is already bound to another account")
-
-    current_user.mobile = phone
-    current_user.is_guest = False
-    db.commit()
-    return success_response(data={"mobile": phone}, message="Mobile bound successfully")
-
-
 @router.post("/bag")
 def get_bag_items(
     current_user: User = Depends(get_current_user),
@@ -161,7 +143,7 @@ def get_bag_items(
     return success_response(data={"items": data, "totalCount": len(data)})
 
 
-@router.post("/get/gullak")
+@router.post("/get/gullak", dependencies=[account_budget("wallet")])
 def claim_gullak_piggy_bank(
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
     current_user: User = Depends(get_current_user),
@@ -210,7 +192,7 @@ def list_favorites(
     return success_response(data=[f.game_id for f in favs])
 
 
-@router.post("/security/set-withdraw-pin")
+@router.post("/security/set-withdraw-pin", dependencies=[account_budget("password-change")])
 def set_withdraw_pin(
     pin: str,
     current_user: User = Depends(get_current_user),

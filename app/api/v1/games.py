@@ -14,13 +14,20 @@ router = APIRouter(prefix="", tags=["Merchant & Game Aggregation"])
 
 
 @router.post("/api/get/game/list")
-def get_game_list(
+def get_game_list_legacy(
     payload: Dict[str, Any] = Body(default={}),
     db: Session = Depends(get_db)
 ):
-    category = payload.get("category")
-    provider = payload.get("provider")
-    search = payload.get("search")
+    return get_game_list(db, payload.get("category"), payload.get("provider"), payload.get("search"))
+
+
+@router.get("/api/get/game/list")
+def get_game_list(
+    db: Session = Depends(get_db),
+    category: str | None = None,
+    provider: str | None = None,
+    search: str | None = None,
+):
     games = GameService.get_game_list(db, category=category, provider=provider, search=search)
     return success_response(data={"games": games, "total": len(games)})
 

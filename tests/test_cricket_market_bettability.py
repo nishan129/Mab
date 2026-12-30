@@ -104,6 +104,7 @@ def test_cricket_ledger_per_bucket_on_stake_and_settlement(make_cricket_fixture,
 @pytest.mark.parametrize("bet_type", ["BACK", "LAY"])
 def test_upcoming_model_market_is_open_and_confirmation_accepts_displayed_price(make_cricket_fixture, db_session, bet_type):
     user, _, match = make_cricket_fixture()
+    provider_updated_at = match.updated_at
     displayed = CricketService.get_match_by_id(db_session, match.id)
     market = displayed["markets"]["matchWinner"]
 
@@ -112,6 +113,7 @@ def test_upcoming_model_market_is_open_and_confirmation_accepts_displayed_price(
     assert market["exchangeEnabled"] is True  # Legacy response field remains compatible.
     assert market["priceSource"] == "model"
     assert db_session.get(CricketMatch, match.id).match_status == "OPEN"
+    assert db_session.get(CricketMatch, match.id).updated_at == provider_updated_at
 
     shown_price = market["exchangeQuotes"]["home"][bet_type.casefold()]
     result = _place(db_session, match, user.id, shown_price, bet_type=bet_type)

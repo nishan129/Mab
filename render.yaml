@@ -1,6 +1,7 @@
 services:
   - type: web
     name: sat-api
+    autoDeployTrigger: off
     runtime: docker
     region: singapore
     plan: 1c-2g
@@ -8,7 +9,6 @@ services:
     dockerfilePath: ./Dockerfile
     dockerContext: .
     healthCheckPath: /health
-    preDeployCommand: alembic upgrade head
     envVars:
       - fromGroup: sat-data-encryption-keyring
       - fromGroup: sat-api-config
@@ -19,7 +19,10 @@ services:
         sync: false
       - key: SECRET_KEY
         sync: false
-      - key: TURNSTILE_SECRET_KEY
+      - key: MONITORING_TOKEN
+        sync: false
+      # Match the frontend Firebase Web app so the API can verify signup tokens.
+      - key: FIREBASE_PROJECT_ID
         sync: false
       - key: BACKEND_CORS_ORIGINS
         sync: false
@@ -45,13 +48,14 @@ services:
 
   - type: web
     name: sat-ws-gateway
+    autoDeployTrigger: off
     runtime: docker
     region: singapore
     plan: 1c-2g
     numInstances: 2
     dockerfilePath: ./Dockerfile
     dockerContext: .
-    dockerCommand: uvicorn app.ws_main:app --host 0.0.0.0 --port $PORT --workers 1
+    dockerCommand: uvicorn app.ws_main:app --host 0.0.0.0 --port $PORT --workers 1 --no-access-log
     healthCheckPath: /health
     envVars:
       - fromGroup: sat-data-encryption-keyring
@@ -63,7 +67,7 @@ services:
         sync: false
       - key: SECRET_KEY
         sync: false
-      - key: TURNSTILE_SECRET_KEY
+      - key: MONITORING_TOKEN
         sync: false
       - key: BACKEND_CORS_ORIGINS
         sync: false
@@ -99,6 +103,7 @@ services:
 
   - type: worker
     name: sat-lottery-worker
+    autoDeployTrigger: off
     runtime: docker
     region: singapore
     plan: 0.5c-512mb
@@ -116,8 +121,6 @@ services:
         sync: false
       - key: SECRET_KEY
         sync: false
-      - key: TURNSTILE_SECRET_KEY
-        sync: false
       - key: BACKEND_CORS_ORIGINS
         sync: false
       - key: SENTRY_DSN
@@ -125,6 +128,7 @@ services:
 
   - type: worker
     name: sat-cricket-worker
+    autoDeployTrigger: off
     runtime: docker
     region: singapore
     plan: 0.5c-512mb
@@ -141,8 +145,6 @@ services:
         sync: false
       - key: SECRET_KEY
         sync: false
-      - key: TURNSTILE_SECRET_KEY
-        sync: false
       - key: BACKEND_CORS_ORIGINS
         sync: false
       - key: CRICKET_API_KEY
@@ -152,6 +154,7 @@ services:
 
   - type: worker
     name: sat-outbox-relay
+    autoDeployTrigger: off
     runtime: docker
     region: singapore
     plan: 0.5c-512mb
@@ -168,8 +171,6 @@ services:
         sync: false
       - key: SECRET_KEY
         sync: false
-      - key: TURNSTILE_SECRET_KEY
-        sync: false
       - key: BACKEND_CORS_ORIGINS
         sync: false
       - key: SENTRY_DSN
@@ -177,6 +178,7 @@ services:
 
   - type: worker
     name: sat-aviator-engine
+    autoDeployTrigger: off
     runtime: docker
     region: singapore
     plan: 0.5c-512mb
@@ -193,8 +195,6 @@ services:
         sync: false
       - key: SECRET_KEY
         sync: false
-      - key: TURNSTILE_SECRET_KEY
-        sync: false
       - key: BACKEND_CORS_ORIGINS
         sync: false
       - key: SENTRY_DSN
@@ -202,6 +202,7 @@ services:
 
   - type: worker
     name: sat-aviator-wallet-repair
+    autoDeployTrigger: off
     runtime: docker
     region: singapore
     plan: 0.5c-512mb
@@ -218,8 +219,6 @@ services:
         sync: false
       - key: SECRET_KEY
         sync: false
-      - key: TURNSTILE_SECRET_KEY
-        sync: false
       - key: BACKEND_CORS_ORIGINS
         sync: false
       - key: SENTRY_DSN
@@ -227,6 +226,7 @@ services:
 
   - type: cron
     name: sat-lottery-tick-cron
+    autoDeployTrigger: off
     runtime: docker
     region: singapore
     plan: 0.5c-512mb
@@ -243,8 +243,6 @@ services:
         sync: false
       - key: SECRET_KEY
         sync: false
-      - key: TURNSTILE_SECRET_KEY
-        sync: false
       - key: BACKEND_CORS_ORIGINS
         sync: false
       - key: LOTTERY_CRON_SECRET
@@ -256,6 +254,7 @@ services:
 
   - type: cron
     name: sat-road-crossing-recovery
+    autoDeployTrigger: off
     runtime: docker
     region: singapore
     plan: 0.5c-512mb
@@ -270,13 +269,12 @@ services:
         sync: false
       - key: SECRET_KEY
         sync: false
-      - key: TURNSTILE_SECRET_KEY
-        sync: false
       - key: SENTRY_DSN
         sync: false
 
   - type: cron
     name: sat-wallet-reconciliation
+    autoDeployTrigger: off
     runtime: docker
     region: singapore
     plan: 0.5c-512mb
@@ -293,8 +291,6 @@ services:
         sync: false
       - key: SECRET_KEY
         sync: false
-      - key: TURNSTILE_SECRET_KEY
-        sync: false
       - key: BACKEND_CORS_ORIGINS
         sync: false
       - key: SENTRY_DSN
@@ -302,6 +298,7 @@ services:
 
   - type: cron
     name: sat-market-report
+    autoDeployTrigger: off
     runtime: docker
     region: singapore
     plan: 0.5c-512mb
@@ -317,8 +314,6 @@ services:
       - key: REDIS_URL
         sync: false
       - key: SECRET_KEY
-        sync: false
-      - key: TURNSTILE_SECRET_KEY
         sync: false
       - key: BACKEND_CORS_ORIGINS
         sync: false
@@ -440,8 +435,8 @@ envVarGroups:
         value: "true"
       - key: DB_POOL_RECYCLE
         value: "1800"
-      - key: CRICKET_WORKER_INTERVAL_SECONDS
-        value: "1800"
+      - key: CRICKET_DAILY_HIT_LIMIT
+        value: "100"
       - key: AUTH_COOKIE_SECURE
         value: "true"
       - key: PAYMENT_STUB_ENABLED

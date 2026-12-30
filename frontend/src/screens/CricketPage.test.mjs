@@ -55,6 +55,28 @@ test('Today keeps a live provider-only match and the stale warning when local ma
   assert.equal(result.matches[0].markets, undefined);
 });
 
+test('a scoreboard update preserves local betting markets for the same fixture', async (t) => {
+  const { cricketService } = await import('../services/cricketService.ts');
+  const { api } = await import('../services/api.ts');
+  const id = 'cric_api_1';
+  const home = { name: 'India', code: 'IND' };
+  const away = { name: 'Nepal', code: 'NEP' };
+  const markets = { tossWinner: { status: 'CLOSED' }, matchWinner: { status: 'OPEN' } };
+  t.mock.method(api, 'get', async path => path === '/api/cricket/matches'
+    ? { matches: [{ id, category: 'TODAY', home, away, markets }] }
+    : { matches: [
+        { localId: id, category: 'LIVE', fixtureOnly: true, home: { ...home, score: '55/1' }, away },
+        { localId: 'cric_api_2', category: 'LIVE', fixtureOnly: true, home, away },
+      ] });
+
+  const { matches } = await cricketService.getMatches('LIVE');
+  assert.equal(matches[0].fixtureOnly, false);
+  assert.equal(matches[0].home.score, '55/1');
+  assert.equal(matches[0].markets, markets);
+  assert.equal(matches[1].fixtureOnly, true);
+  assert.equal(matches[1].markets, undefined);
+});
+
 test('a connected Cricket page re-reads Today at IST midnight without a provider sync', async (t) => {
   const { CricketPage } = await import('./CricketPage.tsx');
   const { cricketService } = await import('../services/cricketService.ts');
@@ -153,4 +175,20 @@ test('Cricket reloads the selected tab once on a socket reconnection', async (t)
     for (const cleanup of cleanups) cleanup();
     Object.assign(globalThis, { window, document });
   }
+});
+test('stored cricket status distinguishes scheduled matches and suspended play from active play', async () => {
+  const { cricketLiveLabel, normalizeCricketStatus } = await import('../services/cricketService.ts');
+  const now = Date.parse('2026-12-29T00:00:00Z');
+  const fixture = {
+    category: 'LIVE', scheduledAt: '2026-12-29T01:30:00Z',
+    statusText: 'Match starts at Dec 29, 01:30 GMT',
+    home: { name: 'Indonesia Women' }, away: { name: 'Philippines Women' },
+  };
+  assert.equal(normalizeCricketStatus(fixture, now).category, 'TODAY');
+  assert.equal(normalizeCricketStatus(fixture, now).statusText, 'Scheduled');
+  assert.equal(normalizeCricketStatus(fixture, now + 7_200_000).statusText, 'Awaiting start confirmation');
+  const scored = normalizeCricketStatus({ ...fixture, home: { ...fixture.home, score: '42/0' } }, now);
+  assert.equal(scored.category, 'LIVE');
+  assert.equal(cricketLiveLabel(scored), 'In progress');
+  assert.equal(cricketLiveLabel({ statusText: 'Day 3: Stumps - South Africa lead' }), 'Stumps');
 });

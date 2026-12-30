@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import Link from 'next/link';
 import confetti from 'canvas-confetti';
 import { 
   CreditCard, 
@@ -18,7 +18,6 @@ import { useAuth } from '../context/AuthContext';
 
 export const DepositPage: React.FC = () => {
   const { wallet, refreshAccount } = useAuth();
-  const router = useRouter();
 
   const [depositInfo, setDepositInfo] = useState<DepositInfo | null>(null);
   const [selectedChannel, setSelectedChannel] = useState<string>('');
@@ -33,6 +32,9 @@ export const DepositPage: React.FC = () => {
   const [utrNumber, setUtrNumber] = useState<string>('');
   const [isSubmittingUtr, setIsSubmittingUtr] = useState<boolean>(false);
   const [utrSuccessMsg, setUtrSuccessMsg] = useState<string | null>(null);
+  const trackedOrderHref = activeOrder
+    ? '/history?' + new URLSearchParams({ tab: 'orders', filter: 'DEPOSIT', order: activeOrder.orderId })
+    : '/history?tab=orders&filter=DEPOSIT';
 
   const presetList = depositInfo?.presetAmounts || [100, 300, 500, 1000, 2000, 5000, 10000];
   const channels: PayChannel[] = depositInfo?.channels || [];
@@ -97,12 +99,9 @@ export const DepositPage: React.FC = () => {
     setIsSubmittingUtr(true);
     try {
       await walletService.submitUtr(activeOrder.orderId, utrNumber.trim());
-      setUtrSuccessMsg(`Submitted - waiting for admin verification. Order status: PENDING. UTR ${utrNumber} was submitted successfully.`);
-      confetti({ particleCount: 70, spread: 60, origin: { y: 0.6 } });
-      await refreshAccount();
-      setTimeout(() => {
-        router.push('/history?tab=orders&filter=DEPOSIT');
-      }, 3000);
+      setUtrSuccessMsg('Transaction reference submitted. Your payment is waiting for review.');
+      confetti({ particleCount: 70, spread: 60, origin: { y: 0.6 }, disableForReducedMotion: true });
+      await refreshAccount().catch(() => undefined);
     } catch (e: any) {
       setErrorMsg(e.message || 'Failed to submit UTR');
     } finally {
@@ -119,7 +118,7 @@ export const DepositPage: React.FC = () => {
         {/* Header */}
         <div className="flex items-center justify-between">
           <div>
-            <h2 className="text-2xl font-black text-white tracking-wide">Deposit Cash</h2>
+            <h1 className="text-2xl font-black text-white tracking-wide">Deposit Cash</h1>
             <p className="text-xs text-gray-400">Pay by UPI QR and track verification securely</p>
           </div>
           <div className="text-right">
@@ -132,11 +131,12 @@ export const DepositPage: React.FC = () => {
 
         <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/25 text-xs text-gray-200">
           Your wallet is credited with the exact deposit amount after admin verification. Pending deposits do not change your balance.
+          <Link className="mt-2 inline-flex min-h-11 items-center font-bold underline" href={trackedOrderHref}>{activeOrder ? 'Track this deposit' : 'Check or resume a deposit'}</Link>
         </div>
 
         {/* Error notification */}
         {errorMsg && (
-          <div className="p-3 bg-rose-500/15 border border-rose-500/30 rounded-2xl flex items-center gap-2 text-rose-300 text-xs font-semibold">
+          <div role="alert" className="p-3 bg-rose-500/15 border border-rose-500/30 rounded-2xl flex items-center gap-2 text-rose-300 text-xs font-semibold">
             <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
             <span>{errorMsg}</span>
           </div>
@@ -148,12 +148,13 @@ export const DepositPage: React.FC = () => {
             
             {/* Pay Channels */}
             <div className="space-y-2">
-              <label className="text-xs font-bold text-gray-300 block">1. Select Payment Channel</label>
+              <h3 className="text-xs font-bold text-gray-300 block">1. Select Payment Channel</h3>
               {channels.length === 0 ? <div className="rounded-2xl border border-[var(--casino-border)] bg-[var(--casino-surface)] p-4 text-xs text-gray-400">No deposit methods are currently available. Please check back later.</div> : <div className="grid grid-cols-2 gap-2.5">
                 {channels.map((ch) => (
                   <button
                     key={ch.id}
                     type="button"
+                    aria-pressed={selectedChannel === ch.id}
                     onClick={() => setSelectedChannel(ch.id)}
                     className={`p-3 rounded-2xl border text-left transition-all flex items-center justify-between ${
                       selectedChannel === ch.id
@@ -185,8 +186,8 @@ export const DepositPage: React.FC = () => {
             {/* Quick Amount Selector */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <label className="text-xs font-bold text-gray-300">2. Select Recharge Amount (₹)</label>
-                <span className="text-[11px] text-gray-400">Min: INR {selectedPayChannel?.min ?? 100} | Max: INR {(selectedPayChannel?.max ?? 50000).toLocaleString('en-IN')}</span>
+                <h3 className="text-xs font-bold text-gray-300">2. Select Recharge Amount (₹)</h3>
+                <span id="deposit-amount-range" className="text-[11px] text-gray-400">Min: INR {selectedPayChannel?.min ?? 100} | Max: INR {(selectedPayChannel?.max ?? 50000).toLocaleString('en-IN')}</span>
               </div>
 
               <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
@@ -194,6 +195,7 @@ export const DepositPage: React.FC = () => {
                   <button
                     key={amt}
                     type="button"
+                    aria-pressed={selectedAmount === amt && !customAmount}
                     onClick={() => handlePresetClick(amt)}
                     className={`py-2.5 rounded-xl text-xs font-black transition-all ${
                       selectedAmount === amt && !customAmount
@@ -208,9 +210,12 @@ export const DepositPage: React.FC = () => {
 
               {/* Custom amount input */}
               <div className="pt-2">
+                <label htmlFor="deposit-custom-amount" className="sr-only">Custom amount in rupees</label>
                 <div className="relative">
                   <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-black text-amber-400">₹</span>
                   <input
+                    id="deposit-custom-amount"
+                    aria-describedby="deposit-amount-range"
                     type="number"
                     min={selectedPayChannel?.min ?? 100}
                     max={selectedPayChannel?.max ?? 50000}
@@ -250,13 +255,13 @@ export const DepositPage: React.FC = () => {
               </div>
               <div className="flex items-center gap-1.5 text-xs text-amber-400 font-bold bg-amber-500/10 px-2.5 py-1 rounded-full border border-amber-500/20">
                 <Clock className="w-3.5 h-3.5" />
-                <span>Expires in 15m</span>
+                <span>{activeOrder.expireTime ? `Expires ${new Date(activeOrder.expireTime < 1_000_000_000_000 ? activeOrder.expireTime * 1000 : activeOrder.expireTime).toLocaleString()}` : 'Check the payment deadline'}</span>
               </div>
             </div>
 
             {/* Success alert */}
             {utrSuccessMsg && (
-              <div className="p-3 bg-emerald-500/15 border border-emerald-500/30 rounded-2xl flex items-center gap-2 text-emerald-300 text-xs font-semibold">
+              <div role="status" className="p-3 bg-emerald-500/15 border border-emerald-500/30 rounded-2xl flex items-center gap-2 text-emerald-300 text-xs font-semibold">
                 <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
                 <span>{utrSuccessMsg}</span>
               </div>
@@ -277,7 +282,11 @@ export const DepositPage: React.FC = () => {
                 <p className="text-center text-[11px] leading-relaxed text-gray-400">Pay the exact amount using the selected method, then submit the transaction reference for verification.</p>
               </div>
               <form onSubmit={handleSubmitUtr} className="space-y-4">
-                <div className="space-y-1.5"><label className="flex items-center gap-1.5 text-xs font-bold text-gray-300"><CheckCircle2 className="h-4 w-4 text-emerald-400" /><span>Enter UTR / transaction reference after payment</span></label><input type="text" placeholder="e.g. 432109876543" value={utrNumber} onChange={(e) => setUtrNumber(e.target.value.replace(/[^a-z0-9]/gi, '').slice(0, 30))} disabled={Boolean(utrSuccessMsg)} className="w-full rounded-xl border border-[var(--casino-border)] bg-[var(--casino-surface)] px-4 py-3 text-sm font-mono tracking-widest text-white focus:border-amber-500 focus:outline-none" required /><p className="text-[11px] text-gray-400">Find the reference in your payment app or bank transaction details.</p></div>
+                <div className="space-y-1.5">
+                  <label htmlFor="deposit-reference" className="flex items-center gap-1.5 text-xs font-bold text-gray-300"><CheckCircle2 className="h-4 w-4 text-emerald-400" /><span>Enter UTR / transaction reference after payment</span></label>
+                  <input id="deposit-reference" aria-describedby="deposit-reference-help" type="text" placeholder="e.g. 432109876543" value={utrNumber} onChange={(e) => setUtrNumber(e.target.value.replace(/[^a-z0-9]/gi, '').slice(0, 30))} disabled={Boolean(utrSuccessMsg)} className="w-full rounded-xl border border-[var(--casino-border)] bg-[var(--casino-surface)] px-4 py-3 text-sm font-mono tracking-widest text-white focus:border-amber-500 focus:outline-none" required />
+                  <p id="deposit-reference-help" className="text-[11px] text-gray-400">Find the reference in your payment app or bank transaction details.</p>
+                </div>
                 <div className="flex items-center gap-3"><button type="button" onClick={() => setActiveOrder(null)} className="min-h-11 rounded-2xl bg-[var(--casino-raised)] px-4 py-3 text-xs font-bold text-gray-300 transition-colors hover:bg-[var(--casino-raised)]">Cancel</button><button type="submit" disabled={isSubmittingUtr || !utrNumber || Boolean(utrSuccessMsg)} className="min-h-11 flex-1 rounded-2xl bg-gradient-to-r from-amber-500 to-amber-400 py-3 text-sm font-black text-black shadow-xl shadow-amber-500/20 transition-all hover:from-amber-400 active:scale-95">{isSubmittingUtr ? 'Submitting UTR...' : 'Confirm Deposit (Submit UTR)'}</button></div>
               </form>
             </>}

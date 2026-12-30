@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from sqlalchemy import select, union_all, literal, null
 
+from app.core.rate_limits import account_budget
 from app.database import get_db
 from app.models.user import User
 from app.models.payment import PaymentOrder, WithdrawalOrder, PayoutMethod
@@ -21,8 +22,8 @@ class FinancialOrdersRequest(BaseModel):
     pageSize: int = Field(default=20, ge=1, le=100)
 
 
-@router.post("/api/account/bets/hist")
-@router.post("/api/account/bets/hist2")
+@router.post("/api/account/bets/hist", dependencies=[account_budget("financial-read")])
+@router.post("/api/account/bets/hist2", dependencies=[account_budget("financial-read")])
 def get_bet_history(
     payload: Dict[str, Any] = Body(default={}),
     current_user: User = Depends(get_current_user),
@@ -50,7 +51,7 @@ def get_bet_history(
     return success_response(data=history)
 
 
-@router.post("/api/account/my/orders")
+@router.post("/api/account/my/orders", dependencies=[account_budget("financial-read")])
 def get_my_financial_orders(
     payload: FinancialOrdersRequest = Body(default=FinancialOrdersRequest()),
     current_user: User = Depends(get_current_user),
@@ -69,6 +70,7 @@ def get_my_financial_orders(
             PaymentOrder.payment_method_name.label("channel"), PaymentOrder.pay_channel.label("pay_channel"),
             PaymentOrder.utr_number.label("utr"), PaymentOrder.gateway_reference.label("gateway_reference"),
             PaymentOrder.confirmed_at.label("confirmed_at"), PaymentOrder.utr_submitted_at.label("utr_submitted_at"),
+            PaymentOrder.pay_url.label("payment_url"),
             null().label("speedup"),
             ).where(PaymentOrder.user_id == current_user.id))
     if order_type in ("ALL", "WITHDRAWAL"):
@@ -79,6 +81,7 @@ def get_my_financial_orders(
             PayoutMethod.type.label("channel"), literal(None).label("pay_channel"),
             null().label("utr"), null().label("gateway_reference"),
             WithdrawalOrder.reviewed_at.label("confirmed_at"), null().label("utr_submitted_at"),
+            null().label("payment_url"),
             WithdrawalOrder.speedup_requested.label("speedup"),
             ).join(PayoutMethod, PayoutMethod.id == WithdrawalOrder.payout_method_id)
             .where(WithdrawalOrder.user_id == current_user.id))
@@ -94,6 +97,7 @@ def get_my_financial_orders(
             "amount": float(row["amount"]), "status": row["status"], "createdAt": created_at}
         if is_deposit:
             item.update({"channel": row["channel"] or row["pay_channel"], "utr": row["utr"],
+                "requiresReference": not bool(row["payment_url"]),
                 "transactionId": row["utr"] or row["gateway_reference"],
                 "confirmedAt": row["confirmed_at"].strftime("%Y-%m-%d %H:%M:%S") if row["confirmed_at"] else None,
                 "utrSubmittedAt": row["utr_submitted_at"].strftime("%Y-%m-%d %H:%M:%S") if row["utr_submitted_at"] else None})
@@ -103,7 +107,7 @@ def get_my_financial_orders(
     return success_response(data={"orders": orders, "page": payload.page, "pageSize": page_size})
 
 
-@router.post("/api/account/show/order")
+@router.post("/api/account/show/order", dependencies=[account_budget("financial-read")])
 def show_order_detail(
     payload: Dict[str, Any] = Body(...),
     current_user: User = Depends(get_current_user),
@@ -121,6 +125,7 @@ def show_order_detail(
                 "amount": float(order.amount),
                 "status": order.status,
                 "channel": order.payment_method_name or order.pay_channel,
+                "requiresReference": not bool(order.pay_url),
                 "utr": order.utr_number,
                 "transactionId": order.utr_number or order.gateway_reference,
                 "confirmedAt": order.confirmed_at.strftime("%Y-%m-%d %H:%M:%S") if order.confirmed_at else None,
@@ -137,6 +142,9 @@ def show_order_detail(
                 "amount": float(order.amount),
                 "status": order.status,
                 "speedup": order.speedup_requested,
+                "reviewedAt": order.reviewed_at.isoformat() if order.reviewed_at else None,
+                "paidAt": order.paid_at.isoformat() if order.paid_at else None,
+                "rejectionReason": order.rejection_reason,
                 "createdAt": order.created_at.strftime("%Y-%m-%d %H:%M:%S")
             })
 

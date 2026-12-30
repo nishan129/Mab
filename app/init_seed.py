@@ -4,14 +4,11 @@ from sqlalchemy.orm import Session
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from app.models.user import User, UserCredential
-from app.models.wallet import Wallet, WalletEntryType
-from app.services.wallet_ledger_service import WalletLedgerService
-from app.models.vip import VipLevel, UserVipProgress
+from app.config import settings
+from app.models.vip import VipLevel
 from app.models.game import Game
 from app.models.fantasy import FantasyMatch, FantasyContest
 from app.models.activity import GiftCode
-from app.core.security import get_password_hash
 from app.services.game_service import GameService
 
 logger = logging.getLogger(__name__)
@@ -47,7 +44,13 @@ def _seed_games(session: Session) -> int:
     return inserted
 
 
+def require_nonproduction_seed() -> None:
+    if settings.ENVIRONMENT == "production":
+        raise RuntimeError("Demo seeding is disabled in production")
+
+
 def seed_database(session: Session):
+    require_nonproduction_seed()
     # 1. Seed VIP Levels
     vip_stmt = select(VipLevel).where(VipLevel.level == 1)
     if not session.execute(vip_stmt).scalars().first():
@@ -104,39 +107,7 @@ def seed_database(session: Session):
         session.flush()
         logger.info("Seeded fantasy cricket match and mega contest")
 
-    # 4. Seed Default Admin User
-    admin_stmt = select(User).where(User.mobile == "919999999999")
-    if not session.execute(admin_stmt).scalars().first():
-        admin = User(
-            mobile="919999999999",
-            nickname="SystemAdmin",
-            role="ADMIN",
-            status="ACTIVE",
-            age_verified=True
-        )
-        session.add(admin)
-        session.flush()
-
-        admin_cred = UserCredential(
-            user_id=admin.id,
-            identity_type="PHONE_PASSWORD",
-            identifier="919999999999",
-            credential_hash=get_password_hash("AdminPassword123!")
-        )
-        session.add(admin_cred)
-
-        admin_wallet = Wallet(user_id=admin.id)
-        session.add(admin_wallet)
-        session.flush()
-        WalletLedgerService.credit(session, admin_wallet.id, "cash_balance", "100000.00",
-            WalletEntryType.OPENING_BALANCE, f"seed:admin:{admin.id}", "ADMIN_SEED", str(admin.id))
-
-        admin_vip = UserVipProgress(user_id=admin.id, current_level=5, current_experience=5000000)
-        session.add(admin_vip)
-
-        logger.info("Seeded administrator account (919999999999)")
-
-    # 5. Seed BDG Gift Codes
+    # 4. Seed BDG Gift Codes
     gift_stmt = select(GiftCode).where(GiftCode.code == "BDG2026")
     if not session.execute(gift_stmt).scalars().first():
         codes = [

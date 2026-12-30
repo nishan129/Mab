@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Modal } from '../layout/Modal';
+import { cricketLiveLabel } from '../../services/cricketService';
 import { AnimatePresence, motion } from 'framer-motion';
 import { AlertCircle, CheckCircle2, Clock3, Coins, History, MapPin, Trophy, X } from 'lucide-react';
 import { CricketMarket, CricketMatch } from '../../types';
@@ -294,11 +296,9 @@ export const CricketBettingModal: React.FC<CricketBettingModalProps> = ({
 
   return (
     <AnimatePresence>
+      <Modal labelledBy="cricket-bet-title" onDismiss={onClose}>
       <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/80 p-0 backdrop-blur-sm sm:items-center sm:p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
         <motion.div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="cricket-bet-title"
           initial={{ y: 20, opacity: 0 }}
           animate={{ y: 0, opacity: 1 }}
           exit={{ y: 20, opacity: 0 }}
@@ -309,7 +309,7 @@ export const CricketBettingModal: React.FC<CricketBettingModalProps> = ({
               <div className="min-w-0 flex-1">
                 <div className="mb-1 flex flex-wrap items-center gap-2">
                   <span className="text-[9px] font-black uppercase tracking-[0.18em] text-emerald-300">Cricket Exchange</span>
-                  {match.category === 'LIVE' && <span className="inline-flex items-center gap-1 rounded-full bg-rose-400/10 px-2 py-0.5 text-[9px] font-bold uppercase text-rose-200"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-rose-400" /> Live</span>}
+                  {match.category === 'LIVE' && <span className="inline-flex items-center gap-1 rounded-full bg-rose-400/10 px-2 py-0.5 text-[9px] font-bold uppercase text-rose-200">{cricketLiveLabel(match)}</span>}
                 </div>
                 <h2 id="cricket-bet-title" className="break-words text-base font-extrabold leading-snug text-white sm:text-lg">{match.tournament}</h2>
               </div>
@@ -380,6 +380,7 @@ export const CricketBettingModal: React.FC<CricketBettingModalProps> = ({
 
         </motion.div>
       </div>
+      </Modal>
       <BettingAmountSheet
         open={stakeSheetOpen && Boolean(selection)}
         selectedOption={selection ? `${selection.side} · ${selectedTeam.name} · ${selection.marketType === 'TOSS_WINNER' ? 'Toss Winner' : 'Match Winner'}` : ''}

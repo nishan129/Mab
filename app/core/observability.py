@@ -1,6 +1,7 @@
 """Privacy-conscious optional Sentry initialization shared by API and workers."""
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Mapping
 from urllib.parse import urlsplit, urlunsplit
@@ -10,7 +11,7 @@ from app.config import settings
 
 _SENSITIVE_KEYS = {
     "authorization", "proxy_authorization", "cookie", "cookies", "set_cookie",
-    "headers", "access_token", "refresh_token", "token", "ticket", "secret",
+    "headers", "access_token", "refresh_token", "firebaseidtoken", "firebase_id_token", "token", "ticket", "secret",
     "password", "api_key", "x_api_key", "apikey", "secret_key", "client_secret",
     "private_key", "database_url", "redis_url", "sentry_dsn",
 }
@@ -21,6 +22,22 @@ _QUERY_SECRET_PATTERN = re.compile(
     r"\s*[:=]\s*([^&#\s,;]+)"
 )
 _COOKIE_HEADER_PATTERN = re.compile(r"(?im)\b(cookie|set-cookie)\s*:\s*[^\r\n]+")
+
+
+class _WebSocketLogFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if '"WebSocket %s"' in str(record.msg) and isinstance(args, tuple) and len(args) >= 2:
+            record.args = (args[0], str(args[1]).split("?", 1)[0], *args[2:])
+        return True
+
+
+_websocket_log_filter = _WebSocketLogFilter()
+
+
+def configure_server_logging() -> None:
+    # Uvicorn logs WebSocket handshakes through uvicorn.error even with --no-access-log.
+    logging.getLogger("uvicorn.error").addFilter(_websocket_log_filter)
 
 
 def _scrub(value):
@@ -72,6 +89,8 @@ def initialize_sentry() -> bool:
         environment=settings.ENVIRONMENT,
         release=settings.SENTRY_RELEASE or settings.VERSION,
         send_default_pii=False,
+        max_request_body_size="never",
+        include_local_variables=False,
         before_send=_sanitize_event,
         before_send_transaction=_sanitize_event,
         before_breadcrumb=_sanitize_breadcrumb,

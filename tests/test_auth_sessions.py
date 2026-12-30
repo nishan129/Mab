@@ -5,7 +5,6 @@ import threading
 import uuid
 import hashlib
 
-from jose import jwt
 from sqlalchemy import select, update
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy import create_engine
@@ -37,7 +36,8 @@ def auth_db():
 
 def test_access_token_uses_configured_short_lifetime():
     token = create_access_token(123)
-    claims = jwt.get_unverified_claims(token)
+    claims = decode_token(token)
+    assert claims is not None
     assert 899 <= claims["exp"] - claims["iat"] <= 901
     assert settings.ACCESS_TOKEN_EXPIRE_MINUTES == 15
 

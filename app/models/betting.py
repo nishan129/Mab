@@ -1,7 +1,7 @@
 from datetime import datetime
 from sqlalchemy import Column, Integer, BigInteger, String, Numeric, DateTime, ForeignKey, Index, UniqueConstraint
 from sqlalchemy.orm import relationship
-from app.database import Base
+from app.model_base import Base
 
 
 # Legacy generic bet table; still referenced by admin/history/cricket paths, so retained.

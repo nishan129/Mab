@@ -6,6 +6,7 @@ from redis.asyncio import Redis
 
 from app.config import settings
 from app.core.observability import initialize_sentry
+from app.database import verify_database_ready
 from app.services.aviator_engine import engine_mode, git_commit_hash, run_aviator
 from app.workers.runtime import heartbeat, install_shutdown_handlers
 
@@ -53,4 +54,5 @@ async def main() -> None:
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO,
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+    verify_database_ready()
     asyncio.run(main())

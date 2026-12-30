@@ -1,3 +1,4 @@
+export type AdminVerification = { password: string; code: string };
 import { api } from './api';
 import { SystemStats } from '../types';
 
@@ -126,12 +127,12 @@ export const adminService = {
 
   async getUser(userId: number): Promise<any> { return api.get(`/api/admin/users/${userId}`); },
 
-  async updateUserStatus(userId: number, status: 'ACTIVE' | 'RESTRICTED' | 'BANNED'): Promise<any> {
-    return api.post('/api/admin/users/status', { userId, status });
+  async updateUserStatus(adminVerification: AdminVerification, userId: number, status: 'ACTIVE' | 'RESTRICTED' | 'BANNED'): Promise<any> {
+    return api.post('/api/admin/users/status', { adminVerification, userId, status });
   },
 
-  async updateUserRole(userId: number, role: 'PLAYER' | 'ADMIN'): Promise<any> {
-    return api.post('/api/admin/users/status', { userId, role });
+  async updateUserRole(adminVerification: AdminVerification, userId: number, role: 'PLAYER' | 'ADMIN' | 'SUPER_ADMIN'): Promise<any> {
+    return api.post('/api/admin/users/status', { adminVerification, userId, role });
   },
 
   async listPendingDeposits(): Promise<AdminDepositItem[]> {
@@ -140,8 +141,8 @@ export const adminService = {
 
   async listDeposits(status = 'ALL', page = 1, pageSize = 50): Promise<{ deposits: AdminDepositItem[]; totalCount: number; page: number; pageSize: number }> { return api.get(`/api/admin/deposits?status=${encodeURIComponent(status)}&page=${page}&pageSize=${pageSize}`); },
 
-  async verifyDepositUtr(orderId: string, approved: boolean, rejectionReason?: string, verifiedUtr?: string, verifiedAmount?: number): Promise<any> {
-    return api.post('/api/admin/deposits/verify-utr', { orderId, approved, rejectionReason, verifiedUtr, verifiedAmount });
+  async verifyDepositUtr(adminVerification: AdminVerification, orderId: string, approved: boolean, rejectionReason?: string, verifiedUtr?: string, verifiedAmount?: number): Promise<any> {
+    return api.post('/api/admin/deposits/verify-utr', { adminVerification, orderId, approved, rejectionReason, verifiedUtr, verifiedAmount });
   },
 
   async listPendingWithdrawals(status = 'ALL', search = '', method = 'ALL', dateFrom = '', dateTo = ''): Promise<AdminWithdrawalItem[]> {
@@ -152,14 +153,14 @@ export const adminService = {
   },
 
   async getWithdrawal(orderId: string): Promise<any> { return api.get(`/api/admin/withdrawals/${encodeURIComponent(orderId)}`); },
-  async markWithdrawalPaid(orderId: string): Promise<any> { return api.post(`/api/admin/withdrawals/${encodeURIComponent(orderId)}/mark-paid`, {}); },
-  async processWithdrawal(orderId: string): Promise<any> { return api.post(`/api/admin/withdrawals/${encodeURIComponent(orderId)}/processing`, {}); },
-  async failWithdrawal(orderId: string, reason: string): Promise<any> { return api.post(`/api/admin/withdrawals/${encodeURIComponent(orderId)}/failed`, { reason }); },
+  async markWithdrawalPaid(adminVerification: AdminVerification, orderId: string): Promise<any> { return api.post(`/api/admin/withdrawals/${encodeURIComponent(orderId)}/mark-paid`, { adminVerification }); },
+  async processWithdrawal(adminVerification: AdminVerification, orderId: string): Promise<any> { return api.post(`/api/admin/withdrawals/${encodeURIComponent(orderId)}/processing`, { adminVerification }); },
+  async failWithdrawal(adminVerification: AdminVerification, orderId: string, reason: string): Promise<any> { return api.post(`/api/admin/withdrawals/${encodeURIComponent(orderId)}/failed`, { adminVerification, reason }); },
 
-  async reviewWithdrawal(orderId: string, action: 'APPROVE' | 'REJECT', rejectionReason?: string): Promise<any> {
+  async reviewWithdrawal(adminVerification: AdminVerification, orderId: string, action: 'APPROVE' | 'REJECT', rejectionReason?: string): Promise<any> {
     return action === 'APPROVE'
-      ? api.post(`/api/admin/withdrawals/${encodeURIComponent(orderId)}/approve`, {})
-      : api.post(`/api/admin/withdrawals/${encodeURIComponent(orderId)}/reject`, { reason: rejectionReason });
+      ? api.post(`/api/admin/withdrawals/${encodeURIComponent(orderId)}/approve`, { adminVerification })
+      : api.post(`/api/admin/withdrawals/${encodeURIComponent(orderId)}/reject`, { adminVerification, reason: rejectionReason });
   },
 
   async getSystemStats(): Promise<SystemStats> {
@@ -177,7 +178,7 @@ export const adminService = {
     return api.get(`/api/admin/transactions?${query.toString()}`);
   },
 
-  async adjustWallet(userId: number, amount: number, reason: string): Promise<any> {
-    return api.post('/api/admin/wallet/adjust', { userId, amount, reason, requestId: crypto.randomUUID() });
+  async adjustWallet(adminVerification: AdminVerification, userId: number, amount: number, reason: string): Promise<any> {
+    return api.post('/api/admin/wallet/adjust', { adminVerification, userId, amount, reason, requestId: crypto.randomUUID() });
   },
 };

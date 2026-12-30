@@ -45,9 +45,9 @@ export function RoadCrossingAdminPanel({ refreshVersion }: { refreshVersion: num
   const canSubmit = Boolean(ruleset && (['DRAFT', 'PAUSED', 'RETIRED'].includes(ruleset.status)
     || (ruleset.status === 'ACTIVE' && (!approved || status?.gameStatus !== 'ACTIVE'))
     || (ruleset.status === 'PENDING_APPROVAL' && !submitted)));
-  const canApprove = Boolean(ruleset?.status === 'PENDING_APPROVAL' && submitted && user?.role === 'ADMIN'
+  const canApprove = Boolean(ruleset?.status === 'PENDING_APPROVAL' && submitted && (user?.role === 'ADMIN' || user?.role === 'SUPER_ADMIN')
     && ruleset.submittedBy !== user.userId);
-  const ready = user?.role === 'ADMIN' && !busy && !loading && reason.trim().length >= 3 && reason.trim().length <= 500;
+  const ready = (user?.role === 'ADMIN' || user?.role === 'SUPER_ADMIN') && !busy && !loading && reason.trim().length >= 3 && reason.trim().length <= 500;
 
   const run = async (action: 'submit' | 'approve') => {
     if (!ruleset || !ready || actionInProgress.current || (action === 'submit' ? !canSubmit : !canApprove)) return;

@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
+from app.core.rate_limits import account_budget
 from app.database import get_db
 from app.models.user import User
 from app.schemas.common import success_response
@@ -28,7 +29,7 @@ def get_subordinates(
     return success_response(data=[s.model_dump() for s in subs])
 
 
-@router.post("/claim")
+@router.post("/claim", dependencies=[account_budget("reward")])
 def claim_commission(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)

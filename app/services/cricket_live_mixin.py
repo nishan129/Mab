@@ -1,8 +1,5 @@
-"""Claim one provider tick, fetch without locks, then apply each match under its own lock.
-
-Discovery pages the fixture list. Between discoveries only live and imminent matches
-need score refreshes. Only complete discoveries can establish a missing match.
-"""
+"""Schedule a single provider request and persist Cricket data for all readers."""
+import json
 import logging
 import math
 from datetime import datetime, timedelta, timezone
@@ -10,14 +7,18 @@ from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
 import httpx
-from sqlalchemy import or_, select, update
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
 from app.core.exceptions import AppException
-from app.models.cricket import CricketMatch, CricketProviderSyncState
+from app.models.cricket import CricketBet, CricketFantasySnapshot, CricketMatch, CricketProviderSyncState
+from app.models.cricket_exchange import Market, Wager
 from app.services import cricket_results as results
-from app.services.cricket_feed import CricketFeed, freshness_seconds
+from app.services.cricket_feed import (
+    CRICAPI_CURRENT_MATCHES, CRICAPI_MATCHES, CRICAPI_MATCH_INFO, CRICAPI_FANTASY_ENDPOINTS,
+    CRICAPI_SCORE, PAGE_SIZE, CricketFetch, normalize_scoreboard, number,
+)
 from app.services.cricket_exchange import cached_ratings_map
 
 
@@ -30,28 +31,6 @@ _HTTP = httpx.Client(timeout=httpx.Timeout(8.0, connect=4.0),
 
 
 class CricketLiveMixin:
-    @staticmethod
-    def _discovery_interval():
-        return timedelta(seconds=max(21600 if settings.CRICKET_LOW_QUOTA_MODE else 30,
-                                     settings.CRICKET_SYNC_INTERVAL_SECONDS))
-
-    @staticmethod
-    def _live_demand(session, now):
-        # Market GETs refresh selection quotes, including on suspended markets.
-        # This signal is shared by all API instances and never updates a match's age.
-        from app.models.cricket_exchange import Market, Selection
-        return settings.EXCHANGE_BETTING_ENABLED and session.scalar(
-            select(Market.id).join(Selection, Selection.market_id == Market.id)
-            .join(CricketMatch, CricketMatch.id == Market.match_id)
-            .where(Market.market_type == "MATCH_WINNER", Market.status.in_(("OPEN", "SUSPENDED")),
-                   CricketMatch.is_completed.is_not(True),
-                   or_(CricketMatch.is_live.is_(True), CricketMatch.scheduled_at.between(
-                       now - timedelta(hours=1), now)),
-                   Selection.updated_at >= now.replace(tzinfo=timezone.utc)
-                   - timedelta(seconds=settings.CRICKET_SCORE_POLL_SECONDS + 5))
-            .limit(1)
-        ) is not None
-
     # ------------------------------------------------------------------ scoring / results
     @staticmethod
     def _score_for(team_name: str, score_items: Any, team_code: str = "") -> str:
@@ -61,16 +40,6 @@ class CricketLiveMixin:
     def _find_winner(value, home_code, home_name, away_code, away_name):
         return results.find_winner(value, home_code, home_name, away_code, away_name)
 
-    # ------------------------------------------------------------------ adaptive polling
-    @staticmethod
-    def _refresh_candidates(session, now):
-        return session.query(CricketMatch).filter(
-            CricketMatch.id.like(f"{PROVIDER_MATCH_PREFIX}%"),
-            CricketMatch.is_completed.is_not(True),
-            or_(CricketMatch.is_live.is_(True),
-                CricketMatch.scheduled_at.between(now - timedelta(hours=1), now + timedelta(minutes=15))),
-        )
-
     @staticmethod
     def _provider_get(url: str, params: Dict[str, Any]) -> Any:
         response = _HTTP.get(url, params=params)
@@ -79,7 +48,7 @@ class CricketLiveMixin:
 
     @classmethod
     def _claim_sync_slot(cls, session, leadership=None):
-        """Serialize API and worker claims, then release all locks before provider I/O."""
+        """Persist the attempt and its next deadline before any HTTP request."""
         from app.workers.leadership import verify_leadership_epoch
 
         if session.get(CricketProviderSyncState, 1) is None:
@@ -89,80 +58,115 @@ class CricketLiveMixin:
                 session.commit()
             except IntegrityError:
                 session.rollback()
+
         state = session.get(CricketProviderSyncState, 1, with_for_update=True, populate_existing=True)
         now = datetime.utcnow()
+        used = (state.hits_today or 0) if state.last_sync_at and state.last_sync_at.date() == now.date() else 0
+        limit = settings.CRICKET_DAILY_HIT_LIMIT
         if state.next_sync_at and now < state.next_sync_at:
-            retry = math.ceil((state.next_sync_at - now).total_seconds())
+            retry = (state.next_sync_at - now).total_seconds()
             session.rollback()
             return None, retry
-
-        if (settings.CRICKET_LOW_QUOTA_MODE and state.last_discovery_at
-                and now - state.last_discovery_at < cls._discovery_interval()
-                and not cls._live_demand(session, now)):
+        if used >= limit:
+            reset = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
             session.rollback()
-            return None, 10  # Check for viewers locally. No provider request.
+            return None, (reset - now).total_seconds()
 
-        same_day = state.last_sync_at and state.last_sync_at.date() == now.date()
-        feed = CricketFeed(cls._provider_get, now, state.hits_today if same_day else None,
-                           state.hits_limit if same_day else None)
-        last_discovery = state.last_discovery_at
+        slot = (now, used, state.current_offset, state.archive_offset, state.scoreboard_synced_at)
         state.last_sync_at = now
-        # A crashed claimant releases the slot after the bounded batch's request budget.
-        requests = settings.CRICKET_MAX_DISCOVERY_PAGES + settings.CRICKET_MAX_DETAIL_LOOKUPS
-        state.next_sync_at = now + timedelta(seconds=10 * requests + 30)
+        state.next_sync_at = now + timedelta(seconds=settings.cricket_fetch_interval_seconds)
+        state.hits_today = used + 1
+        state.hits_limit = limit
         verify_leadership_epoch(session, leadership)
         session.commit()
-        return feed, last_discovery
+        return slot, None
 
     @classmethod
-    def _finish_sync_slot(cls, session, feed, leadership):
+    def _finish_sync_slot(cls, session, fetch, leadership, *, page_cursor=None, scoreboard=None, error=None):
         from app.workers.leadership import verify_leadership_epoch
 
         state = session.get(CricketProviderSyncState, 1, with_for_update=True, populate_existing=True)
-        if state.last_sync_at != feed.now:
+        if state.last_sync_at != fetch.now:
             session.rollback()
-            return 1  # A newer claimant owns the schedule.
-        if feed.pages:
-            state.last_discovery_at = feed.now
-        next_discovery = (state.last_discovery_at or feed.now) + cls._discovery_interval()
-        next_tick = next_discovery
-        live = False
-        if settings.CRICKET_LOW_QUOTA_MODE:
-            live = True  # The demand gate above handles idle periods.
-            next_tick = min(next_tick, feed.now + timedelta(seconds=settings.CRICKET_SCORE_POLL_SECONDS))
-        elif settings.CRICKET_MAX_DETAIL_LOOKUPS:
-            candidates = cls._refresh_candidates(session, feed.now)
-            if candidates.first():
-                live = (settings.EXCHANGE_BETTING_ENABLED and
-                        candidates.filter(CricketMatch.is_live.is_(True)).first() is not None)
-                next_tick = min(next_tick, feed.now + timedelta(seconds=settings.CRICKET_LIVE_SYNC_INTERVAL_SECONDS))
-            else:
-                # An idle worker can enter the live refresh window between discoveries.
-                lead = timedelta(minutes=15)
-                kickoff = session.scalar(select(CricketMatch.scheduled_at).where(
-                    CricketMatch.id.like(f"{PROVIDER_MATCH_PREFIX}%"),
-                    CricketMatch.is_completed.is_not(True),
-                    CricketMatch.scheduled_at > feed.now + lead,
-                    CricketMatch.scheduled_at < next_discovery + lead,
-                ).order_by(CricketMatch.scheduled_at).limit(1))
-                if kickoff:
-                    next_tick = kickoff - lead
-        state.next_sync_at = feed.next_allowed(next_tick, live=live)
-        state.hits_today, state.hits_limit = feed.used, feed.limit
-        retry = max(1, math.ceil((state.next_sync_at - feed.now).total_seconds()))
+            return 1
         verify_leadership_epoch(session, leadership)
+        if page_cursor is not None:
+            field, offset = page_cursor
+            setattr(state, field, offset)
+            if field == "current_offset":
+                state.last_discovery_at = fetch.now
+        if scoreboard is not None:
+            cls._persist_scoreboard_matches(session, scoreboard, fetch.now)
+            state.scoreboard_fixtures = scoreboard
+            state.scoreboard_synced_at = fetch.now
+        if fetch.retry_at:
+            state.next_sync_at = max(state.next_sync_at, fetch.retry_at)
+        state.last_error = error
+        delay = max(0.1, (state.next_sync_at - datetime.utcnow()).total_seconds())
         session.commit()
-        if feed.blocked:
-            logger.warning("CricketData quota backoff hitsToday=%s hitsLimit=%s retrySeconds=%s",
-                           feed.used, feed.limit, retry)
-        return retry
+        return delay
+
+    @classmethod
+    def _persist_scoreboard_matches(cls, session, scoreboard, fetched_at: datetime) -> None:
+        """Make fresh compact fixtures available to the existing market lifecycle."""
+        window_start, window_end = cls._display_window_utc()
+        match_ids = [PROVIDER_MATCH_PREFIX + row["id"] for row in scoreboard]
+        stored = {
+            match.id: match for match in session.scalars(
+                select(CricketMatch).where(CricketMatch.id.in_(match_ids))
+                .order_by(CricketMatch.id).with_for_update()
+            )
+        }
+        for row in scoreboard:
+            teams = [row["home"], row["away"]]
+            mapped = cls._map_provider_match({
+                **row,
+                "teamInfo": [
+                    {"name": team["name"], "shortname": team["code"], "img": team["logo"]}
+                    for team in teams
+                ],
+            })
+            if mapped is None:
+                continue
+            match = stored.get(mapped["id"])
+            if match is None:
+                start = mapped["scheduled_at"]
+                if mapped["is_completed"] or not (
+                    mapped["is_live"] or (start and window_start <= start < window_end)
+                ):
+                    continue
+                for side in ("home", "away"):
+                    mapped[f"{side}_score"] = row[side]["score"] or "Yet to bat"
+                match = CricketMatch(**mapped, created_at=fetched_at, updated_at=fetched_at)
+                cls._set_market_status(match)
+                session.add(match)
+                continue
+
+            if (match.updated_at and match.updated_at >= fetched_at) or match.is_completed:
+                continue
+            scores = {team["name"].strip().casefold(): team["score"] for team in teams}
+            home = match.home_name.strip().casefold()
+            away = match.away_name.strip().casefold()
+            if scores.keys() != {home, away} or (match.is_live and not row["matchStarted"]):
+                continue
+            match.home_score = scores[home] or match.home_score
+            match.away_score = scores[away] or match.away_score
+            match.status_text = mapped["status_text"]
+            match.category = mapped["category"]
+            match.is_live = mapped["is_live"]
+            match.is_completed = mapped["is_completed"]
+            match.live_summary = mapped["live_summary"]
+            if mapped["scheduled_at"]:
+                match.scheduled_at = mapped["scheduled_at"]
+            match.updated_at = fetched_at
+            # Compact scores do not settle wagers or replace verified winners.
 
     # ------------------------------------------------------------------ serialising
     @classmethod
     def _to_match_dict(cls, match: CricketMatch, *, category: Optional[str] = None) -> Dict[str, Any]:
         category = category or cls._match_category(match)
         scheduled = match.scheduled_at.replace(tzinfo=timezone.utc) if match.scheduled_at else None
-        stale_after = freshness_seconds()
+        stale_after = 2 * settings.cricket_fetch_interval_seconds
         stale = category == "LIVE" and (
             match.category == "STALE" or
             (match.updated_at and datetime.utcnow() - match.updated_at > timedelta(seconds=stale_after))
@@ -222,27 +226,6 @@ class CricketLiveMixin:
             settlements.extend(cls._settle_market(session, match, "MATCH_WINNER", None, void=True))
             settle_exchange_market(session, match.id, "MATCH_WINNER", None, void=True)
 
-    # ------------------------------------------------------------------ provider detail (no DB access)
-    @staticmethod
-    def _fill_result(mapped: Dict[str, Any], feed: CricketFeed) -> None:
-        """Finished match with unknown winner: status text first (free), then one match_info call."""
-        if mapped["match_winner"] or results.is_void_result(mapped["status_text"]):
-            return
-        names = (mapped["home_code"], mapped["home_name"], mapped["away_code"], mapped["away_name"])
-        winner = results.winner_from_status(mapped["status_text"], *names)
-        if winner:
-            mapped["match_winner"] = winner
-            return
-        detail = feed.detail(mapped["external_id"])
-        if detail:
-            status = str(detail.get("status") or "")[:100]
-            if status:
-                mapped["status_text"] = status
-            mapped["match_winner"] = (results.find_winner(detail.get("matchWinner"), *names)
-                                      or results.winner_from_status(status, *names))
-            mapped["toss_winner"] = (results.find_winner(detail.get("tossWinner"), *names)
-                                     or mapped["toss_winner"])
-
     @classmethod
     def _apply_detail(cls, match: CricketMatch, detail: Dict[str, Any]) -> None:
         names = (match.home_code, match.home_name, match.away_code, match.away_name)
@@ -257,7 +240,7 @@ class CricketLiveMixin:
         match.match_winner = winner or match.match_winner
         if "fantasyEnabled" in detail:
             match.fantasy_enabled = bool(detail["fantasyEnabled"])
-        match.is_completed = bool(detail.get("matchEnded")) or bool(match.match_winner)
+        match.is_completed = bool(match.is_completed or detail.get("matchEnded") or match.match_winner)
         match.is_live = bool(detail.get("matchStarted", match.is_live)) and not match.is_completed
         match.live_summary = match.status_text if match.is_live else None
         match.category = "COMPLETED" if match.is_completed else "LIVE" if match.is_live else "UPCOMING"
@@ -285,7 +268,7 @@ class CricketLiveMixin:
 
     @classmethod
     def _apply_mapped(cls, session, mapped: Dict[str, Any], now: datetime, ratings_map,
-                      leadership=None) -> tuple[list, list]:
+                      leadership=None, *, archive=False) -> tuple[list, list]:
         changed: List[Dict[str, Any]] = []
         settlements: List[Dict[str, Any]] = []
         try:
@@ -293,6 +276,9 @@ class CricketLiveMixin:
                                     .with_for_update()).scalars().first()
             from app.workers.leadership import verify_leadership_epoch
             verify_leadership_epoch(session, leadership)
+            if match is not None and (archive or (match.is_completed and not mapped["is_completed"])):
+                session.rollback()
+                return [], []
             if match is None:
                 match = CricketMatch(**mapped, toss_home_odds=None, toss_away_odds=None,
                                      match_home_odds=None, match_away_odds=None,
@@ -331,149 +317,212 @@ class CricketLiveMixin:
             return [], []
 
     @classmethod
-    def _discover_fixtures(cls, session, feed, changed, settlements, leadership):
-        rows, complete = feed.discover(cls._current_match_list)
-        if not feed.pages:
-            return False
-        ratings = cached_ratings_map(session, allow_cold_build=True)
-        window = cls._display_window_utc()
-        seen = set()
+    def _fetch_fixtures(cls, session, fetch, offset, leadership, *, archive=False):
+        endpoint = CRICAPI_MATCHES if archive else CRICAPI_CURRENT_MATCHES
+        payload, info = fetch.request(endpoint, offset=offset)
+        rows = cls._current_match_list(payload)
+        if "data" not in payload or (rows and number(info.get("offsetRows", offset)) != offset):
+            raise AppException(503, "CricketData returned an invalid fixture page.", "ERR_CRICKET_PROVIDER_RESPONSE")
+
+        mapped_rows = {}
         for raw in rows:
             mapped = cls._map_provider_match(raw)
-            if not mapped:
-                logger.warning("CricketData discovery incomplete reason=invalid_team_or_id match=%s", raw.get("id"))
-                complete = False
+            if mapped is not None:
+                mapped_rows.setdefault(mapped["id"], mapped)
+        existing_ids = set(session.scalars(select(CricketMatch.id).where(
+            CricketMatch.id.in_(mapped_rows)
+        ))) if archive and mapped_rows else set()
+        ratings = cached_ratings_map(session, allow_cold_build=True) if mapped_rows else {}
+        session.rollback()
+        changed, settlements = [], []
+        for match_id, mapped in mapped_rows.items():
+            if archive and match_id in existing_ids:
                 continue
-            seen.add(mapped["id"])
-            # Existing rows outside the display window still need confirmed results.
-            if (not cls._in_display_window(mapped["scheduled_at"], mapped["is_live"], window=window)
-                    and session.get(CricketMatch, mapped["id"]) is None):
-                continue
-            if mapped["is_completed"]:
-                session.rollback()  # no read transaction held during a potential detail request
-                cls._fill_result(mapped, feed)
-            updates, events = cls._apply_mapped(session, mapped, feed.now, ratings, leadership=leadership)
+            if mapped["is_completed"] and not mapped["match_winner"]:
+                mapped["match_winner"] = results.winner_from_status(
+                    mapped["status_text"], mapped["home_code"], mapped["home_name"],
+                    mapped["away_code"], mapped["away_name"])
+            updates, events = cls._apply_mapped(session, mapped, fetch.now, ratings, leadership, archive=archive)
             changed.extend(updates)
             settlements.extend(events)
-        session.rollback()
-        if complete:
-            cls._refresh_scores(session, feed, changed, settlements, leadership, seen=seen)
-        return complete
+
+        total = number(info.get("totalRows"))
+        end = offset + len(rows)
+        has_more = bool(rows) and (end < total if total is not None else len(rows) >= PAGE_SIZE)
+        field = "archive_offset" if archive else "current_offset"
+        return changed, settlements, (field, end if has_more else 0)
 
     @classmethod
-    def _refresh_scores(cls, session, feed, changed, settlements, leadership, *, seen=None):
-        """A non-None seen set comes exclusively from a complete discovery."""
-        from app.workers.leadership import StaleLeadershipEpochError, verify_leadership_epoch
-
-        query = cls._refresh_candidates(session, feed.now)
-        if seen is not None:
-            query = query.filter(CricketMatch.is_live.is_(True), ~CricketMatch.id.in_(seen))
-        query = query.order_by(CricketMatch.updated_at.asc(), CricketMatch.id)
-        compact = seen is None and settings.CRICKET_LOW_QUOTA_MODE
-        bulk = (seen is None and settings.EXCHANGE_BETTING_ENABLED and feed.details_left
-                and query.offset(feed.details_left).first() is not None)
-        if seen is None and not bulk and not compact:
-            query = query.limit(feed.details_left)
-        candidates = query.with_entities(CricketMatch.id, CricketMatch.external_id).all()
+    def _refresh_result(cls, session, fetch, leadership):
+        """Use an occasional slot to resolve pending wagers absent from the fixture feed."""
+        pending = select(CricketBet.id).where(CricketBet.match_id == CricketMatch.id,
+                                             CricketBet.status == "PENDING").exists()
+        exchange_pending = select(Wager.id).join(Market, Market.id == Wager.market_id).where(
+            Market.match_id == CricketMatch.id, Wager.status == "OPEN",
+        ).exists()
+        target = session.execute(select(CricketMatch.id, CricketMatch.external_id).where(
+            CricketMatch.id.like(f"{PROVIDER_MATCH_PREFIX}%"),
+            CricketMatch.external_id.is_not(None), pending | exchange_pending,
+        ).order_by(CricketMatch.updated_at, CricketMatch.id).limit(1)).first()
         session.rollback()
+        if not target:
+            return None
 
-        scores = None
-        if compact:
-            scores = feed.scoreboard()
-        elif bulk:
-            wanted = {external_id for _, external_id in candidates if external_id}
-            scores = feed.live_scores(wanted, cls._current_match_list) if wanted else {}
-            logger.info("CricketData live batch requested=%d refreshed=%d calls=%d",
-                        len(wanted), len(scores), feed.calls)
-        for match_id, external_id in candidates:
-            detail = scores.get(external_id) if scores is not None else feed.detail(external_id)
-            if not detail and seen is None:
-                continue  # Failed refreshes never count as discovery misses.
-            try:
-                match = session.get(CricketMatch, match_id, with_for_update=True, populate_existing=True)
-                if match is None or match.is_completed:
-                    session.rollback()
-                    continue
-                verify_leadership_epoch(session, leadership)
-                if compact:
-                    detail = feed.score_detail(detail, match)
-                    if not detail:
-                        session.rollback()
-                        continue
-                if not detail:
-                    if not match.is_live or match.category == "STALE":
-                        session.rollback()
-                        continue
-                    misses = match.feed_misses + 1
-                    # Recording a miss must not move the timestamp of the last good score.
-                    session.execute(update(CricketMatch).where(CricketMatch.id == match_id).values(
-                        feed_misses=misses, updated_at=CricketMatch.updated_at,
-                        category="STALE" if misses >= 2 else match.category))
-                    if misses >= 2:
-                        session.refresh(match)
-                        payload = cls._to_match_dict(match)
-                    session.commit()
-                    if misses >= 2:
-                        changed.append(payload)
-                        logger.warning("CricketData stale match=%s complete_misses=%d", match_id, misses)
-                    continue
-                before = cls._state_signature(match)
-                cls._apply_detail(match, detail)
-                match.feed_misses = 0
-                match.updated_at = feed.now
-                local = []
-                cls._settle_from_state(session, match, local)
-                payload = cls._to_match_dict(match) if before != cls._state_signature(match) else None
-                session.commit()
-                if payload:
-                    changed.append(payload)
-                settlements.extend(local)
-            except Exception as exc:
-                session.rollback()
-                if isinstance(exc, StaleLeadershipEpochError):
-                    raise
-                logger.exception("CricketData failed to refresh match=%s", match_id)
+        match_id, external_id = target
+        payload, _ = fetch.request(CRICAPI_MATCH_INFO, id=external_id)
+        detail = payload.get("data")
+        if not isinstance(detail, dict) or str(detail.get("id")) != external_id:
+            raise AppException(503, "CricketData returned invalid match details.", "ERR_CRICKET_PROVIDER_RESPONSE")
+        from app.workers.leadership import verify_leadership_epoch
+        verify_leadership_epoch(session, leadership)
+        match = session.get(CricketMatch, match_id, with_for_update=True)
+        if match is None:
+            session.rollback()
+            return [], [], None
+
+        before = cls._state_signature(match)
+        cls._apply_detail(match, detail)
+        match.updated_at = fetch.now
+        events = []
+        cls._settle_from_state(session, match, events)
+        changed = [cls._to_match_dict(match)] if before != cls._state_signature(match) else []
+        session.commit()
+        return changed, events, None
 
     @classmethod
-    def sync_live_matches(cls, session, leadership=None) -> Dict[str, Any]:
-        if not settings.CRICKET_API_KEY.strip():
-            raise AppException(status=503, message="Live cricket data is not configured. Set CRICKET_API_KEY to enable provider sync.",
-                               message_code="ERR_CRICKET_PROVIDER_UNCONFIGURED")
+    def _refresh_fantasy(cls, session, fetch, leadership):
+        """Use the same request budget for worker-prefetched fantasy fields."""
+        ttl = timedelta(seconds=max(300, settings.CRICKET_FANTASY_CACHE_SECONDS))
+        cutoff = fetch.now - ttl
+        start, end = cls._display_window_utc()
+        candidates = session.execute(select(
+            CricketMatch.id, CricketMatch.external_id, CricketFantasySnapshot,
+        ).outerjoin(CricketFantasySnapshot, CricketFantasySnapshot.match_id == CricketMatch.id).where(
+            CricketMatch.id.like(f"{PROVIDER_MATCH_PREFIX}%"),
+            CricketMatch.fantasy_enabled.is_(True), CricketMatch.external_id.is_not(None),
+            CricketMatch.scheduled_at >= start, CricketMatch.scheduled_at < end,
+        ).order_by(CricketFantasySnapshot.updated_at.asc().nulls_first(), CricketMatch.id)).all()
+        target = None
+        for match_id, external_id, snapshot in candidates:
+            errors = json.loads(snapshot.last_errors or "{}") if snapshot else {}
+            for field in CRICAPI_FANTASY_ENDPOINTS:
+                synced = getattr(snapshot, f"{field}_synced_at") if snapshot else None
+                if (synced is None or synced <= cutoff) and (
+                    field not in errors or snapshot.updated_at <= cutoff
+                ):
+                    target = match_id, external_id, field, errors
+                    break
+            if target:
+                break
+        session.rollback()
+        if not target:
+            return None
 
-        feed, previous = cls._claim_sync_slot(session, leadership=leadership)
-        changed, settlements = [], []
-        complete = None
-        if feed is None:
-            retry = previous
-            message = "Cooldown active. Showing saved matches."
+        match_id, external_id, field, errors = target
+        failure = None
+        try:
+            payload, _ = fetch.request(CRICAPI_FANTASY_ENDPOINTS[field], offset=0, id=external_id)
+            data = payload.get("data")
+            if not isinstance(data, (dict, list)):
+                raise AppException(503, "CricketData returned invalid fantasy data.", "ERR_CRICKET_FANTASY_RESPONSE")
+        except AppException as exc:
+            failure = exc
+        from app.workers.leadership import verify_leadership_epoch
+        verify_leadership_epoch(session, leadership)
+        snapshot = session.get(CricketFantasySnapshot, match_id, with_for_update=True)
+        if snapshot is None:
+            snapshot = CricketFantasySnapshot(match_id=match_id)
+            session.add(snapshot)
+        if failure:
+            errors[field] = failure.message
         else:
-            due = previous is None or feed.now - previous >= cls._discovery_interval()
-            try:
-                if due:
-                    complete = cls._discover_fixtures(session, feed, changed, settlements, leadership)
-                else:
-                    cls._refresh_scores(session, feed, changed, settlements, leadership)
-            except AppException:
-                session.rollback()
-                feed.retry_at = feed.retry_at or feed.now + timedelta(seconds=60)
-                cls._finish_sync_slot(session, feed, leadership)
-                raise
-            retry = cls._finish_sync_slot(session, feed, leadership)
-            if feed.blocked:
-                message = "Provider quota reached. Showing available matches until retry."
-            elif complete is False:
-                message = "Partial fixture feed. Previously saved matches retained."
-            else:
-                message = "Cricket fixtures synchronized." if due else "Live cricket scores refreshed."
+            errors.pop(field, None)
+            setattr(snapshot, f"{field}_data", json.dumps(data, ensure_ascii=False))
+            setattr(snapshot, f"{field}_synced_at", fetch.now)
+        snapshot.last_errors = json.dumps(errors) if errors else None
+        snapshot.updated_at = fetch.now
+        session.commit()
+        if failure:
+            raise failure
+        return [], [], None
 
+    @classmethod
+    def provider_sync_status(cls, session):
+        state = session.get(CricketProviderSyncState, 1)
+        return {
+            "success": True,
+            "syncedCount": session.scalar(select(func.count()).select_from(CricketMatch).where(
+                CricketMatch.id.like(f"{PROVIDER_MATCH_PREFIX}%"))),
+            "updatedCount": 0,
+            "matches": [],
+            "settlements": [],
+            "fromCache": True,
+            "providerConfigured": bool(state and state.last_sync_at),
+            "providerInfo": {"hitsToday": state.hits_today if state.last_sync_at.date() == datetime.utcnow().date() else 0,
+                             "hitsLimit": state.hits_limit} if state and state.last_sync_at else None,
+            "message": (state.last_error or "Showing the worker's stored Cricket data.")
+                       if state and state.last_sync_at else "Waiting for the Cricket worker.",
+        }
+
+    @classmethod
+    def sync_live_matches(cls, session, leadership=None):
+        """Alternate scoreboard snapshots with detailed fixtures and other provider work."""
+        if not settings.CRICKET_API_KEY.strip():
+            raise AppException(503, "Set CRICKET_API_KEY on the Cricket worker.", "ERR_CRICKET_PROVIDER_UNCONFIGURED")
+
+        slot, retry = cls._claim_sync_slot(session, leadership)
+        if slot is None:
+            return {"nextSyncInSeconds": retry, "fromCache": True, "message": "Fetch cooldown active."}
+
+        now, attempt, current_offset, archive_offset, scoreboard_synced_at = slot
+        fetch = CricketFetch(cls._provider_get, now)
+        try:
+            rotation = attempt % 8
+            scoreboard_overdue = scoreboard_synced_at is not None and (
+                now - scoreboard_synced_at >= timedelta(seconds=3 * settings.cricket_fetch_interval_seconds)
+            )
+            if rotation % 2 == 0 or scoreboard_overdue:
+                payload, _ = fetch.request(CRICAPI_SCORE)
+                scoreboard = normalize_scoreboard(payload)
+                retry = cls._finish_sync_slot(session, fetch, leadership, scoreboard=scoreboard)
+                return {"nextSyncInSeconds": retry, "scoreboardUpdated": True,
+                        "message": f"Cricket scoreboard refreshed ({len(scoreboard)} fixtures)."}
+            if rotation == 3:
+                result = cls._fetch_fixtures(session, fetch, archive_offset, leadership, archive=True)
+            elif rotation == 5:
+                result = cls._refresh_result(session, fetch, leadership)
+            elif rotation == 7:
+                result = cls._refresh_fantasy(session, fetch, leadership)
+            else:
+                result = None
+            if result is None:
+                result = cls._fetch_fixtures(session, fetch, current_offset, leadership)
+        except AppException as exc:
+            session.rollback()
+            retry = cls._finish_sync_slot(session, fetch, leadership, error=exc.message)
+            logger.warning("CricketData refresh failed code=%s retrySeconds=%.1f", exc.message_code, retry)
+            return {"nextSyncInSeconds": retry, "fromCache": True, "message": exc.message}
+        except Exception as exc:
+            from app.workers.leadership import StaleLeadershipEpochError
+
+            if isinstance(exc, StaleLeadershipEpochError):
+                raise
+            session.rollback()
+            retry = cls._finish_sync_slot(
+                session, fetch, leadership, error="Cricket worker refresh failed."
+            )
+            logger.exception("Cricket worker refresh failed retrySeconds=%.1f", retry)
+            return {
+                "nextSyncInSeconds": retry,
+                "fromCache": True,
+                "message": "Cricket refresh failed. Showing the last stored data.",
+            }
+
+        changed, settlements, page_cursor = result
+        retry = cls._finish_sync_slot(session, fetch, leadership, page_cursor=page_cursor)
         if any(item.get("category") == "COMPLETED" for item in changed):
             cached_ratings_map(session, refresh=True)
         return {
-            "success": True,
-            "syncedCount": session.query(CricketMatch).filter(CricketMatch.id.like(f"{PROVIDER_MATCH_PREFIX}%")).count(),
             "updatedCount": len(changed), "matches": changed, "settlements": settlements,
-            "providerInfo": feed.info if feed else None,
-            "feedComplete": complete, "pagesFetched": feed.pages + feed.live_pages if feed else 0,
-            "fromCache": feed is None or (feed.blocked and not feed.pages and not feed.live_pages and not changed),
-            "nextSyncInSeconds": retry, "message": message,
+            "nextSyncInSeconds": retry, "message": "Cricket snapshot refreshed.",
         }

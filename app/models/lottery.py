@@ -1,7 +1,7 @@
 from datetime import datetime
 from sqlalchemy import Column, Integer, BigInteger, String, Numeric, DateTime, ForeignKey, Index, UniqueConstraint
 from sqlalchemy.orm import relationship
-from app.database import Base
+from app.model_base import Base
 
 
 class LotteryPeriod(Base):

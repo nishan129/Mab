@@ -16,14 +16,16 @@ from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, ROUND_DOWN, localcontext
 
+import jwt
 from fastapi import APIRouter, Body, Depends, Query, WebSocket, WebSocketDisconnect, HTTPException
-from jose import jwt
 from sqlalchemy import and_, func, select, update
 from sqlalchemy.exc import IntegrityError
 
+from app.core.rate_limits import account_budget
+from app.services.request_limits import client_ip, reserve
 from app.config import settings
 from app.core.compliance_guard import compliance_guard
-from app.core.dependencies import get_current_user
+from app.core.dependencies import get_current_user, require_admin
 from app.core.exceptions import AppException
 from app.core.security import SOCKET_TICKET_PURPOSE, credential_is_revoked, decode_credential
 from app.core.websocket_manager import ws_manager
@@ -87,6 +89,7 @@ def aviator_ws_ticket(user: User = Depends(get_current_user)):
         "purpose": SOCKET_TICKET_PURPOSE,
         "aud": AVIATOR_WS_AUDIENCE,
         "family_id": user.auth_family_id,
+        "session_exp": user.auth_session_exp,
         "iat": now,
         "exp": now + timedelta(seconds=60),
         "jti": secrets.token_urlsafe(18),
@@ -1592,7 +1595,7 @@ async def _route_player_money_action(user_id: int, data: dict) -> dict:
 async def _redis_player_action(user_id: int, data: dict) -> dict:
     return await _route_player_money_action(user_id, data)
 
-@router.post("/bet")
+@router.post("/bet", dependencies=[account_budget("aviator")])
 async def place_bet(payload: dict = Body(...), user: User = Depends(get_current_user)):
     return await _run_player_action(user.id, {"t": "bet", "slot": payload.get("slot"),
         "round_id": payload.get("round_id"),
@@ -1600,20 +1603,20 @@ async def place_bet(payload: dict = Body(...), user: User = Depends(get_current_
         "idempotency_key": payload.get("idempotency_key")})
 
 
-@router.post("/cancel")
+@router.post("/cancel", dependencies=[account_budget("aviator")])
 async def cancel_bet(payload: dict = Body(...), user: User = Depends(get_current_user)):
     return await _run_player_action(user.id, {"t": "cancel", "slot": payload.get("slot"),
         "round_id": payload.get("round_id"),
         "idempotency_key": payload.get("idempotency_key")})
 
 
-@router.post("/cashout")
+@router.post("/cashout", dependencies=[account_budget("aviator")])
 async def cashout(payload: dict = Body(...), user: User = Depends(get_current_user)):
     return await _run_player_action(user.id, {"t": "cashout", "slot": payload.get("slot"),
         "rid": payload.get("rid"), "idempotency_key": payload.get("idempotency_key")})
 
 
-@router.post("/auto-bet")
+@router.post("/auto-bet", dependencies=[account_budget("aviator")])
 async def set_auto_bet(payload: AviatorAutoBetRequest, user: User = Depends(get_current_user)):
     error = await asyncio.to_thread(_update_auto_bet, user.id, payload.model_dump())
     if error:
@@ -1680,9 +1683,7 @@ def aviator_history(_user: User = Depends(get_current_user)):
 
 
 @router.get("/projection/metrics")
-async def aviator_projection_metrics(user: User = Depends(get_current_user)):
-    if str(user.role).upper() != "ADMIN":
-        raise HTTPException(status_code=403, detail="Administrator access is required")
+async def aviator_projection_metrics(user: User = Depends(require_admin("reports.read"))):
     redis = ws_manager._redis
     if redis is None:
         raise HTTPException(status_code=503, detail="Aviator metrics are temporarily unavailable")
@@ -1797,6 +1798,11 @@ async def aviator_ws(ws: WebSocket, ticket: str | None = None):
     if not ticket:
         await ws.close(code=4401, reason="ticket_required")
         return
+    claims = decode_credential(ticket, purpose=SOCKET_TICKET_PURPOSE, audience=AVIATOR_WS_AUDIENCE)
+    if claims is None:
+        await ws.close(code=4401, reason="invalid_ticket")
+        return
+    deadline = claims.get("session_exp", claims["exp"])
     try:
         async with _connect_db_reads:
             user_id, rejection = await asyncio.to_thread(_authorize_websocket, ticket)
@@ -1843,7 +1849,14 @@ async def aviator_ws(ws: WebSocket, ticket: str | None = None):
         await _send(ws, {"t": "top", "event": "top", "top": []})
         message_times = deque()
         while True:
-            raw_data = await ws.receive_json()
+            try:
+                raw_data = await asyncio.wait_for(ws.receive_json(), timeout=max(0, deadline - time.time()))
+            except asyncio.TimeoutError:
+                await ws.close(code=4401, reason="session_expired")
+                return
+            if time.time() >= deadline:
+                await ws.close(code=4401, reason="session_expired")
+                return
             if not isinstance(raw_data, dict):
                 continue
             now = time.monotonic()
@@ -1864,6 +1877,13 @@ async def aviator_ws(ws: WebSocket, ticket: str | None = None):
                     else int(time.time() * 1000))
                 await _send(ws, {"t": "pong", "c": data.get("c"), "s": server_time_ms})
                 continue
+            if data.get("t") in {"bet", "cancel", "cashout", "auto_bet"}:
+                try:
+                    await asyncio.to_thread(reserve, "aviator", client_ip(ws), user_id)
+                except HTTPException as exc:
+                    await _send(ws, {"t": "err", "event": "rate_limited" if exc.status_code == 429 else "error",
+                                     "msg": exc.detail, "request_id": data.get("request_id")})
+                    continue
             if data.get("t") == "auto_bet":
                 if guest:
                     await _send(ws, {"t": "err", "event": "error", "msg": "Sign in to change auto-bet settings."})

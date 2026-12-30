@@ -4,9 +4,9 @@ import { VipConfig } from '../types';
 export interface UserVipDetail {
   userId: number;
   currentLevel: number;
-  experience: number;
+  currentExperience: number;
   nextLevelExperience: number;
-  levelProgressPercent: number;
+  levelProgressPercent?: number;
   dailyCashBackAvailable: number;
   monthlyCashBackAvailable: number;
 }
@@ -17,14 +17,14 @@ export const vipService = {
   },
 
   async getVipConfigs(): Promise<VipConfig[]> {
-    return api.post<VipConfig[]>('/api/vip/getVipLevelConfig', {});
+    return api.get<VipConfig[]>('/api/vip/getVipLevelConfig');
   },
 
   async getRewards(): Promise<{ upgradeReward: number; dailyCashback: number; monthlyCashback: number }> {
     return api.post('/api/vip/get/vip/reward', {});
   },
 
-  async claimReward(type: 'UPGRADE' | 'DAILY_CASHBACK' | 'MONTHLY_CASHBACK'): Promise<{ claimed: number; type: string; newBalance: number }> {
+  async claimReward(type: 'UPGRADE' | 'DAILY' | 'MONTHLY'): Promise<{ claimedAmount: number; alreadyClaimed: boolean; rewardType: string; message: string }> {
     return api.post('/api/vip/col/vip/reward', { type });
   },
 

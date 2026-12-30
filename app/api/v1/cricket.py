@@ -4,13 +4,14 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
 from decimal import Decimal
 
+from app.core.rate_limits import account_budget
 from app.database import get_db
 from app.models.user import User
 from app.schemas.common import success_response
 from app.services import cricket_listings
 from app.services.cricket_service import CricketService
 from app.services.cricket_demo_service import CricketDemoService
-from app.core.dependencies import get_current_user, get_current_admin
+from app.core.dependencies import get_current_user, require_admin
 from app.config import settings
 from app.services.idempotency_service import execute_idempotent
 from app.core.websocket_manager import ws_manager
@@ -67,7 +68,7 @@ async def decimal_bet_body(request: Request, payload: ExchangeWagerRequest) -> E
     return payload.model_copy(update={"stake": raw["stake"], "odds": raw["odds"]})
 
 
-@exchange_routes.post("/bets")
+@exchange_routes.post("/bets", dependencies=[account_budget("bet")])
 def submit_exchange_bet(payload: ExchangeWagerRequest = Depends(decimal_bet_body), key: str = Header(alias="Idempotency-Key"),
                         user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     from app.services.aviator_games import _check_rate_limit
@@ -85,14 +86,14 @@ def exchange_history(matchId: str | None = None, cursor: UUID | None = None, lim
     return success_response(exchange.my_bets(db, user.id, matchId, cursor, limit))
 
 
-@exchange_routes.post("/markets/{market_id}/settle")
-def finalize_exchange_market(market_id: int, payload: ExchangeSettlementRequest, admin: User = Depends(get_current_admin),
+@exchange_routes.post("/markets/{market_id}/settle", dependencies=[account_budget("admin-finance")])
+def finalize_exchange_market(market_id: int, payload: ExchangeSettlementRequest, admin: User = Depends(require_admin("cricket.settle")),
                              db: Session = Depends(get_db)):
     return success_response(exchange.settle_market(db, market_id, payload.winningSelectionId, admin.id))
 
 
-@exchange_routes.post("/markets/{market_id}/void")
-def void_exchange_market(market_id: int, payload: ExchangeVoidRequest, admin: User = Depends(get_current_admin),
+@exchange_routes.post("/markets/{market_id}/void", dependencies=[account_budget("admin-finance")])
+def void_exchange_market(market_id: int, payload: ExchangeVoidRequest, admin: User = Depends(require_admin("cricket.settle")),
                          db: Session = Depends(get_db)):
     return success_response(exchange.void_market(db, market_id, payload.reason, admin.id))
 
@@ -141,9 +142,7 @@ def get_cricket_matches(
 @router.get("/matches/completed")
 def list_provider_matches(request: Request, db: Session = Depends(get_db)):
     tab = request.url.path.rstrip("/").rsplit("/", 1)[-1]
-    if settings.CRICKET_LOW_QUOTA_MODE:
-        return success_response(data=cricket_listings.stored_listings(db, tab))
-    return success_response(data=cricket_listings.listings.get(tab))
+    return success_response(data=cricket_listings.stored_listings(db, tab))
 
 
 @router.get("/demo/match")
@@ -152,7 +151,7 @@ def get_demo_cricket_match(db: Session = Depends(get_db)):
     return success_response(data=CricketDemoService.get_match(db))
 
 
-@router.post("/demo/bets")
+@router.post("/demo/bets", dependencies=[account_budget("bet")])
 def place_demo_cricket_bet(
     req: CricketDemoBetRequest,
     current_user: User = Depends(get_current_user),
@@ -211,7 +210,7 @@ def get_cricket_fantasy_data(match_id: str, db: Session = Depends(get_db)):
     return success_response(data=CricketService.get_fantasy_data(session=db, match_id=match_id))
 
 
-@router.post("/bet")
+@router.post("/bet", dependencies=[account_budget("bet")])
 def place_cricket_bet(
     req: CricketBetRequest,
     request: Request,
@@ -266,8 +265,6 @@ def get_my_cricket_bets(
 
 
 @router.post("/sync")
-def sync_cricket_matches(current_admin: User = Depends(get_current_admin), db: Session = Depends(get_db)):
-    """Admin-only manual provider sync; scheduled deployments use the dedicated worker."""
-    result = CricketService.sync_live_matches(db)
-    result["providerConfigured"] = bool(settings.CRICKET_API_KEY.strip())
-    return success_response(data=result, message="Cricket provider snapshot refreshed")
+def sync_cricket_matches(current_admin: User = Depends(require_admin("cricket.sync")), db: Session = Depends(get_db)):
+    """Compatibility endpoint reporting the worker snapshot without starting a fetch."""
+    return success_response(data=CricketService.provider_sync_status(db))

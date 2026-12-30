@@ -1,4 +1,5 @@
-import React, { FormEvent, memo, useEffect, useMemo, useState } from 'react';
+import React, { FormEvent, memo, useMemo, useState } from 'react';
+import { Modal } from '../layout/Modal';
 import { Minus, Plus, X } from 'lucide-react';
 import { Empty, Segmented } from './LotteryShared';
 import { LotteryMarket } from '../../services/lotteryService';
@@ -124,11 +125,12 @@ interface BetSheetProps {
   balance: number;
   canSubmit: boolean;
   busy: boolean;
+  error?: string | null;
   onClose: () => void;
   onSubmit: (amount: string, multiple: number) => void;
 }
 
-export const BetSheet: React.FC<BetSheetProps> = ({ selection, balance, canSubmit, busy, onClose, onSubmit }) => {
+export const BetSheet: React.FC<BetSheetProps> = ({ selection, balance, canSubmit, busy, error, onClose, onSubmit }) => {
   const [amount, setAmount] = useState('10');
   const [multiple, setMultiple] = useState(1);
 
@@ -136,25 +138,15 @@ export const BetSheet: React.FC<BetSheetProps> = ({ selection, balance, canSubmi
   const validAmount = Number.isFinite(unit) && unit > 0;
   const total = validAmount ? unit * multiple : 0;
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      document.body.style.overflow = prevOverflow;
-    };
-  }, [onClose]);
-
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (validAmount) { haptic(15); onSubmit(amount, multiple); }
+    if (canSubmit && !busy && validAmount) { haptic(15); onSubmit(amount, multiple); }
   };
 
   return (
+    <Modal label="Place your bet" onDismiss={onClose}>
     <div className="lt-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <form onSubmit={submit} className="lt-sheet" role="dialog" aria-modal="true" aria-label="Place your bet">
+      <form onSubmit={submit} className="lt-sheet">
         <div className="lt-grip" />
         <header className="lt-sheet-head">
           <div>
@@ -216,31 +208,30 @@ export const BetSheet: React.FC<BetSheetProps> = ({ selection, balance, canSubmi
         <div className="lt-total"><span>Total</span><strong>₹{inr(total)}</strong></div>
         <div className="lt-balance"><span>Available balance</span><b>₹{inr(balance)}</b></div>
 
+        {error && <p className="lt-banner error" role="alert">{error}</p>}
+        {!canSubmit && !busy && <p role="status">This round is no longer accepting bets. Close this panel to select a new round.</p>}
         <button type="submit" disabled={busy || !canSubmit || !validAmount} className="lt-confirm lt-pressable">
           {busy ? 'Placing bet…' : `Confirm Bet · ₹${inr(total)}`}
         </button>
       </form>
     </div>
+    </Modal>
   );
 };
 
 export const RulesDialog = memo(function RulesDialog({ family, onClose }: { family: Family; onClose: () => void }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
   return (
+    <Modal labelledBy="lottery-rules-title" onDismiss={onClose}>
     <div className="lt-backdrop center" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <section className="lt-rules" role="dialog" aria-modal="true" aria-label={`${family} rules`}>
+      <section className="lt-rules">
         <div className="lt-rules-head">
-          <h2>How to play · {family}</h2>
+          <h2 id="lottery-rules-title">How to play · {family}</h2>
           <button type="button" onClick={onClose} aria-label="Close rules" className="lt-icon-btn lt-pressable"><X size={18} /></button>
         </div>
         <p>{rulesText(family)}</p>
       </section>
     </div>
+    </Modal>
   );
 });
 

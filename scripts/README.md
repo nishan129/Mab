@@ -26,3 +26,6 @@ From the repository root, run:
 
 For the Redis-stopped fallback scenario, stop only the local Redis service,
 set `$env:AVIATOR_REDIS_STOPPED='1'`, run the same command, and restart Redis.
+## Administrator authenticator enrollment
+
+After applying the Phase 2 migration, run `python scripts/enroll_admin_totp.py` from a trusted interactive shell. Supply the existing operator's user ID, a unique Base32 seed from a trusted authenticator setup, and its current code. The prompts hide the seed and code. Initial enrollment can bootstrap the first Super Admin. Later role changes use the admin console. Operators sign in again after promotion and use a fresh authenticator code for each protected action.

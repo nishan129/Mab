@@ -114,6 +114,10 @@ export const walletService = {
     return api.post('/api/account/my/orders', { type, page: 1, pageSize: 50 });
   },
 
+  getFinancialOrder(orderId: string): Promise<FinancialOrder | null> {
+    return api.post('/api/account/show/order', { orderId });
+  },
+
   async claimGullak(): Promise<{ claimed: number }> {
     const result = await api.post<{ claimed: number }>('/api/account/get/gullak', {}, {
       'Idempotency-Key': commandKey('wallet.gullak.claim', {})

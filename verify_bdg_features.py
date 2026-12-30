@@ -2,7 +2,7 @@ from datetime import datetime
 from decimal import Decimal
 from sqlalchemy.orm import Session
 from app.database import engine, Base, SessionLocal
-from app.init_seed import seed_database
+from app.init_seed import require_nonproduction_seed, seed_database
 from app.models.user import User
 from app.services.wallet_ledger_service import WalletLedgerService
 from app.services.auth_service import AuthService
@@ -16,6 +16,7 @@ from app.schemas.activity import RedeemCodeRequest
 
 
 def test_bdg_features():
+    require_nonproduction_seed()
     print("=== 1. Initialize DB and Seed BDG Features ===")
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:

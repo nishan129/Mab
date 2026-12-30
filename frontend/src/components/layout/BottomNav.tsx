@@ -1,6 +1,7 @@
 import React from 'react';
 import { ActiveLink } from './ActiveLink';
-import { Home, Gamepad2, Plus, User, Trophy } from 'lucide-react';
+import { Home, Gamepad2, Plus, Trophy } from 'lucide-react';
+import { ProfileAvatar } from './ProfileAvatar';
 import Link from 'next/link';
 import { useAuth } from '../../context/AuthContext';
 
@@ -96,7 +97,7 @@ export const BottomNav: React.FC = () => {
         >
           {({ isActive }) => (
             <>
-              <User className={`w-5 h-5 ${isActive ? 'stroke-[2.5] filter drop-shadow-[0_0_6px_rgba(233,185,73,0.6)]' : ''}`} />
+              <ProfileAvatar size={20} className={isActive ? 'drop-shadow-[0_0_6px_rgba(233,185,73,0.6)]' : ''} />
               <span className={`text-[10px] mt-0.5 ${isActive ? 'font-black text-[#D9AC52]' : 'font-semibold'}`}>
                 Account
               </span>

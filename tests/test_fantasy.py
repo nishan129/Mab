@@ -1,4 +1,7 @@
-def test_fantasy_cricket_lobby_and_contests(client, db_session):
+from app.config import settings
+
+
+def test_fantasy_cricket_lobby_and_contests(client, db_session, monkeypatch, firebase_signup, signup_password):
     # 1. Fetch public cricket lobby
     lobby_res = client.get("/api/merchant/v3/lobby/public?currencyCode=INR")
     assert lobby_res.status_code == 200
@@ -18,8 +21,8 @@ def test_fantasy_cricket_lobby_and_contests(client, db_session):
     assert cached_res.status_code == 304
 
     # 3. Join contest with a user
-    client.post("/api/account/register", json={"phone": "919333444555", "pwd": "pwd123password", "age": 22})
-    reg_res = client.post("/api/account/phone/login", json={"phone": "919333444555", "pwd": "pwd123password"})
+    client.post("/api/account/register", json=firebase_signup({"phone": "919333444555", "pwd": signup_password, "age": 22}))
+    reg_res = client.post("/api/account/phone/login", json={"phone": "919333444555", "pwd": signup_password})
     token = reg_res.json()["data"]["acv"]
     from sqlalchemy import select
     from app.models.user import User
@@ -44,6 +47,7 @@ def test_fantasy_cricket_lobby_and_contests(client, db_session):
     assert join_res.json()["data"]["filledSpots"] == 14821
 
     # 4. Spin for Free Pass
+    monkeypatch.setattr(settings, "FANTASY_FREE_PASS_ENABLED", True)
     spin_res = client.post("/api/og/game/dream11/free-pass/spin", headers=headers)
     assert spin_res.status_code == 200
     assert spin_res.json()["status"] == 200

@@ -5,7 +5,7 @@ from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.clock import utcnow
-from app.database import Base
+from app.model_base import Base
 
 
 # Deprecated generic provider-session table; retained until a later data migration.

@@ -3,11 +3,14 @@ from typing import List, Dict, Any, Optional
 import secrets
 from uuid import UUID
 from sqlalchemy.orm import Session, selectinload
-from sqlalchemy import select, func, or_
+from sqlalchemy import select, func, or_, text, update, delete
+from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 from decimal import Decimal
 
-from app.models.user import User
+from app.models.user import User, UserCredential
+from app.models.auth_state import AdminAuthenticator, RefreshToken
+from app.core.dependencies import ADMIN_ROLES, ROLE_CHANGE_LOCK
 from app.models.wallet import Wallet, WalletTransaction, WalletEntryType
 from app.models.payment import PaymentOrder, PaymentMethod, WithdrawalOrder, WithdrawalLedger, PayoutMethod
 from app.models.betting import Bet
@@ -38,7 +41,7 @@ class AdminService:
             target_type=target_type,
             target_id=target_id,
             details=details,
-            ip_address=ip_address
+            ip_address=ip_address or session.info.get("admin_ip")
         )
         session.add(log)
         session.flush()
@@ -223,26 +226,34 @@ class AdminService:
 
     @classmethod
     def update_user(cls, session: Session, admin_id: int, req: AdminUserUpdate) -> Dict[str, Any]:
-        # Serialize role mutations behind a stable active-admin row. This prevents two
-        # concurrent demotions from both passing the last-admin check.
-        if req.role:
-            session.execute(
-                select(User.id).where(User.role == "ADMIN", User.status == "ACTIVE")
-                .order_by(User.id.asc()).limit(1).with_for_update()
-            ).first()
+        session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": ROLE_CHANGE_LOCK})
+        actor = session.get(User, admin_id, populate_existing=True)
+        if not actor or actor.role not in ADMIN_ROLES or actor.status != "ACTIVE":
+            raise HTTPException(403, "Administrative permissions required")
+        if req.role is not None and actor.role != "SUPER_ADMIN":
+            raise HTTPException(403, "Only a Super Admin can change roles")
         stmt = select(User).where(User.id == req.userId).with_for_update()
         user = session.execute(stmt).scalars().first()
         if not user:
             raise BadRequestException("User not found")
         if req.role and user.id == admin_id and req.role != user.role:
             raise BadRequestException("You cannot change your own administrator role")
-        if req.role == "PLAYER" and user.role == "ADMIN":
-            active_admin_ids = session.execute(
-                select(User.id).where(User.role == "ADMIN", User.status == "ACTIVE").order_by(User.id.asc()).with_for_update()
-            ).scalars().all()
-            admin_count = len(active_admin_ids)
-            if admin_count <= 1:
-                raise BadRequestException("The last active administrator cannot be demoted")
+        if req.role in ADMIN_ROLES and req.role != user.role:
+            password_credential = session.scalar(select(UserCredential.id).where(
+                UserCredential.user_id == user.id, UserCredential.identity_type == "PHONE_PASSWORD",
+                UserCredential.credential_hash.is_not(None),
+            ).limit(1))
+            if user.is_guest or password_credential is None:
+                raise BadRequestException("An operator must have an account password")
+        if user.role in ADMIN_ROLES and actor.role != "SUPER_ADMIN":
+            raise HTTPException(403, "Only a Super Admin can manage privileged accounts")
+        if (user.role == "SUPER_ADMIN" and user.status == "ACTIVE"
+                and ((req.role and req.role != user.role) or (req.status and req.status != "ACTIVE"))):
+            other = session.scalar(select(User.id).where(
+                User.id != user.id, User.role == "SUPER_ADMIN", User.status == "ACTIVE",
+            ).limit(1))
+            if other is None:
+                raise BadRequestException("The last active Super Admin must remain active")
         if user.id == admin_id and req.status and req.status.upper() != user.status:
             raise BadRequestException("You cannot change your own administrator account status")
 
@@ -252,6 +263,12 @@ class AdminService:
             user.status = req.status.upper()
         if req.role:
             user.role = req.role
+        if user.role != old_role or user.status != old_status:
+            session.execute(update(RefreshToken).where(
+                RefreshToken.user_id == user.id, RefreshToken.revoked_at.is_(None),
+            ).values(revoked_at=datetime.utcnow()))
+        if old_role in ADMIN_ROLES and user.role not in ADMIN_ROLES:
+            session.execute(delete(AdminAuthenticator).where(AdminAuthenticator.user_id == user.id))
 
         cls.log_action(
             session=session,
@@ -362,18 +379,20 @@ class AdminService:
 
     @classmethod
     def adjust_wallet(cls, session: Session, admin_id: int, user_id: int, amount: Decimal, reason: str, request_key: str) -> Dict[str, Any]:
+        if admin_id == user_id:
+            raise HTTPException(403, "Administrators cannot adjust their own wallet")
         wallet = WalletLedgerService.lock_for_user(session, user_id)
         prior = session.execute(select(WalletTransaction).where(WalletTransaction.request_key == request_key)).scalars().first()
         if prior:
             if prior.user_id != user_id or Decimal(prior.amount) != amount or prior.reason != reason.strip() or prior.admin_id != admin_id:
                 raise BadRequestException("Adjustment request key was already used for a different request")
+            session.commit()
             return {"userId": user_id, "cashBalance": float(prior.balance_after), "adjustment": float(prior.amount), "duplicate": True}
         if Decimal(wallet.cash_balance) + amount < 0:
             raise BadRequestException("Adjustment would make the cash wallet negative")
-        movement = WalletLedgerService.adjust(session, wallet.id, "cash_balance", amount,
-            WalletEntryType.ADMIN_ADJUST, f"adj:{request_key}", actor_id=admin_id,
-            reason=reason, reference_id=request_key)
-        new_balance = movement["balance_after"]
+        movement = WalletLedgerService.post(session, wallet.id, "cash_balance", amount,
+            WalletEntryType.ADMIN_ADJUST, f"adj:{request_key}", "ADMIN_ADJUSTMENT", request_key, f"adj:{request_key}")
+        new_balance = movement.balance_after
         ledger = cls._record_wallet_transaction(session, user_id, admin_id, amount, "ADMIN_CREDIT" if amount > 0 else "ADMIN_DEBIT", reason.strip())
         ledger.request_key = request_key
         cls.log_action(session, admin_id, "WALLET_ADJUSTMENT", "USER", str(user_id), f"Cash balance adjusted by {amount:+.2f}; reason: {reason.strip()}")
@@ -402,6 +421,8 @@ class AdminService:
         order = session.execute(stmt).scalars().first()
         if not order:
             raise BadRequestException("Payment order not found")
+        if order.user_id == admin_id:
+            raise HTTPException(403, "Administrators cannot review their own payments")
         if order.status != "PENDING":
             raise BadRequestException("Only pending deposits can be reviewed")
 
@@ -503,6 +524,8 @@ class AdminService:
         order = session.execute(stmt).scalars().first()
         if not order:
             raise BadRequestException("Withdrawal order not found")
+        if order.user_id == admin_id:
+            raise HTTPException(403, "Administrators cannot review their own payments")
         if order.status != "IN_REVIEW":
             raise BadRequestException("Withdrawal is not in review")
 
@@ -573,12 +596,15 @@ class AdminService:
             .with_for_update().execution_options(populate_existing=True))
         if not order:
             raise BadRequestException("Withdrawal order not found")
+        if order.user_id == admin_id:
+            raise HTTPException(403, "Administrators cannot review their own payments")
         if order.status not in {"APPROVED", "PROCESSING"}:
             raise BadRequestException("Only approved or processing withdrawals can be marked paid")
         wallet = WalletLedgerService.lock_for_user(session, order.user_id)
         amount = Decimal(order.amount)
-        WalletLedgerService.debit(session, wallet.id, "frozen_withdrawal", amount,
-            WalletEntryType.WITHDRAW_FINALIZE, f"withdraw:{order_id}:paid", "WITHDRAWAL", order_id)
+        key = f"withdraw:{order_id}:paid"
+        WalletLedgerService.post(session, wallet.id, "frozen_withdrawal", -amount,
+            WalletEntryType.WITHDRAW_FINALIZE, key, "WITHDRAWAL", order_id, key)
         order.status = "PAID"
         order.paid_at = datetime.utcnow()
         order.settled_at = order.paid_at
@@ -594,6 +620,8 @@ class AdminService:
         order = session.execute(select(WithdrawalOrder).where(WithdrawalOrder.order_id == order_id).with_for_update()).scalars().first()
         if not order:
             raise BadRequestException("Withdrawal order not found")
+        if order.user_id == admin_id:
+            raise HTTPException(403, "Administrators cannot review their own payments")
         if order.status != "APPROVED":
             raise BadRequestException("Only approved withdrawals can enter processing")
         order.status = "PROCESSING"
@@ -608,6 +636,8 @@ class AdminService:
             .with_for_update().execution_options(populate_existing=True))
         if not order:
             raise BadRequestException("Withdrawal order not found")
+        if order.user_id == admin_id:
+            raise HTTPException(403, "Administrators cannot review their own payments")
         if order.status not in {"APPROVED", "PROCESSING"}:
             raise BadRequestException("Only approved or processing withdrawals can be failed")
         if not reason or len(reason.strip()) < 5:
@@ -619,12 +649,12 @@ class AdminService:
         if min(cash_refund, bonus_refund) < 0 or cash_refund + bonus_refund != amount:
             raise BadRequestException("Withdrawal reserve does not match the order amount")
         key = f"withdraw:{order_id}:failed"
-        WalletLedgerService.debit(session, wallet.id, "frozen_withdrawal", amount,
-            WalletEntryType.WITHDRAW_RELEASE, key, "WITHDRAWAL", order_id)
+        WalletLedgerService.post(session, wallet.id, "frozen_withdrawal", -amount,
+            WalletEntryType.WITHDRAW_RELEASE, key, "WITHDRAWAL", order_id, key)
         for field, refund in (("cash_balance", cash_refund), ("bonus_balance", bonus_refund)):
             if refund:
-                WalletLedgerService.refund(session, wallet.id, field, refund,
-                    WalletEntryType.WITHDRAW_RELEASE, key, "WITHDRAWAL", order_id)
+                WalletLedgerService.post(session, wallet.id, field, refund,
+                    WalletEntryType.WITHDRAW_RELEASE, key, "WITHDRAWAL", order_id, key)
         order.status = "FAILED"
         order.rejection_reason = reason.strip()
         order.reviewed_at = datetime.utcnow()
