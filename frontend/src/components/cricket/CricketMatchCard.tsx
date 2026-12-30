@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { MapPin, Clock } from 'lucide-react';
 import { CricketMatch } from '../../types';
-import type { CricketFixture } from '../../services/cricketService';
+import { cricketLiveLabel, type CricketFixture } from '../../services/cricketService';
 import { CricketExchangePanel, type ExchangeTarget } from './CricketExchangePanel';
 
 interface CricketMatchCardProps {
@@ -11,7 +11,7 @@ interface CricketMatchCardProps {
 }
 
 /* Team logo with a text fallback (team code) if the image is missing or fails to load */
-const TeamLogo: React.FC<{ src?: string; name: string; code?: string }> = ({ src, name, code }) => {
+export const TeamLogo: React.FC<{ src?: string; name: string; code?: string }> = ({ src, name, code }) => {
   const [failed, setFailed] = useState(false);
 
   if (!src || failed) {
@@ -25,7 +25,7 @@ const TeamLogo: React.FC<{ src?: string; name: string; code?: string }> = ({ src
   return (
     <img
       src={src}
-      alt={name}
+      alt=""
       loading="lazy"
       onError={() => setFailed(true)}
       className="w-9 h-9 rounded-full bg-[var(--casino-raised)] border border-[var(--casino-border)] p-0.5 object-contain shrink-0"
@@ -35,10 +35,11 @@ const TeamLogo: React.FC<{ src?: string; name: string; code?: string }> = ({ src
 
 const StatusBadge: React.FC<{ match: CricketFixture }> = ({ match }) => {
   if (match.category === 'LIVE') {
+    const label = cricketLiveLabel(match);
     return (
-      <span className="inline-flex items-center gap-1.5 text-[10px] font-bold text-rose-400 bg-rose-500/10 border border-rose-500/30 px-2 py-0.5 rounded">
-        <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
-        LIVE
+      <span className={`inline-flex items-center gap-1.5 text-[10px] font-bold border px-2 py-0.5 rounded ${label === 'Live' ? 'text-rose-300 bg-rose-500/10 border-rose-500/30' : 'text-amber-200 bg-amber-500/10 border-amber-500/30'}`}>
+        {label === 'Live' && <span className="w-1.5 h-1.5 rounded-full bg-rose-500" aria-hidden="true" />}
+        {label}
       </span>
     );
   }
@@ -57,7 +58,7 @@ const StatusBadge: React.FC<{ match: CricketFixture }> = ({ match }) => {
     );
   }
   return (
-    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-[#D9AC52] bg-[#D9AC52]/10 border border-[#D9AC52]/30 px-2 py-0.5 rounded">
+    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-[var(--casino-gold)] px-2 py-0.5 rounded">
       <Clock className="w-3 h-3" />
       UPCOMING
     </span>
@@ -72,29 +73,22 @@ export const CricketMatchCard: React.FC<CricketMatchCardProps> = ({ match, onOpe
     ? 'text-rose-400'
     : isCompleted
     ? 'text-emerald-400'
-    : 'text-[#D9AC52]';
+    : 'text-[var(--casino-muted)]';
 
   const teams = [match.home, match.away];
 
-  const exchange = !!onExchangeSelect && !match.isDemoSimulation;
-  const card = (
-    <button
-      type="button"
-      disabled={exchange || !match.markets}
-      onClick={() => !exchange && match.markets && onOpenMatch({ ...match, markets: match.markets })}
-      aria-label={`${match.home.name} vs ${match.away.name}`}
-      className={`w-full text-left flex flex-col rounded-xl bg-[var(--casino-surface)] ${exchange ? '' : 'h-full border border-[var(--casino-border)] hover:border-[#D9AC52]/50 focus:outline-none focus-visible:border-[#D9AC52] transition-colors'}`}
-    >
+  const exchange = !!onExchangeSelect && !match.isDemoSimulation && !match.fixtureOnly;
+  const matchMarkets = match.markets;
+  const hasOpenMatchMarket = matchMarkets && Object.values(matchMarkets).some(market =>
+    market.status === 'OPEN' && market.orderPlacementEnabled === true);
+  const cardClass = `cricket-match-card w-full text-left flex flex-col rounded-xl ${exchange ? '' : 'h-full'}`;
+  const content = (
+    <>
       {/* Header: tournament + status badge */}
-      <div className="flex items-center justify-between gap-2 px-3 sm:px-4 py-2.5 border-b border-[var(--casino-border)]">
-        <div className="min-w-0 flex items-center gap-1.5 text-[11px] text-gray-400">
-          <span className="truncate font-semibold text-gray-200">{match.tournament}</span>
-          {match.matchType && (
-            <>
-              <span className="text-gray-600">•</span>
-              <span className="shrink-0 uppercase">{match.matchType}</span>
-            </>
-          )}
+      <div className="cricket-card-header">
+        <div className="cricket-card-competition">
+          {match.matchType && <span className="cricket-card-format">{match.matchType}</span>}
+          <span>{match.tournament}</span>
         </div>
         <div className="shrink-0">
           <StatusBadge match={match} />
@@ -102,18 +96,18 @@ export const CricketMatchCard: React.FC<CricketMatchCardProps> = ({ match, onOpe
       </div>
 
       {/* Teams + scores */}
-      <div className="flex-1 px-3 sm:px-4 py-3 space-y-3">
+      <div className="cricket-card-teams">
         {teams.map((team, i) => (
-          <div key={`${team.code ?? team.name}-${i}`} className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
+          <div key={`${team.code ?? team.name}-${i}`} className="cricket-card-team">
+            <div className="cricket-card-team-name">
               <TeamLogo src={team.logo} name={team.name} code={team.code} />
               <div className="min-w-0">
-                <div className="text-sm font-bold text-white truncate leading-tight">{team.name}</div>
-                {team.code && <div className="text-[10px] text-gray-500 font-semibold">{team.code}</div>}
+                <div className="cricket-card-name">{team.name}</div>
+                {team.code && <div className="cricket-card-code">{team.code}</div>}
               </div>
             </div>
             {team.score ? (
-              <div className={`text-sm sm:text-base font-extrabold tabular-nums shrink-0 ${isLive ? 'text-white' : 'text-gray-200'}`}>
+              <div className="cricket-card-score">
                 {team.score}
               </div>
             ) : null}
@@ -122,22 +116,36 @@ export const CricketMatchCard: React.FC<CricketMatchCardProps> = ({ match, onOpe
       </div>
 
       {/* Footer: status text, venue, start time */}
-      <div className="px-3 sm:px-4 py-2.5 border-t border-[var(--casino-border)] space-y-1">
+      <div className="cricket-card-details">
         {match.statusText && (
-          <div className={`text-xs font-semibold truncate ${statusColor}`}>{match.statusText}</div>
+          <div className={`text-xs font-semibold ${statusColor}`}>{match.statusText}</div>
         )}
-        <div className="flex items-center justify-between gap-2 text-[10px] sm:text-[11px] text-gray-500">
-          <span className="flex items-center gap-1 min-w-0">
+        <div className="cricket-card-meta">
+          {match.stadium && match.stadium !== 'Venue unavailable' && <span className="flex items-center gap-1 min-w-0">
             <MapPin className="w-3 h-3 shrink-0" />
-            <span className="truncate">{match.stadium}</span>
-          </span>
-          {match.startTime && <span className="shrink-0">{match.startTime}</span>}
+            <span>{match.stadium}</span>
+          </span>}
+          {match.startTime && <span className="flex items-center gap-1"><Clock className="h-3 w-3 shrink-0" />{match.startTime}</span>}
         </div>
+        {match.fixtureOnly && !matchMarkets && !isCompleted && (
+          <p className="text-[11px] text-[var(--casino-muted)]">Betting markets unavailable for this fixture.</p>
+        )}
+        {exchange && matchMarkets && hasOpenMatchMarket && (
+          <button type="button" className="cricket-card-details-action"
+            onClick={() => onOpenMatch({ ...match, markets: matchMarkets })}>
+            View match betting options
+          </button>
+        )}
       </div>
-    </button>
+    </>
   );
+  const card = !exchange && match.markets ? (
+    <button type="button" className={cardClass} onClick={() => {
+      if (match.markets) onOpenMatch({ ...match, markets: match.markets });
+    }}>{content}</button>
+  ) : <div className={cardClass}>{content}</div>;
   return exchange && onExchangeSelect ? (
-    <article className="h-full rounded-xl bg-[var(--casino-surface)] border border-[var(--casino-border)] overflow-hidden">
+    <article className="cricket-fixture-card">
       {card}
       <CricketExchangePanel matchId={match.id} onSelect={onExchangeSelect} />
     </article>

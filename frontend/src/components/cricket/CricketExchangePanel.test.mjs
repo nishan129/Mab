@@ -80,7 +80,8 @@ test('arena card renders exchange panel for provider fixtures and preserves the 
   assert.equal(find(root, node => node.type === Panel)[0].props.matchId, fixture.id);
   root = Card({ ...props, match: { ...fixture, isDemoSimulation: true, markets: {} } });
   assert.equal(find(root, node => node.type === Panel).length, 0);
-  assert.equal(root.props.disabled, false);
+  assert.equal(root.type, 'button');
+  assert.notEqual(root.props.disabled, true);
 });
 
 test('panel fetches both markets, shows blue Back and pink Lay, disables suspended/missing quotes and selects server IDs', async (t) => {
@@ -239,9 +240,47 @@ test('changed quote requires confirmation again and submits updated server odds'
     assert.deepEqual(changes, ['1.77']);
     tree = h.render(Slip, props);
     assert.match(tree.props.feedback, /confirm again/);
-    assert.match(content(tree.props.details), /1.85/);
+    assert.match(content(tree.props.heading), /1.85/);
     assert.equal(await tree.props.onConfirm(), true);
     assert.deepEqual(changes, ['1.77', '1.85']);
+  } finally { h.unmount(); }
+});
+
+test('switching the slip side refreshes the quote and preserves the stake', async (t) => {
+  let deliver;
+  const read = t.mock.method(cricketService, 'getExchangeMarkets', () => new Promise(resolve => { deliver = resolve; }));
+  const post = t.mock.method(cricketService, 'placeFixedExchangeBet', async () => ({ id: 'test-bet' }));
+  const h = harness({ isAuthenticated: true, user: { userId: 4 }, wallet: { cash: 500 }, refreshAccount: async () => {} });
+  const props = { target: { matchId: 'fixture', marketId: 1, selectionId: 11, selectionName: 'India',
+    marketName: 'Toss Winner', side: 'BACK', odds: '1.77' }, onToast() {}, onBetPlaced() {}, onClose() {} };
+  const button = (tree, side) => find(tree.props.details, n => n.type === 'button' && n.props['data-side'] === side)[0];
+  try {
+    let tree = h.render(Slip, props);
+    tree.props.onAmountChange('125');
+    tree = h.render(Slip, props);
+    button(tree, 'LAY').props.onClick();
+    tree = h.render(Slip, props);
+    assert.equal(tree.props.disabled, true);
+    assert.equal(await tree.props.onConfirm(), false);
+    deliver([market('TOSS', 'OPEN', '1.77', '2.10')]);
+    await settle();
+    tree = h.render(Slip, props);
+    assert.equal(button(tree, 'LAY').props['aria-pressed'], true);
+    assert.equal(tree.props.amount, '125');
+    assert.equal(tree.props.requiredBalance, 137.50);
+    assert.match(content(tree.props.details), /₹125\.00/);
+    assert.match(content(tree.props.heading), /2.10/);
+
+    button(tree, 'BACK').props.onClick();
+    deliver([market('TOSS', 'OPEN', null, '2.10')]);
+    await settle();
+    tree = h.render(Slip, props);
+    assert.match(content(tree.props.details), /Back odds are unavailable/);
+    assert.equal(button(tree, 'LAY').props['aria-pressed'], true);
+    assert.equal(read.mock.callCount(), 2);
+    assert.equal(await tree.props.onConfirm(), true);
+    assert.deepEqual(post.mock.calls[0].arguments[0],
+      { marketId: 1, selectionId: 11, side: 'LAY', odds: '2.10', stake: '125.00' });
   } finally { h.unmount(); }
 });
 

@@ -6,7 +6,6 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from sqlalchemy import text
 
 from app.config import settings
 from app.core.observability import configure_server_logging, initialize_sentry
@@ -44,7 +43,6 @@ from app.api.v1.live_wins import router as live_wins_router
 from app.api.v1.mini_roulette import router as mini_roulette_router
 from app.api.v1.road_crossing import router as road_crossing_router
 from app.websocket.endpoint import router as ws_router, ticket_router as ws_ticket_router
-from app.services.cricket_service import CricketService
 from app.services.cricket_live_stream import (exchange_router as cricket_exchange_stream_router,
     start_exchange_redis_fanout, stop_exchange_redis_fanout)
 from app.services.game_service import GameService
@@ -90,41 +88,10 @@ async def lifespan(app: FastAPI):
         logger.info("startup.catalog_seed duration_ms=%.1f", (time.perf_counter() - seed_started) * 1000)
     await ws_manager.start()
     await start_exchange_redis_fanout()
-    def sync_cricket_once():
-        with SessionLocal() as db:
-            # One provider request per database cluster even when multiple app workers run.
-            acquired = db.execute(text("SELECT pg_try_advisory_xact_lock(:lock_key)"), {"lock_key": 2026112301}).scalar()
-            if not acquired:
-                return None
-            return CricketService.sync_live_matches(db)
-
-    async def cricket_clock():
-        interval = max(30, settings.CRICKET_SYNC_INTERVAL_SECONDS)
-        while True:
-            delay = interval
-            if settings.CRICKET_API_KEY.strip():
-                try:
-                    result = await asyncio.to_thread(sync_cricket_once)
-                    if result is None:
-                        await asyncio.sleep(interval)
-                        continue
-                    delay = max(1, result.get("nextSyncInSeconds", interval))
-                    for match in result.get("matches", []):
-                        await ws_manager.broadcast_json({"code": "CRICKET_MATCH_UPDATED", "data": {"match": match}})
-                    for settlement in result.get("settlements", []):
-                        await ws_manager.push_balance_update(
-                            settlement["userId"], settlement["cash"], settlement["deposit"],
-                            settlement["bonus"], settlement["wagerReq"], settlement["balance"],
-                        )
-                except AppException as exc:
-                    logger.warning("Cricket provider sync unavailable (%s): %s", exc.message_code or "provider_error", exc.message)
-                except Exception:
-                    logger.exception("Cricket provider sync failed")
-            await asyncio.sleep(delay)
-
-    cricket_task = None if settings.TESTING or not settings.ENABLE_BACKGROUND_CLOCK or not settings.CRICKET_API_KEY.strip() else asyncio.create_task(cricket_clock())
     aviator_fanout_task = None
     aviator_leader_monitor_task = None
+    cricket_stopping = asyncio.Event()
+    cricket_task = None
     logger.info("startup.aviator_runtime commit=%s engine_mode=%s wallet_mode=%s engine_started=false",
         git_commit_hash(), aviator_engine_mode(), settings.AVIATOR_WALLET_MODE)
     if not settings.TESTING:
@@ -134,16 +101,19 @@ async def lifespan(app: FastAPI):
         aviator_leader_monitor_task = asyncio.create_task(
             monitor_worker_leader(lambda: ws_manager._redis),
             name="aviator-worker-leader-monitor")
+        if settings.ENVIRONMENT in {"development", "staging"} and settings.CRICKET_API_KEY.strip():
+            from app.workers.cricket_worker import run_cricket_worker
+
+            cricket_task = asyncio.create_task(run_cricket_worker(cricket_stopping), name="cricket-worker")
+            logger.info("startup.cricket_worker interval_seconds=%.1f daily_limit=%d",
+                        settings.cricket_fetch_interval_seconds, settings.CRICKET_DAILY_HIT_LIMIT)
     try:
         yield
     finally:
+        if cricket_task is not None:
+            cricket_stopping.set()
+            await cricket_task
         await stop_exchange_redis_fanout()
-        if cricket_task:
-            cricket_task.cancel()
-            try:
-                await cricket_task
-            except asyncio.CancelledError:
-                pass
         if aviator_fanout_task:
             await stop_event_fanout(aviator_fanout_task)
         if aviator_leader_monitor_task:

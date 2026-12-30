@@ -126,6 +126,11 @@ def firebase_signing_key():
 
 
 @pytest.fixture
+def signup_password():
+    return "Qv" + secrets.choice("@#") + f"{secrets.randbelow(100_000):05d}"
+
+
+@pytest.fixture
 def firebase_signup(monkeypatch, firebase_signing_key):
     key, cert = firebase_signing_key
     project = "sat-local-test-fixture"

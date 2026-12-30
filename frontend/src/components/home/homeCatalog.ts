@@ -1,5 +1,5 @@
 import type { GameItem } from '../../types';
-import { gamePath, lobbyCards, type LobbyCard } from '../games/lobbyCatalog.ts';
+import { curatedGameImage, gamePath, lobbyCards, type LobbyCard } from '../games/lobbyCatalog.ts';
 
 // These are visual listings only. Only entries supplied by the catalog may launch.
 const previews = [
@@ -19,7 +19,12 @@ const previews = [
 ];
 
 // Always show artwork-only games, even if the live availability check fails.
-const previewKeys = new Set(['seven', 'blackjack', 'slots', ...previews.map(([key]) => key)]);
+const previewKeys = new Set([
+  'seven', 'blackjack', 'slots', 'piggy-bank', 'lightning-blitz', 'seven-down',
+  'bison-fortune-coins', 'fortune-of-aztec', 'fortune-garuda', 'fortune-skull-500',
+  'gold-mine-express', 'ice-fishing', 'jackpot-fishing', 'cayadora-insana-2', 'rummy',
+  ...previews.map(([key]) => key),
+]);
 export const isPreview = (card: LobbyCard) => previewKeys.has(card.key);
 
 const normalize = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -28,6 +33,7 @@ export const playable = (card: LobbyCard) => card.entries.some(gamePath);
 export function homeCards(games: GameItem[]) {
   const unique = new Map<string, LobbyCard>();
   for (const card of lobbyCards(games)) {
+    if (card.homeVisible === false) continue;
     const name = normalize(card.name);
     const previous = unique.get(name);
     // Some deployments also list an unconnected provider version of Aviator.
@@ -37,7 +43,7 @@ export function homeCards(games: GameItem[]) {
     const id = normalize(name);
     const card = unique.get(id);
     if (card && playable(card)) continue;
-    unique.set(id, { key, name, category, image: '/images/home/' + key + '.webp', entries: card?.entries ?? [] });
+    unique.set(id, { key, name, category, image: card?.image ?? curatedGameImage(name) ?? '/images/home/' + key + '.webp', entries: card?.entries ?? [] });
   }
   return [...unique.values()];
 }

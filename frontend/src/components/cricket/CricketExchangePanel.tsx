@@ -13,6 +13,7 @@ export type ExchangeTarget = {
 
 const marketName = (type: CricketExchangeMarket['marketType']) => type === 'TOSS' ? 'Toss Winner' : 'Match Winner';
 const EMPTY_MARKETS: CricketExchangeMarket[] = [];
+const EXCHANGE_SIDES = ['BACK', 'LAY'] as const;
 const sideStyle = {
   BACK: 'border-sky-400/40 bg-sky-500/20 text-sky-200 hover:bg-sky-500/35',
   LAY: 'border-pink-400/40 bg-pink-500/20 text-pink-200 hover:bg-pink-500/35',
@@ -76,32 +77,39 @@ export const CricketExchangePanel: React.FC<{
   }, [markets]);
 
   return (
-    <div ref={panelRef} className="border-t border-[var(--casino-border)] px-3 py-3 space-y-3">
+    <div ref={panelRef} className="cricket-markets">
       {loading && <p role="status" className="text-xs text-gray-400">Loading market odds…</p>}
       {error && <p role="status" className="text-xs text-amber-300">{error}</p>}
       {!loading && (['TOSS', 'MATCH_WINNER'] as const).map(type => {
         const market = markets.find(row => row.marketType === type);
-        const suspended = market && (market.status !== 'OPEN' || Date.parse(market.closesAt) <= clock);
-        return <section key={type} aria-label={marketName(type)} className="space-y-1.5">
-          <div className="flex justify-between items-center gap-2 text-xs font-bold">
-            <span className="text-slate-200">{marketName(type)}</span>
-            {suspended && <span className="text-slate-400">Suspended</span>}
+        const marketStatus = market?.status === 'SETTLED' ? 'Settled'
+          : market?.status === 'VOID' ? 'Void'
+          : market && (market.status !== 'OPEN' || Date.parse(market.closesAt) <= clock) ? 'Suspended' : null;
+        return <section key={type} aria-label={marketName(type)} className="cricket-market">
+          <div className="cricket-price-grid cricket-market-heading">
+            <div>
+              <h3>{marketName(type)}</h3>
+              {marketStatus && <span className="cricket-market-status">{marketStatus}</span>}
+            </div>
+            {!!market?.selections.length && <>
+              <span className="text-sky-300" aria-hidden="true">Back</span>
+              <span className="text-pink-300" aria-hidden="true">Lay</span>
+            </>}
           </div>
           {!market?.selections.length && <p className="text-xs text-slate-400">Odds unavailable</p>}
-          {market?.selections.map(selection => <div key={selection.id} className="grid grid-cols-[minmax(0,1fr)_repeat(2,minmax(0,76px))] items-center gap-1.5">
-            <span className="truncate text-xs text-slate-300" title={selection.name}>{selection.name}</span>
-            {(['BACK', 'LAY'] as const).map(side => {
+          {market?.selections.map(selection => <div key={selection.id} className="cricket-price-grid cricket-market-selection">
+            <span className="cricket-selection-name">{selection.name}</span>
+            {EXCHANGE_SIDES.map(side => {
               const price = exchangePrice(selection, side);
               const disabled = Boolean(error) || !quoteUsable(market, selection, side, clock);
-              return <button key={side} type="button" disabled={disabled}
+              return <button key={side} type="button" data-side={side} disabled={disabled}
                 aria-label={`${side} ${selection.name} ${marketName(type)} ${price ?? 'Odds unavailable'}`}
                 onClick={() => {
                   if (!price || !quoteUsable(market, selection, side)) return;
                   onSelect({ matchId, marketId: market.id, selectionId: selection.id,
                     marketName: marketName(type), selectionName: selection.name, side, odds: price });
                 }}
-                className={`min-h-10 rounded-md border px-1 py-1 text-xs font-bold tabular-nums transition disabled:cursor-not-allowed disabled:opacity-45 ${sideStyle[side]}`}>
-                <span className="block text-[10px]">{side}</span>
+                className={`cricket-price border tabular-nums ${sideStyle[side]}`}>
                 <span>{price ?? '—'}</span>
               </button>;
             })}
@@ -121,20 +129,53 @@ export const CricketExchangeBetSlip: React.FC<{
   onToast: (message: string, error?: boolean) => void;
 }> = ({ target, onClose, onBetPlaced, onToast }) => {
   const { isAuthenticated, user, wallet, refreshAccount } = useAuth();
-  const [odds, setOdds] = useState(target.odds);
+  const [{ side, odds }, setQuote] = useState({ side: target.side, odds: target.odds });
   const [stake, setStake] = useState('100');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const amounts = exchangeAmounts(stake, odds, target.side);
+  const [switching, setSwitching] = useState(false);
+  const [sideError, setSideError] = useState<string | null>(null);
+  const operationInFlight = useRef(false);
+  const amounts = exchangeAmounts(stake, odds, side);
   const balance = Number(wallet?.cash ?? 0);
   const cash = Number.isFinite(balance) ? Math.max(0, balance) : 0;
 
+  const readPrice = async (nextSide: CricketExchangeSide) => {
+    const markets = await cricketService.getExchangeMarkets(target.matchId);
+    const market = markets.find(row => row.id === target.marketId);
+    const selection = market?.selections.find(row => row.id === target.selectionId);
+    return market && selection && quoteUsable(market, selection, nextSide)
+      ? exchangePrice(selection, nextSide) : null;
+  };
+
+  const switchSide = async (nextSide: CricketExchangeSide) => {
+    if (nextSide === side || operationInFlight.current) return;
+    operationInFlight.current = true;
+    setSwitching(true);
+    setSideError(null);
+    try {
+      const price = await readPrice(nextSide);
+      if (price === null) {
+        setSideError(`${nextSide === 'BACK' ? 'Back' : 'Lay'} odds are unavailable for this selection.`);
+        return;
+      }
+      setQuote({ side: nextSide, odds: price });
+      setError(null);
+    } catch (failure) {
+      setSideError(exchangeErrorMessage(failure));
+    } finally {
+      operationInFlight.current = false;
+      setSwitching(false);
+    }
+  };
+
   const confirm = async () => {
     if (!isAuthenticated || !user) { setError('Sign in to place a bet.'); return false; }
-    if (!amounts || Number(amounts.debit) > cash || busy) return false;
+    if (!amounts || Number(amounts.debit) > cash || operationInFlight.current) return false;
     const payload: CricketExchangeBetRequest = {
-      marketId: target.marketId, selectionId: target.selectionId, side: target.side, odds, stake: amounts.stake,
+      marketId: target.marketId, selectionId: target.selectionId, side, odds, stake: amounts.stake,
     };
+    operationInFlight.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -150,12 +191,9 @@ export const CricketExchangeBetSlip: React.FC<{
       if ((failure as { messageCode?: string })?.messageCode === 'PRICE_CHANGED') {
         // Refresh the server quote and require another explicit confirmation.
         try {
-          const markets = await cricketService.getExchangeMarkets(target.matchId);
-          const market = markets.find(row => row.id === target.marketId);
-          const selection = market?.selections.find(row => row.id === target.selectionId);
-          const newPrice = selection && exchangePrice(selection, target.side);
-          if (market && selection && newPrice && quoteUsable(market, selection, target.side)) {
-            setOdds(newPrice);
+          const newPrice = await readPrice(side);
+          if (newPrice !== null) {
+            setQuote({ side, odds: newPrice });
             setError('Price refreshed. Review the odds and confirm again.');
           }
         } catch {
@@ -164,25 +202,42 @@ export const CricketExchangeBetSlip: React.FC<{
       }
       return false;
     } finally {
+      operationInFlight.current = false;
       setBusy(false);
     }
   };
 
   return <BettingAmountSheet
-    open selectedOption={`${target.side} · ${target.selectionName} · ${target.marketName}`}
-    amount={stake} busy={busy} disabled={!isAuthenticated || !amounts}
+    open selectedOption={`${side} · ${target.selectionName} · ${target.marketName}`}
+    appearance="cricket"
+    heading={<>
+      <span className="cricket-slip-market">{target.marketName}</span>
+      <span className="cricket-slip-selection">{target.selectionName}</span>
+      <span className="cricket-slip-odds"><small>Odds</small>{odds}</span>
+    </>}
+    amount={stake} busy={busy} disabled={!isAuthenticated || !amounts || switching}
     feedback={!isAuthenticated ? 'Sign in to place a bet.' : error ?? undefined}
-    minimumStake={50} maximumStake={50000} availableBalance={cash}
-    quickAmounts={[50, 100, 500, 1000, 5000, 25000, 50000]} allInStake={exchangeAllInStake(cash, odds, target.side)}
+    minimumStake={50} maximumStake={50000} availableBalance={isAuthenticated ? cash : null}
+    quickAmounts={[50, 100, 500, 1000, 5000, 25000, 50000]} allInStake={exchangeAllInStake(cash, odds, side)}
     requiredBalance={amounts ? Number(amounts.debit) : null}
-    confirmLabel={`Place ${target.side} bet`}
-    details={<div className="grid grid-cols-2 gap-2 rounded-xl border border-[var(--casino-border)] bg-[var(--casino-raised)] p-3 text-xs">
-      <span>Odds <strong className="text-white">{odds}</strong></span>
-      <span>Main wallet <strong className="text-white">₹{cash.toFixed(2)}</strong></span>
-      <span>{target.side === 'LAY' ? 'Liability (debit)' : 'Stake (debit)'} <strong className="block text-white">{amounts ? `₹${amounts.debit}` : '—'}</strong></span>
-      <span>Potential profit <strong className="block text-emerald-300">{amounts ? `₹${amounts.profit}` : '—'}</strong></span>
-      {!amounts && <span className="col-span-2 text-amber-300">Enter ₹50–₹50,000 with at most two decimals.</span>}
-    </div>}
+    confirmLabel={`Place ${side} bet`}
+    details={<>
+      <div className="cricket-slip-sides" role="group" aria-label="Bet side" aria-busy={switching}>
+        {EXCHANGE_SIDES.map(option => (
+          <button key={option} type="button" data-side={option} aria-pressed={side === option}
+            disabled={busy || switching} onClick={() => void switchSide(option)}>
+            {option === 'BACK' ? 'Back' : 'Lay'}
+          </button>
+        ))}
+      </div>
+      {(switching || sideError) && <p className="cricket-slip-side-feedback" role="status">{switching ? 'Checking odds…' : sideError}</p>}
+      <dl className="cricket-slip-summary">
+        <div><dt>Main wallet</dt><dd>₹{cash.toFixed(2)}</dd></div>
+        <div><dt>{side === 'LAY' ? 'Liability (debit)' : 'Stake debit'}</dt><dd>{amounts ? `₹${amounts.debit}` : '—'}</dd></div>
+        <div><dt>Potential profit</dt><dd className="cricket-slip-profit">{amounts ? `₹${amounts.profit}` : '—'}</dd></div>
+      </dl>
+      {!amounts && <p className="cricket-slip-stake-hint">Enter ₹50–₹50,000 with at most two decimals.</p>}
+    </>}
     onAmountChange={setStake} onClose={() => { if (!busy) onClose(); }} onConfirm={confirm}
   />;
 };

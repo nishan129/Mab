@@ -88,6 +88,7 @@ def _withdrawal_view(order: WithdrawalOrder, method: PayoutMethod | None) -> dic
         "paymentDetails": ({"upiId": upi} if method and method.type == "UPI" else
             {"bankName": method.bank_name, "accountNumber": ("••••" + (WalletService.decrypt_account(method.account_number) or "")[-4:]), "ifsc": method.ifsc_code} if method else {}),
         "rejectionReason": order.rejection_reason, "createdAt": order.created_at.isoformat() if order.created_at else None,
+        "speedup": order.speedup_requested,
         "reviewedAt": order.reviewed_at.isoformat() if order.reviewed_at else None, "paidAt": order.paid_at.isoformat() if order.paid_at else None,
         "refunded": order.status == "REJECTED"}
 

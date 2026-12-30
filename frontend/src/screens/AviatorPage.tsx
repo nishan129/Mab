@@ -200,7 +200,7 @@ export const AviatorPage: React.FC = () => {
   const { isAuthenticated, isLoading } = useAuth();
   const [s, setS] = useState(initial);
   const [mainWallet, setMainWallet] = useState<MainWalletSnapshot | null>(null);
-  const [cashoutCreditPending, setCashoutCreditPending] = useState(false);
+  const [pendingCashout, setPendingCashout] = useState<{ round: number; panel: number } | null>(null);
   const [toast, setToast] = useState('');
   const [connectionStatus, setConnectionStatus] = useState<Status>('connecting');
   const [tab, setTab] = useState('All Bets');
@@ -219,7 +219,6 @@ export const AviatorPage: React.FC = () => {
   const sRef = useRef(s);
   sRef.current = s;
   const mainWalletRef = useRef<MainWalletSnapshot | null>(null);
-  const pendingCashoutVersion = useRef<number | null>(null);
   const acceptWalletSnapshot = useCallback((incoming: MainWalletSnapshot | null) => {
     if (!incoming) return;
     const current = mainWalletRef.current;
@@ -227,11 +226,6 @@ export const AviatorPage: React.FC = () => {
     if (next !== current) {
       mainWalletRef.current = next;
       setMainWallet(next);
-    }
-    if (pendingCashoutVersion.current != null && incoming.version > pendingCashoutVersion.current) {
-      pendingCashoutVersion.current = null;
-      setCashoutCreditPending(false);
-      setToast('Cashout credit confirmed in your main wallet.');
     }
   }, []);
   // Wins applied locally (own cash-out) that a slightly older server "bets" broadcast must not revert.
@@ -470,7 +464,7 @@ export const AviatorPage: React.FC = () => {
     return () => { cancelAnimationFrame(frame); observer?.disconnect(); window.removeEventListener('resize', resize); };
   }, [isLoading, isAuthenticated]);
 
-  useEffect(() => { if (!toast || cashoutCreditPending) return; const id = setTimeout(() => setToast(''), 3500); return () => clearTimeout(id); }, [toast, cashoutCreditPending]);
+  useEffect(() => { if (!toast) return; const id = setTimeout(() => setToast(''), 3500); return () => clearTimeout(id); }, [toast]);
   // Top / Previous refresh when opened and again whenever a round ends or restarts, so they never go stale.
   const crashed = s.phase === 'crashed';
   useEffect(() => {
@@ -559,8 +553,7 @@ export const AviatorPage: React.FC = () => {
       const disposition = actionState(result);
       if (disposition === 'pending') {
         if (action === 'cashout') {
-          pendingCashoutVersion.current = mainWalletRef.current?.version ?? 0;
-          setCashoutCreditPending(true);
+          setPendingCashout({ round: targetRound, panel });
         }
         setToast(actionMessage(result, action));
         void resync();
@@ -573,6 +566,9 @@ export const AviatorPage: React.FC = () => {
         void refreshMainWallet().catch(() => {});
         pendingActionKeys.current.delete(actionIdentity);
         return;
+      }
+      if (action === 'cashout') {
+        setPendingCashout(current => current?.round === targetRound && current.panel === panel ? null : current);
       }
       if (result?.bet) {
         setS(v => currentPhase(v, result) ? { ...v, server_time: result.server_time,
@@ -593,8 +589,7 @@ export const AviatorPage: React.FC = () => {
       void resync();
       void refreshMainWallet().catch(() => {});
       if (action === 'cashout' && /decided.*credit pending|credit pending/i.test(e?.message || '')) {
-        pendingCashoutVersion.current = mainWalletRef.current?.version ?? 0;
-        setCashoutCreditPending(true);
+        setPendingCashout({ round: targetRound, panel });
         setToast(actionMessage({ state: 'credit_pending' }, action));
       } else {
         setToast(e?.message || 'Aviator action failed.');
@@ -630,7 +625,10 @@ export const AviatorPage: React.FC = () => {
             potentialRef={potentialSetters[panel]} bet={bet as PanelBet | undefined} onAction={onPanelAction} />;
         })}
       </div>
-      {cashoutCreditPending && <div className="av-toast" role="status">Cashout decided; wallet credit pending. Waiting for the confirmed main wallet update.</div>}
+      {pendingCashout && <div className="av-toast" role="status">
+        Cashout for round {pendingCashout.round} is awaiting confirmation. <Link className="underline" href="/history">Check bet history</Link>
+        <button type="button" className="ml-3 min-h-11 underline" onClick={() => setPendingCashout(null)}>Dismiss</button>
+      </div>}
       <section className="av-bets"><div className="av-seg av-seg-tabs">{['All Bets', 'Previous', 'Top'].map(x => <button key={x} className={tab === x ? 'on' : ''} onClick={() => setTab(x)}>{x}</button>)}</div>
         {tab === 'All Bets' && <BetsTable list={s.list} count={s.count} target={s.target} total={s.total} rid={s.rid} connected={s.conn} />}
         {tab === 'Previous' && <div className="av-prev">{s.history.map((m, i) => <span key={i} className={multColor(m)}>{m.toFixed(2)}x</span>)}{s.mine.map((b, i) => <div className="av-row" key={b.id || i}><span className="u">You · Round {b.round_id}</span><span>{inr(b.amount)}</span><span>{b.cashout_multiplier ? `${Number(b.cashout_multiplier).toFixed(2)}x` : b.status}</span><span>{inr(b.payout)}</span></div>)}</div>}

@@ -41,8 +41,10 @@ def actor(db, role, *, enroll=False):
 def test_admin_routes_require_operator_permission_for_every_method(client, db_session, monkeypatch):
     monkeypatch.setattr(settings, "EXCHANGE_BETTING_ENABLED", True)
     from app.api.v1 import cricket
-    # The operator sync route delegates to this method after authorization.
-    monkeypatch.setattr(cricket.CricketService, "sync_live_matches", lambda *_: {})
+    def unexpected_fetch(*_):
+        raise AssertionError("Operator status route must not start a provider fetch")
+
+    monkeypatch.setattr(cricket.CricketService, "sync_live_matches", unexpected_fetch)
     by_role = {role: actor(db_session, role)[1] for role in ("PLAYER", "ADMIN", "SUPER_ADMIN")}
     routes = [
         (method, re.sub(r"\{[^}]+\}", "1", path))

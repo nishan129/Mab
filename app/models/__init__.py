@@ -1,4 +1,4 @@
-from app.database import Base
+from app.model_base import Base
 from app.models.user import User, UserCredential
 from app.models.auth_state import RevokedToken, SmsVerificationChallenge, SmsRateBucket, RefreshToken, StepUpToken
 from app.models.wallet import Wallet, WalletLedger, WalletTransaction, WalletHold

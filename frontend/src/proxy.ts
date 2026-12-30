@@ -22,7 +22,7 @@ export function proxy(request: NextRequest) {
   const gateway = process.env.NEXT_PUBLIC_WS_URL;
   const firebaseDomain = process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN;
   const firebase = firebaseDomain ? origin(`https://${firebaseDomain}`) : undefined;
-  const captchas = ['https://challenges.cloudflare.com', 'https://www.google.com', 'https://www.recaptcha.net'];
+  const captchas = ['https://www.google.com', 'https://www.recaptcha.net'];
   const connections = [
     origin(api), origin(apiSockets, true), origin(gateway, true), firebase, ...captchas,
     'https://identitytoolkit.googleapis.com', 'https://securetoken.googleapis.com',

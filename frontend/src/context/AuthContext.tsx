@@ -2,6 +2,7 @@
 
 import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback, useRef } from 'react';
 import { User, WalletSnapshot } from '../types';
+import { SessionExpiredError } from '../services/api';
 import { authService } from '../services/authService';
 import { wsService } from '../services/websocketService';
 
@@ -25,6 +26,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [user, setUser] = useState<User | null>(null);
   const [wallet, setWallet] = useState<WalletSnapshot | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const initialAccountCheckStarted = useRef(false);
   const miniRouletteWalletGate = useRef(false);
   const deferredAccountRefresh = useRef(false);
 
@@ -55,7 +57,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       localStorage.setItem('7e_user', JSON.stringify(acc));
       setToken('cookie-session');
     } catch (e) {
-      console.error('Failed to refresh account info:', e);
+      // The API has already cleared the session and notified the auth provider.
+      if (!(e instanceof SessionExpiredError)) console.error('Failed to refresh account info:', e);
     } finally {
       setIsLoading(false);
     }
@@ -66,7 +69,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     setToken('cookie-session');
     setUser(userData);
     setWallet(userData.info);
-    wsService.connect();
   };
 
   const logout = async () => {
@@ -100,12 +102,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   };
 
   useEffect(() => {
-    if (token) {
-      wsService.connect();
-      refreshAccount();
-    } else {
-      void refreshAccount();
-    }
+    if (token) wsService.connect();
 
     const unsubWs = wsService.subscribe((msg: any) => {
       const code = msg.code || msg.type;
@@ -166,6 +163,13 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       window.removeEventListener('mini-roulette-wallet-gate', handleMiniRouletteWalletGate);
     };
   }, [token, refreshAccount]);
+
+  useEffect(() => {
+    // Check the HttpOnly cookies once on mount. Signing out should not start another probe.
+    if (initialAccountCheckStarted.current) return;
+    initialAccountCheckStarted.current = true;
+    void refreshAccount();
+  }, [refreshAccount]);
 
   const value: AuthContextType = {
     user,

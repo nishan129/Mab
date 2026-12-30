@@ -70,6 +70,7 @@ def get_my_financial_orders(
             PaymentOrder.payment_method_name.label("channel"), PaymentOrder.pay_channel.label("pay_channel"),
             PaymentOrder.utr_number.label("utr"), PaymentOrder.gateway_reference.label("gateway_reference"),
             PaymentOrder.confirmed_at.label("confirmed_at"), PaymentOrder.utr_submitted_at.label("utr_submitted_at"),
+            PaymentOrder.pay_url.label("payment_url"),
             null().label("speedup"),
             ).where(PaymentOrder.user_id == current_user.id))
     if order_type in ("ALL", "WITHDRAWAL"):
@@ -80,6 +81,7 @@ def get_my_financial_orders(
             PayoutMethod.type.label("channel"), literal(None).label("pay_channel"),
             null().label("utr"), null().label("gateway_reference"),
             WithdrawalOrder.reviewed_at.label("confirmed_at"), null().label("utr_submitted_at"),
+            null().label("payment_url"),
             WithdrawalOrder.speedup_requested.label("speedup"),
             ).join(PayoutMethod, PayoutMethod.id == WithdrawalOrder.payout_method_id)
             .where(WithdrawalOrder.user_id == current_user.id))
@@ -95,6 +97,7 @@ def get_my_financial_orders(
             "amount": float(row["amount"]), "status": row["status"], "createdAt": created_at}
         if is_deposit:
             item.update({"channel": row["channel"] or row["pay_channel"], "utr": row["utr"],
+                "requiresReference": not bool(row["payment_url"]),
                 "transactionId": row["utr"] or row["gateway_reference"],
                 "confirmedAt": row["confirmed_at"].strftime("%Y-%m-%d %H:%M:%S") if row["confirmed_at"] else None,
                 "utrSubmittedAt": row["utr_submitted_at"].strftime("%Y-%m-%d %H:%M:%S") if row["utr_submitted_at"] else None})
@@ -122,6 +125,7 @@ def show_order_detail(
                 "amount": float(order.amount),
                 "status": order.status,
                 "channel": order.payment_method_name or order.pay_channel,
+                "requiresReference": not bool(order.pay_url),
                 "utr": order.utr_number,
                 "transactionId": order.utr_number or order.gateway_reference,
                 "confirmedAt": order.confirmed_at.strftime("%Y-%m-%d %H:%M:%S") if order.confirmed_at else None,
@@ -138,6 +142,9 @@ def show_order_detail(
                 "amount": float(order.amount),
                 "status": order.status,
                 "speedup": order.speedup_requested,
+                "reviewedAt": order.reviewed_at.isoformat() if order.reviewed_at else None,
+                "paidAt": order.paid_at.isoformat() if order.paid_at else None,
+                "rejectionReason": order.rejection_reason,
                 "createdAt": order.created_at.strftime("%Y-%m-%d %H:%M:%S")
             })
 

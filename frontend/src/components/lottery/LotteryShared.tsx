@@ -12,7 +12,7 @@ function SegmentedBase<T extends string>({ items, value, onChange, label }: Segm
   const index = Math.max(0, items.findIndex(([key]) => key === value));
   return (
     <div
-      role="tablist"
+      role="group"
       aria-label={label}
       className="lt-seg"
       style={{ '--n': items.length, '--i': index } as React.CSSProperties}
@@ -21,8 +21,7 @@ function SegmentedBase<T extends string>({ items, value, onChange, label }: Segm
         <button
           key={key}
           type="button"
-          role="tab"
-          aria-selected={key === value}
+          aria-pressed={key === value}
           onClick={() => onChange(key)}
           className="lt-pressable"
         >

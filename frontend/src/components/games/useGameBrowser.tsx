@@ -16,6 +16,9 @@ const categoryInfo = (key: string): [string, LucideIcon] =>
   categories[key] ?? [key.slice(0,1) + key.slice(1).toLowerCase(), Gamepad2];
 
 const savedKey = 'cricx.lobby.favorites';
+const previousCardKeys = (card: LobbyCard) =>
+  card.entries.map(game => game.gameId.toLowerCase().replace(/[^a-z0-9]/g, ''));
+
 function readSaved(): string[] {
   try {
     const parsed = JSON.parse(localStorage.getItem(savedKey) || '[]');
@@ -31,8 +34,22 @@ export interface GameBrowserProps {
   retry: () => void;
 }
 // Both lobby layouts use the same filters, favorites, round selection and launch controls.
-export function useGameBrowser({ games, home, loading, failed, retry }: GameBrowserProps, cards: LobbyCard[]) {
+export function useGameBrowser(
+  { games, home, loading, failed, retry }: GameBrowserProps,
+  cards: LobbyCard[],
+  bannerCategories?: readonly string[],
+) {
   const [category, setCategory] = useState('ALL');
+  useEffect(() => {
+    if (!bannerCategories?.length) return;
+    const applyCategoryLink = () => {
+      const linked = window.location.hash.slice(1).toUpperCase();
+      setCategory(bannerCategories.includes(linked) ? linked : 'ALL');
+    };
+    applyCategoryLink();
+    window.addEventListener('hashchange', applyCategoryLink);
+    return () => window.removeEventListener('hashchange', applyCategoryLink);
+  }, [bannerCategories]);
   const [provider, setProvider] = useState('ALL');
   const [query, setQuery] = useState('');
   const [saved, setSaved] = useState<string[]>([]);
@@ -40,11 +57,14 @@ export function useGameBrowser({ games, home, loading, failed, retry }: GameBrow
   const [picker, setPicker] = useState<string>();
   const listings = home ? cards.flatMap(card => card.entries) : games;
   const providers = [...new Set(listings.map(game => game.provider.toUpperCase()))];
-  const filters = [...new Set(['ALL', 'HOT', ...cards.map(card => card.category), 'SAVED'])];
+  const filters = [...new Set(['ALL', 'HOT', ...cards.map(card => card.category), 'SAVED'])]
+    .filter(key => !bannerCategories?.includes(key));
   const search = query.toLowerCase().replace(/\s/g, '');
+  const isSaved = (card: LobbyCard, key = card.key) =>
+    saved.includes(key) || (!home && previousCardKeys(card).some(id => saved.includes(id)));
   const filtered = cards.filter(card => {
     if (category === 'HOT' && !card.entries.some(g => g.isHot)) return false;
-    if (category === 'SAVED' && !saved.includes(card.key)) return false;
+    if (category === 'SAVED' && !isSaved(card)) return false;
     if (!['ALL','HOT','SAVED'].includes(category) && card.category !== category) return false;
     if (provider !== 'ALL' && !card.entries.some(g => g.provider.toUpperCase() === provider)) return false;
     return [card.name, card.category, ...card.entries.flatMap(g => [g.gameName, g.provider])]
@@ -52,14 +72,15 @@ export function useGameBrowser({ games, home, loading, failed, retry }: GameBrow
   });
   const featured = home && category === 'ALL' && !search && provider === 'ALL';
   const selected = cards.find(card => card.key === picker);
-  const toggle = (key: string) => {
-    const next = saved.includes(key) ? saved.filter(item => item !== key) : [...saved, key];
+  const toggle = (card: LobbyCard, key: string) => {
+    const keys = home ? [key] : [key, ...previousCardKeys(card)];
+    const next = isSaved(card, key) ? saved.filter(item => !keys.includes(item)) : [...saved, key];
     setSaved(next);
     try { localStorage.setItem(savedKey, JSON.stringify(next)); } catch { /* In-memory favorites still work. */ }
   };
 
-  const tools = <div className="cx-tools">
-      <div className="cx-filters" role="group" aria-label="Game categories">
+  const tools = home ? null : <div className="cx-tools">
+      <div className="cx-filters" role="group" aria-label={bannerCategories ? 'More game filters' : 'Game categories'}>
         {filters.map(key => {
           const [name, Icon] = categoryInfo(key);
           return <button key={key} aria-pressed={category === key} onClick={() => setCategory(key)}>
@@ -77,16 +98,17 @@ export function useGameBrowser({ games, home, loading, failed, retry }: GameBrow
       </div>
     </div>;
   const tile = (card: LobbyCard, favoriteKey = card.key) => (
-    <GameTile key={card.key} card={card} categoryName={categoryInfo(card.category)[0]} saved={saved.includes(favoriteKey)}
-      pending={loading} expanded={!home} choose={() => setPicker(card.key)} toggle={() => toggle(favoriteKey)} />
+    <GameTile key={card.key} card={card} categoryName={categoryInfo(card.category)[0]} saved={isSaved(card, favoriteKey)}
+      catalogState={loading ? 'loading' : failed ? 'error' : 'ready'} expanded={!home} showDetails={Boolean(home)}
+      choose={() => setPicker(card.key)} toggle={() => toggle(card, favoriteKey)} />
   );
-  const error = failed && <div className="cx-error" role="alert">Game availability couldn’t be verified.
+  const error = failed && <div className="cx-error" role="alert">Couldn’t check which games are available.
       <button onClick={retry}><RotateCw size={16}/>Retry</button>
     </div>;
-  const empty = !filtered.length && <div className="cx-empty" role="status">
+  const empty = !loading && !failed && !filtered.length && <div className="cx-empty" role="status">
       {category === 'SAVED' && !saved.length ? 'Tap the heart on a game to save it here.' : 'No games match these filters.'}
       <button className="cx-btn" onClick={() => { setCategory('ALL'); setProvider('ALL'); setQuery(''); }}>Show all games</button>
     </div>;
   const dialog = selected && <RoundPicker card={selected} close={() => setPicker(undefined)}/>;
-  return { tools, tile, filtered, featured, error, empty, dialog, title: categoryInfo(category)[0] };
+  return { tools, tile, filtered, featured, error, empty, dialog, category, selectCategory: setCategory, title: categoryInfo(category)[0] };
 }

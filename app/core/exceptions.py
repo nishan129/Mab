@@ -6,6 +6,7 @@ from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.config import settings
 from app.core.http_security import security_headers
+from app.core.password_policy import SIGNUP_PASSWORD_RULES
 
 logger = logging.getLogger("api_errors")
 
@@ -61,6 +62,16 @@ async def app_exception_handler(request: Request, exc: AppException) -> JSONResp
     return JSONResponse(status_code=401 if isinstance(exc, UnauthorizedException) else 200, content=content)
 
 
+_SIGNUP_FIELDS = {
+    "signupUserId": ("signupUserId", "Use 3–30 letters, numbers, dots, hyphens or underscores. Start with a letter or number."),
+    "phone": ("phone", "Enter a valid mobile number with its country code."),
+    "firebaseIdToken": ("verification", "Request a new OTP and verify your mobile number again."),
+    "pwd": ("pwd", "Your password must be exactly 8 characters long."),
+    "referrer": ("referrer", "Use a referral code of up to 100 characters or leave it blank."),
+    "age": ("age", "Check that you meet the age requirement for registration."),
+}
+
+
 async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
     # Input can appear in custom messages, context, and user-provided mapping keys.
     messages = {
@@ -70,11 +81,24 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
         "string_too_short": "A text field is too short.",
         "string_too_long": "A text field is too long.",
     }
+    signup = getattr(request.scope.get("route"), "name", None) == "phone_registration"
     errors = []
     for error in exc.errors():
         error_type = error.get("type")
         location = error.get("loc") or ()
         source = location[0] if location and location[0] in ("body", "path", "query", "header", "cookie") else "request"
+        # Only return known signup fields and fixed messages, never input or validator context.
+        if signup and source == "body" and len(location) == 2 and location[1] in _SIGNUP_FIELDS:
+            field, message = _SIGNUP_FIELDS[location[1]]
+            if field == "pwd":
+                if error_type in SIGNUP_PASSWORD_RULES:
+                    message = SIGNUP_PASSWORD_RULES[error_type][1]
+                elif error_type == "string_pattern_mismatch":
+                    message = "Use only letters A–Z, a–z, numbers, @ and # in your password."
+                elif error_type == "value_error":
+                    message = "This password is too common. Choose a different one."
+            errors.append({"type": "invalid_value", "loc": ["body", field], "msg": message})
+            continue
         errors.append({
             "type": error_type if error_type in messages else "invalid_value",
             "loc": [source],

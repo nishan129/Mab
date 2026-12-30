@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { RefreshCw, X } from 'lucide-react';
 import { CricketMatch } from '../../types';
 import { cricketService } from '../../services/cricketService';
+import { Modal } from '../layout/Modal';
 
 interface CricketFantasyModalProps {
   match: CricketMatch;
@@ -51,12 +52,13 @@ export const CricketFantasyModal: React.FC<CricketFantasyModalProps> = ({ match,
   const players = squadPlayers(data?.squad);
 
   return (
+    <Modal labelledBy="cricket-fantasy-title" onDismiss={onClose}>
     <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-3 backdrop-blur-sm" onClick={onClose}>
       <section className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-3xl border border-[var(--casino-border)] bg-[var(--casino-raised)] p-4 text-white shadow-2xl sm:p-6" onClick={(event) => event.stopPropagation()}>
         <header className="mb-4 flex items-start justify-between gap-3 border-b border-[var(--casino-border)] pb-4">
           <div>
             <div className="text-[10px] font-black uppercase tracking-widest text-emerald-300">Verified CricketData Fantasy Feed</div>
-            <h2 className="mt-1 text-lg font-black">{match.home.name} vs {match.away.name}</h2>
+            <h2 id="cricket-fantasy-title" className="mt-1 text-lg font-black">{match.home.name} vs {match.away.name}</h2>
             <p className="mt-1 text-xs text-slate-400">{match.tournament} · {match.statusText}</p>
           </div>
           <button aria-label="Close fantasy data" onClick={onClose} className="rounded-xl p-2 text-slate-400 hover:bg-white/10 hover:text-white"><X className="h-5 w-5" /></button>
@@ -123,5 +125,6 @@ export const CricketFantasyModal: React.FC<CricketFantasyModalProps> = ({ match,
         </div>
       </section>
     </div>
+    </Modal>
   );
 };

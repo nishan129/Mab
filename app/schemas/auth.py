@@ -1,7 +1,8 @@
 import re
 from typing import Optional, Dict, Any
 from pydantic import BaseModel, Field, SecretStr, field_validator
-from app.core.password_policy import validate_new_password, validate_password_length
+from pydantic_core import PydanticCustomError
+from app.core.password_policy import SIGNUP_PASSWORD_RULES, validate_new_password, validate_password_length
 
 
 class PhoneLoginRequest(BaseModel):
@@ -33,10 +34,9 @@ class PhoneRegisterRequest(BaseModel):
     phone: str = Field(pattern=r"^\+[1-9][0-9]{9,14}$")
     signupUserId: str = Field(min_length=3, max_length=30)
     firebaseIdToken: SecretStr = Field(min_length=1, max_length=8192)
-    pwd: str = Field(min_length=12, max_length=72)
+    pwd: str = Field(strict=True, min_length=8, max_length=8, pattern=r"^[A-Za-z0-9@#]+$")
     age: int = Field(default=21, ge=18, le=120)
-    referrer: Optional[str] = None
-    turnstileToken: Optional[str] = None
+    referrer: Optional[str] = Field(default=None, max_length=100)
 
     @field_validator("signupUserId", mode="before")
     @classmethod
@@ -52,7 +52,10 @@ class PhoneRegisterRequest(BaseModel):
 
     @field_validator("pwd")
     @classmethod
-    def password_is_not_common(cls, value: str) -> str:
+    def validate_signup_password(cls, value: str) -> str:
+        for code, (pattern, message) in SIGNUP_PASSWORD_RULES.items():
+            if not re.search(pattern, value):
+                raise PydanticCustomError(code, message)
         return validate_new_password(value)
 
 

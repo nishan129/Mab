@@ -1,7 +1,7 @@
 from datetime import datetime
 from sqlalchemy import Column, BigInteger, String, Numeric, Boolean, Integer, DateTime, ForeignKey, Text, Index
 from sqlalchemy.orm import relationship
-from app.database import Base
+from app.model_base import Base
 
 
 class ResponsibleGamblingLimit(Base):

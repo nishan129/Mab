@@ -1,7 +1,7 @@
 from datetime import datetime
 from sqlalchemy import (BigInteger, CheckConstraint, Column, DateTime, ForeignKey, Index, Integer,
                         Numeric, String, Text, UniqueConstraint)
-from app.database import Base
+from app.model_base import Base
 
 
 class ExchangeOrder(Base):

@@ -1,6 +1,13 @@
 """Shared password validation, including the legacy bcrypt input boundary."""
 import re
 
+SIGNUP_PASSWORD_RULES = {
+    "signup_uppercase": (r"[A-Z]", "Add an uppercase letter (A–Z) to your password."),
+    "signup_lowercase": (r"[a-z]", "Add a lowercase letter (a–z) to your password."),
+    "signup_number": (r"[0-9]", "Add a number to your password."),
+    "signup_symbol": (r"[@#]", "Add @ or # to your password."),
+}
+
 COMMON_PASSWORDS = {
     "password1234", "password12345", "qwerty123456", "123456789012",
     "letmein12345", "welcome12345", "admin1234567", "iloveyou1234",

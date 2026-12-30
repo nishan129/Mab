@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import select
 
 from app.config import settings
-from app.models.cricket import CricketMatch
+from app.models.cricket import CricketMatch, CricketProviderSyncState
 from app.services import cricket_live_mixin, cricket_service
 from app.services.cricket_service import CricketService
 
@@ -44,7 +44,7 @@ def matches(client, category):
     return {item["id"]: item for item in data["matches"]}
 
 
-def test_provider_ingests_all_of_tomorrow_ist_but_not_next_midnight(db_session, client, clock, monkeypatch):
+def test_tomorrow_tab_excludes_fixtures_at_the_following_midnight(db_session, client, clock, monkeypatch):
     # Tomorrow in India is Jan 1. Timestamps in the provider's GMT field are UTC.
     items = [
         fixture("midnight", "2026-12-31T18:30:00"),
@@ -58,10 +58,12 @@ def test_provider_ingests_all_of_tomorrow_ist_but_not_next_midnight(db_session, 
     monkeypatch.setattr(settings, "CRICKET_API_KEY", "local-fixture")
     monkeypatch.setattr(CricketService, "_provider_get", staticmethod(
         lambda url, params: {"status": "success", "data": items}))
+    db_session.add(CricketProviderSyncState(id=1, last_sync_at=clock.utcnow(), hits_today=1))
+    db_session.commit()
     result = CricketService.sync_live_matches(db_session)
-    assert result["success"] and not result["fromCache"]
+    assert result["updatedCount"] == len(items)
     rows = {m.external_id: m for m in db_session.scalars(select(CricketMatch))}
-    assert set(rows) == {"midnight", "noon", "late", "yesterday", "long-live"}
+    assert set(rows) == {item["id"] for item in items}
     assert [rows[name].scheduled_at for name in ("midnight", "noon", "late")] == [
         datetime(2026, 12, 31, 18, 30), datetime(2027, 1, 1, 6, 30), datetime(2027, 1, 1, 18, 29)]
     assert rows["midnight"].category == "UPCOMING"

@@ -74,6 +74,7 @@ class VipService:
         claim_amt = session.scalar(select(WalletLedger.amount).where(
             WalletLedger.wallet_id == wallet.id, WalletLedger.field == "bonus_balance",
             WalletLedger.idempotency_key == key))
+        already_claimed = claim_amt is not None
         if claim_amt is None:
             claim_amt = prog.current_level * rate
             WalletLedgerService.credit(session, wallet.id, "bonus_balance", claim_amt,
@@ -86,7 +87,9 @@ class VipService:
 
         return {
             "status": 200,
-            "claimedAmount": float(claim_amt),
+            "claimedAmount": 0.0 if already_claimed else float(claim_amt),
+            "alreadyClaimed": already_claimed,
             "rewardType": reward_type,
-            "message": f"Successfully claimed ₹{claim_amt:.2f} VIP bonus reward!"
+            "message": ("Reward already claimed for this period." if already_claimed
+                        else f"Successfully claimed ₹{claim_amt:.2f} VIP bonus reward!")
         }

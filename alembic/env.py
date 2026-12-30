@@ -4,7 +4,6 @@ from logging.config import fileConfig
 
 from sqlalchemy import engine_from_config
 from sqlalchemy import pool
-from app.db_url import normalize_database_url
 
 from alembic import context
 
@@ -12,6 +11,7 @@ from alembic import context
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 from app.config import settings
+from app.db_url import normalize_database_url
 from app.models import Base
 
 config = context.config

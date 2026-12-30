@@ -2,195 +2,101 @@
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ArrowRight, ChevronRight, Crown, Trophy } from 'lucide-react';
 import { HomeLobby } from '../components/home/HomeLobby';
-import { FantasyCard } from '../components/home/FantasyCard';
+import { HomeScoreboard, pickScoreboardFixture } from '../components/home/HomeScoreboard';
 import { useLobby } from '../components/games/useLobby';
-import { CricketMatchCard } from '../components/cricket/CricketMatchCard';
 import { CricketBettingModal } from '../components/cricket/CricketBettingModal';
 import { gameService } from '../services/gameService';
-import { fantasyService } from '../services/fantasyService';
-import { cricketService } from '../services/cricketService';
-import { FantasyMatchCard, CricketMatch } from '../types';
+import { cricketService, type CricketFixture } from '../services/cricketService';
+import type { CricketMatch } from '../types';
 import { wsService } from '../services/websocketService';
-
-type Market = 'TOSS_WINNER' | 'MATCH_WINNER';
-
-/** Consistent section header: icon chip + title, optional subtitle, link on the right. */
-const SectionHeader: React.FC<{
-  icon: React.ReactNode;
-  title: string;
-  subtitle?: string;
-  to?: string;
-  linkLabel?: string;
-  badge?: React.ReactNode;
-}> = ({ icon, title, subtitle, to, linkLabel = 'View all', badge }) => (
-  <div className="flex items-center justify-between gap-3 px-0.5">
-    <div className="min-w-0">
-      <h2 className="flex items-center gap-2 text-lg font-black text-white sm:text-2xl">
-        <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-gradient-to-br from-[#ffe497] to-[#e0912f] text-[#3d2a08] sm:h-8 sm:w-8">{icon}</span>
-        <span className="truncate">{title}</span>
-        {badge}
-      </h2>
-      {subtitle && <p className="mt-1 truncate text-[11px] text-stone-400 sm:text-xs">{subtitle}</p>}
-    </div>
-    {to && (
-      <Link href={to} className="flex shrink-0 items-center gap-0.5 rounded-xl border border-[var(--casino-border)] bg-white/[.05] px-3 py-2 text-xs font-black text-[#D9AC52] transition hover:bg-white/10 active:scale-95">
-        {linkLabel} <ChevronRight size={14} />
-      </Link>
-    )}
-  </div>
-);
 
 export const HomePage: React.FC = () => {
   const catalog = useLobby();
   const [hotIds, setHotIds] = useState(new Set<string>());
-  const [fantasyCards, setFantasyCards] = useState<FantasyMatchCard[]>([]);
-  const [cricketMatches, setCricketMatches] = useState<CricketMatch[]>([]);
-
-  const [activeMatchBetting, setActiveMatchBetting] = useState<{
-    match: CricketMatch;
-    initialMarket?: Market;
-    initialTeam?: string;
-    initialOdds?: number | null;
-  } | null>(null);
-
-  const loadData = async () => {
-    try {
-      const [groups, lobby, cricRes] = await Promise.allSettled([
-        gameService.getHomeGroupConfig(),
-        fantasyService.getPublicLobby(),
-        cricketService.getMatches(),
-      ]);
-      if (groups.status === 'fulfilled' && Array.isArray(groups.value)) {
-        const hot = groups.value.find(group => group.groupId === 'hot');
-        setHotIds(new Set(hot?.games.map(game => game.gameId)));
-      }
-      if (lobby.status === 'fulfilled' && lobby.value) setFantasyCards(lobby.value);
-      if (cricRes.status === 'fulfilled' && cricRes.value?.matches) setCricketMatches(cricRes.value.matches);
-    } catch (e) {
-      console.error('Home data load error:', e);
-    }
-  };
-
-  useEffect(() => { void loadData(); }, []);
-
-  useEffect(() => wsService.subscribe((message: any) => {
-    if (message?.code !== 'CRICKET_MATCH_UPDATED' || !message?.data?.match) return;
-    const updated = message.data.match as CricketMatch;
-    setCricketMatches((current) => {
-      const index = current.findIndex((item) => item.id === updated.id);
-      if (index < 0) return [updated, ...current];
-      return current.map((item) => (item.id === updated.id ? updated : item));
-    });
-  }), []);
-
-  useEffect(() => wsService.subscribeConnection((connected) => {
-    if (!connected) return;
-    void cricketService.getMatches().then((res) => setCricketMatches(res.matches || [])).catch(() => undefined);
-  }), []);
+  const [cricketMatches, setCricketMatches] = useState<CricketFixture[]>([]);
+  const [cricketLoading, setCricketLoading] = useState(true);
+  const [cricketDelayed, setCricketDelayed] = useState(false);
+  const [activeMatchBetting, setActiveMatchBetting] = useState<CricketMatch | null>(null);
 
   useEffect(() => {
-    if (wsService.isConnected()) return;
-    const fallback = window.setInterval(() => {
-      if (!wsService.isConnected()) {
-        void cricketService.getMatches().then((res) => setCricketMatches(res.matches || [])).catch(() => undefined);
-      }
-    }, 30_000);
-    return () => window.clearInterval(fallback);
+    let disposed = false;
+    void gameService.getHomeGroupConfig().then(groups => {
+      if (disposed || !Array.isArray(groups)) return;
+      const hot = groups.find(group => group.groupId === 'hot');
+      setHotIds(new Set(hot?.games.map(game => game.gameId)));
+    }).catch(() => undefined);
+    return () => { disposed = true; };
   }, []);
 
-  const handleOpenMatchBetting = (match: CricketMatch, initialMarket?: Market, initialTeam?: string, initialOdds?: number | null) => {
-    setActiveMatchBetting({ match, initialMarket, initialTeam, initialOdds });
-  };
+  useEffect(() => {
+    let disposed = false;
+    let fetching = false;
+    let refreshTimer: number | undefined;
 
-  const featuredCricketGames = cricketMatches.slice(0, 2);
+    async function loadCricket() {
+      if (fetching || disposed || document.visibilityState === 'hidden') return;
+      fetching = true;
+      try {
+        const result = await cricketService.getMatches('ALL');
+        if (disposed) return;
+        if (result.matches.length || !result.stale) setCricketMatches(result.matches);
+        setCricketDelayed(Boolean(result.stale));
+      } catch {
+        if (!disposed) setCricketDelayed(true);
+      } finally {
+        fetching = false;
+        if (!disposed) setCricketLoading(false);
+      }
+    }
+
+    void loadCricket();
+    const unsubscribe = wsService.subscribe(message => {
+      if (message?.code !== 'CRICKET_FIXTURES_UPDATED' && message?.code !== 'CRICKET_MATCH_UPDATED') return;
+      if (refreshTimer !== undefined) return;
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = undefined;
+        void loadCricket();
+      }, 500);
+    });
+    const poll = window.setInterval(loadCricket, 60_000);
+    document.addEventListener('visibilitychange', loadCricket);
+    return () => {
+      disposed = true;
+      unsubscribe();
+      window.clearTimeout(refreshTimer);
+      window.clearInterval(poll);
+      document.removeEventListener('visibilitychange', loadCricket);
+    };
+  }, []);
 
   return (
-    <div className="cx-home">
+    <div className="cx-home cx-cricket-theme">
       <div className="relative mx-auto min-w-0 max-w-7xl space-y-7 px-3 pt-3 sm:space-y-10 sm:px-6 sm:pt-5 lg:px-8">
+        <HomeScoreboard
+          match={pickScoreboardFixture(cricketMatches)}
+          loading={cricketLoading}
+          delayed={cricketDelayed}
+          onOpenMatch={setActiveMatchBetting}
+        />
         <HomeLobby {...catalog} games={catalog.games.map(game => hotIds.has(game.gameId) ? { ...game, isHot: true } : game)}>
-
-        {/* Cricket Arena */}
-        <section aria-label="Cricket Arena" className="space-y-4">
-          <SectionHeader
-            icon={<span className="text-[11px] font-black">CX</span>}
-            title="Cricket Arena"
-            subtitle="Toss winner and match winner for today and tomorrow."
-            to="/cricket"
-            linkLabel="All matches"
-            badge={
-              <span className="flex shrink-0 items-center gap-1 rounded-full border border-rose-500/30 bg-rose-500/15 px-2 py-0.5 text-[9px] font-extrabold text-rose-300 sm:text-[10px]">
-                <span className="h-1.5 w-1.5 animate-ping rounded-full bg-rose-400" />LIVE
-              </span>
-            }
-          />
-
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 sm:gap-6">
-            {featuredCricketGames.map((match) => (
-              <CricketMatchCard key={match.id} match={match} onOpenMatch={handleOpenMatchBetting} />
-            ))}
-          </div>
-
-          <Link
-            href="/cricket"
-            className="group flex items-center justify-between gap-3 rounded-2xl border border-[var(--casino-border)] bg-gradient-to-r from-[#2a261e] via-[#221f19] to-[#2a261e] p-3.5 transition hover:border-[#D9AC52]/50 sm:p-4"
-          >
-            <div className="flex min-w-0 items-center gap-3">
-              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-black/30 text-xl">🏏</span>
-              <div className="min-w-0">
-                <p className="truncate text-sm font-black text-white">Full cricket schedule</p>
-                <p className="truncate text-[11px] text-stone-400">T20, IPL and international fixtures</p>
+          <section className="home-vip-summary home-vip-illustrated rounded-xl p-4 sm:p-6">
+            <img src="/images/showcase/vip-lounge.webp" alt="" width={1200} height={800} loading="lazy" decoding="async" />
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-2">
+                <h2 className="text-xl font-bold text-white">VIP Club</h2>
+                <p className="text-sm text-[var(--cx-soft)]">Cashback, tier rewards and withdrawal benefits.</p>
               </div>
-            </div>
-            <span className="flex shrink-0 items-center gap-1 text-xs font-black text-[#D9AC52] transition-transform group-hover:translate-x-1">
-              Open <ArrowRight size={14} />
-            </span>
-          </Link>
-        </section>
-
-        {/* Fantasy */}
-        {fantasyCards.length > 0 && (
-          <section className="space-y-4">
-            <SectionHeader
-              icon={<Trophy size={16} />}
-              title="Mega Cricket League XI"
-              subtitle="Join fantasy contests and win real cash prizes."
-              badge={<span className="hidden shrink-0 rounded-full border border-[#D9AC52]/30 bg-[#D9AC52]/10 px-2.5 py-0.5 text-[10px] font-black text-[#D9AC52] sm:inline">₹2,50,000 pool</span>}
-            />
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 sm:gap-4">
-              {fantasyCards.map((card) => (
-                <FantasyCard key={card.mega.megaPoolId} card={card} onJoinSuccess={loadData} />
-              ))}
+              <Link href="/vip" className="cx-btn shrink-0">View VIP Club</Link>
             </div>
           </section>
-        )}
-
-        {/* VIP */}
-        <section className="cx-vip relative overflow-hidden rounded-3xl p-5 sm:p-8">
-          <div aria-hidden className="pointer-events-none absolute -right-10 -top-10 h-48 w-48 rounded-full bg-[#D9AC52]/20 blur-3xl" />
-          <div className="relative flex flex-col items-center justify-between gap-5 text-center sm:flex-row sm:text-left">
-            <div className="space-y-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#D9AC52]/15 px-3 py-1 text-xs font-black text-[#D9AC52]"><Crown size={13} />CricX VIP</span>
-              <h3 className="text-xl font-black text-white sm:text-3xl">Daily cashback on every bet</h3>
-              <p className="max-w-xl text-xs text-stone-300 sm:text-sm">Climb 10 VIP tiers for zero-fee withdrawals, a weekly cricket salary and a personal account manager.</p>
-            </div>
-            <Link href="/vip" className="cx-btn cx-primary shrink-0">
-              Join VIP club
-            </Link>
-          </div>
-        </section>
         </HomeLobby>
       </div>
 
       {activeMatchBetting && (
         <CricketBettingModal
-          match={cricketMatches.find((m) => m.id === activeMatchBetting.match.id) || activeMatchBetting.match}
-          initialMarket={activeMatchBetting.initialMarket}
-          initialTeam={activeMatchBetting.initialTeam}
-          initialOdds={activeMatchBetting.initialOdds}
+          match={cricketMatches.find((m): m is CricketMatch => m.id === activeMatchBetting.id && !!m.markets) ?? activeMatchBetting}
           onClose={() => setActiveMatchBetting(null)}
-          onBetPlaced={() => { void loadData(); }}
           onOpenHistory={() => setActiveMatchBetting(null)}
         />
       )}

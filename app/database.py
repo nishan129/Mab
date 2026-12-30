@@ -8,9 +8,10 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import declarative_base, sessionmaker, Session
+from sqlalchemy.orm import sessionmaker, Session
 
 from app.config import settings
+from app.model_base import Base
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +42,6 @@ def _log_query_duration(_conn, _cursor, _statement, _parameters, context, _execu
         logger.info("db.query duration_ms=%.1f", (time.perf_counter() - started_at) * 1000)
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-Base = declarative_base()
 
 
 def verify_database_ready() -> None:

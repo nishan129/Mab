@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { Modal } from '../layout/Modal';
 import { motion } from 'framer-motion';
 import { 
   X, 
@@ -44,6 +45,7 @@ export const CricketBetHistoryModal: React.FC<CricketBetHistoryModalProps> = ({ 
   }, [marketFilter, statusFilter]);
 
   return (
+    <Modal labelledBy="cricket-history-title" onDismiss={onClose}>
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/85 backdrop-blur-md p-0 sm:p-4 overflow-y-auto animate-in fade-in duration-200">
       <motion.div
         initial={{ y: 50, opacity: 0 }}
@@ -61,13 +63,15 @@ export const CricketBetHistoryModal: React.FC<CricketBetHistoryModalProps> = ({ 
               <span className="text-[10px] font-black tracking-widest text-[#bf913a] uppercase">
                 CRICX VERIFIED LEDGER
               </span>
-              <h3 className="text-lg font-black text-white">
+              <h2 id="cricket-history-title" className="text-lg font-black text-white">
                 My Cricket Predictions & Bet History
-              </h3>
+              </h2>
             </div>
           </div>
 
           <button
+            type="button"
+            aria-label="Close cricket bet history"
             onClick={onClose}
             className="w-9 h-9 rounded-full bg-[var(--casino-raised)] hover:bg-[var(--casino-raised)] text-gray-400 hover:text-white flex items-center justify-center transition-colors border border-[var(--casino-border)]"
           >
@@ -205,7 +209,7 @@ export const CricketBetHistoryModal: React.FC<CricketBetHistoryModalProps> = ({ 
         <div className="p-4 bg-[var(--casino-surface)] border-t border-[var(--casino-border)] flex items-center justify-between text-[11px] text-gray-400">
           <div className="flex items-center gap-1.5">
             <ShieldCheck className="w-3.5 h-3.5 text-[#bf913a]" />
-            <span>Certified Provably Fair RNG & Sportsbook Ledger</span>
+            <span>Cricket bet history</span>
           </div>
 
           <button
@@ -217,5 +221,6 @@ export const CricketBetHistoryModal: React.FC<CricketBetHistoryModalProps> = ({ 
         </div>
       </motion.div>
     </div>
+    </Modal>
   );
 };

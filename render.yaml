@@ -21,7 +21,8 @@ services:
         sync: false
       - key: MONITORING_TOKEN
         sync: false
-      - key: TURNSTILE_SECRET_KEY
+      # Match the frontend Firebase Web app so the API can verify signup tokens.
+      - key: FIREBASE_PROJECT_ID
         sync: false
       - key: BACKEND_CORS_ORIGINS
         sync: false
@@ -67,8 +68,6 @@ services:
       - key: SECRET_KEY
         sync: false
       - key: MONITORING_TOKEN
-        sync: false
-      - key: TURNSTILE_SECRET_KEY
         sync: false
       - key: BACKEND_CORS_ORIGINS
         sync: false
@@ -122,8 +121,6 @@ services:
         sync: false
       - key: SECRET_KEY
         sync: false
-      - key: TURNSTILE_SECRET_KEY
-        sync: false
       - key: BACKEND_CORS_ORIGINS
         sync: false
       - key: SENTRY_DSN
@@ -147,8 +144,6 @@ services:
       - key: REDIS_URL
         sync: false
       - key: SECRET_KEY
-        sync: false
-      - key: TURNSTILE_SECRET_KEY
         sync: false
       - key: BACKEND_CORS_ORIGINS
         sync: false
@@ -176,8 +171,6 @@ services:
         sync: false
       - key: SECRET_KEY
         sync: false
-      - key: TURNSTILE_SECRET_KEY
-        sync: false
       - key: BACKEND_CORS_ORIGINS
         sync: false
       - key: SENTRY_DSN
@@ -201,8 +194,6 @@ services:
       - key: REDIS_URL
         sync: false
       - key: SECRET_KEY
-        sync: false
-      - key: TURNSTILE_SECRET_KEY
         sync: false
       - key: BACKEND_CORS_ORIGINS
         sync: false
@@ -228,8 +219,6 @@ services:
         sync: false
       - key: SECRET_KEY
         sync: false
-      - key: TURNSTILE_SECRET_KEY
-        sync: false
       - key: BACKEND_CORS_ORIGINS
         sync: false
       - key: SENTRY_DSN
@@ -253,8 +242,6 @@ services:
       - key: REDIS_URL
         sync: false
       - key: SECRET_KEY
-        sync: false
-      - key: TURNSTILE_SECRET_KEY
         sync: false
       - key: BACKEND_CORS_ORIGINS
         sync: false
@@ -282,8 +269,6 @@ services:
         sync: false
       - key: SECRET_KEY
         sync: false
-      - key: TURNSTILE_SECRET_KEY
-        sync: false
       - key: SENTRY_DSN
         sync: false
 
@@ -305,8 +290,6 @@ services:
       - key: REDIS_URL
         sync: false
       - key: SECRET_KEY
-        sync: false
-      - key: TURNSTILE_SECRET_KEY
         sync: false
       - key: BACKEND_CORS_ORIGINS
         sync: false
@@ -331,8 +314,6 @@ services:
       - key: REDIS_URL
         sync: false
       - key: SECRET_KEY
-        sync: false
-      - key: TURNSTILE_SECRET_KEY
         sync: false
       - key: BACKEND_CORS_ORIGINS
         sync: false
@@ -454,8 +435,8 @@ envVarGroups:
         value: "true"
       - key: DB_POOL_RECYCLE
         value: "1800"
-      - key: CRICKET_WORKER_INTERVAL_SECONDS
-        value: "1800"
+      - key: CRICKET_DAILY_HIT_LIMIT
+        value: "100"
       - key: AUTH_COOKIE_SECURE
         value: "true"
       - key: PAYMENT_STUB_ENABLED

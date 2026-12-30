@@ -2,10 +2,10 @@ from starlette.testclient import TestClient
 from uuid import UUID
 
 
-def test_phone_registration_and_login(client: TestClient, firebase_signup):
+def test_phone_registration_and_login(client: TestClient, firebase_signup, signup_password):
     reg_payload = {
         "phone": "919876543210",
-        "pwd": "correct-horse-battery",
+        "pwd": signup_password,
         "isLogin": True,
         "age": 22,
         "state": "Maharashtra"
@@ -77,10 +77,10 @@ def test_google_login_is_disabled_without_oidc_verification(client: TestClient):
     assert not response.headers.get_list("set-cookie")
 
 
-def test_phone_login_errors_do_not_reveal_account_registration(client: TestClient, firebase_signup):
+def test_phone_login_errors_do_not_reveal_account_registration(client: TestClient, firebase_signup, signup_password):
     phone = "919811122233"
     client.post("/api/account/register", json=firebase_signup({
-        "phone": phone, "pwd": "S3curePassphrase", "age": 22,
+        "phone": phone, "pwd": signup_password, "age": 22,
     }))
     known = client.post("/api/account/phone/login", json={"phone": phone, "pwd": "wrong-password"}).json()
     unknown = client.post("/api/account/phone/login", json={"phone": "919800011122", "pwd": "wrong-password"}).json()
@@ -88,8 +88,8 @@ def test_phone_login_errors_do_not_reveal_account_registration(client: TestClien
         unknown["status"], unknown["messageCode"], unknown["message"])
 
 
-def test_login_refresh_and_logout_use_consistent_host_only_cookie_attributes(client: TestClient, firebase_signup):
-    payload = {"phone": "919800000123", "pwd": "correct-horse-battery", "age": 22, "isLogin": True}
+def test_login_refresh_and_logout_use_consistent_host_only_cookie_attributes(client: TestClient, firebase_signup, signup_password):
+    payload = {"phone": "919800000123", "pwd": signup_password, "age": 22, "isLogin": True}
     client.post("/api/account/register", json=firebase_signup({"phone": payload["phone"], "pwd": payload["pwd"], "age": payload["age"]}))
     login = client.post("/api/account/phone/login", json=payload)
     assert login.status_code == 200

@@ -2,7 +2,7 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 from sqlalchemy import Column, BigInteger, Numeric, Integer, DateTime, ForeignKey, Index, String, Text, UniqueConstraint, CheckConstraint, text
 from sqlalchemy.orm import relationship
-from app.database import Base
+from app.model_base import Base
 
 
 class Wallet(Base):

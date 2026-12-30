@@ -1,6 +1,4 @@
 import uuid
-import logging
-import httpx
 from fastapi import APIRouter, Depends, Request, Header, Response, HTTPException
 from fastapi.responses import JSONResponse
 from datetime import datetime, timezone
@@ -33,31 +31,6 @@ def _cookie_options(path: str) -> dict:
 
 router = APIRouter(prefix="/account", tags=["Authentication & Identity"])
 session_router = APIRouter(prefix="/auth", tags=["Authentication & Identity"])
-logger = logging.getLogger(__name__)
-
-
-def _require_turnstile(token: str | None, *, required: bool = False) -> None:
-    """Verify the browser challenge in production, or whenever SMS is enabled."""
-    if not required and (settings.TESTING or settings.ENVIRONMENT.lower() != "production"):
-        return
-    if not token:
-        raise AppException(status=403, message="Complete the security check and try again.",
-            message_code="ERR_TURNSTILE_REQUIRED")
-    try:
-        response = httpx.post(
-            "https://challenges.cloudflare.com/turnstile/v0/siteverify",
-            data={"secret": settings.TURNSTILE_SECRET_KEY, "response": token},
-            timeout=httpx.Timeout(4.0, connect=1.5),
-        )
-        response.raise_for_status()
-        verified = response.json()
-    except (httpx.HTTPError, ValueError):
-        logger.warning("turnstile verification service unavailable")
-        raise AppException(status=503, message="Security verification is temporarily unavailable.",
-            message_code="ERR_TURNSTILE_UNAVAILABLE") from None
-    if not isinstance(verified, dict) or verified.get("success") is not True:
-        raise AppException(status=403, message="Security check failed. Please try again.",
-            message_code="ERR_TURNSTILE_INVALID")
 
 
 def _set_auth_cookie(response: Response, auth_data, request: Request, db: Session) -> dict:
@@ -97,20 +70,18 @@ def phone_login(
     db: Session = Depends(get_db)
 ):
     reserve("auth-entry", client_ip(request), None)
-    _require_turnstile(req.turnstileToken)
     _auth_budget("login", request, None if req.loginType in {"guest", "google"} else req.phone)
     auth_data = AuthService.phone_login(db, req, client_ip=client_ip(request))
     return success_response(data=_set_auth_cookie(response, auth_data, request, db))
 
 
-@router.post("/register")
+@router.post("/register", name="phone_registration")
 def register(
     req: PhoneRegisterRequest,
     request: Request,
     db: Session = Depends(get_db),
 ):
     reserve("auth-entry", client_ip(request), None)
-    _require_turnstile(req.turnstileToken)
     _auth_budget("register", request, req.phone)
     verification = verify_signup_phone(req.firebaseIdToken.get_secret_value())
     result = AuthService.register_phone(db, req, verification, client_ip=client_ip(request))

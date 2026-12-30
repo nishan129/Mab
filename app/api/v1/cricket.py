@@ -142,9 +142,7 @@ def get_cricket_matches(
 @router.get("/matches/completed")
 def list_provider_matches(request: Request, db: Session = Depends(get_db)):
     tab = request.url.path.rstrip("/").rsplit("/", 1)[-1]
-    if settings.CRICKET_LOW_QUOTA_MODE:
-        return success_response(data=cricket_listings.stored_listings(db, tab))
-    return success_response(data=cricket_listings.listings.get(tab))
+    return success_response(data=cricket_listings.stored_listings(db, tab))
 
 
 @router.get("/demo/match")
@@ -268,7 +266,5 @@ def get_my_cricket_bets(
 
 @router.post("/sync")
 def sync_cricket_matches(current_admin: User = Depends(require_admin("cricket.sync")), db: Session = Depends(get_db)):
-    """Admin-only manual provider sync; scheduled deployments use the dedicated worker."""
-    result = CricketService.sync_live_matches(db)
-    result["providerConfigured"] = bool(settings.CRICKET_API_KEY.strip())
-    return success_response(data=result, message="Cricket provider snapshot refreshed")
+    """Compatibility endpoint reporting the worker snapshot without starting a fetch."""
+    return success_response(data=CricketService.provider_sync_status(db))

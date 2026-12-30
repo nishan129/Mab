@@ -82,7 +82,7 @@ function AgeGateBanner() {
         </div>
         <div className="space-y-1 text-xs min-w-0">
           <h4 className="font-black text-white flex items-center gap-1.5 text-xs sm:text-sm">
-            <span>Strictly 18+ & Fair Play Certification</span>
+            <span>18+ eligibility</span>
           </h4>
           <p className="text-gray-300 text-[11px] leading-relaxed">
             By entering CRICX Arena, you certify that you are at least 18 years of age and not accessing from restricted territories (Andhra Pradesh, Telangana, Assam, Nagaland, Sikkim, Odisha).

@@ -21,6 +21,7 @@ def get_user_vip_level(
     return success_response(data=detail.model_dump())
 
 
+@router.get("/getVipLevelConfig")
 @router.post("/getVipLevelConfig")
 def get_vip_level_config(db: Session = Depends(get_db)):
     configs = VipService.get_vip_config(db)

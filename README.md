@@ -21,6 +21,21 @@ switch and rollback steps. Render accepts `* * * * *` and serializes overlapping
 tick is recovered by the next tick's scan of every expired period.
 
 `ENABLE_BACKGROUND_CLOCK` defaults to `false`. Set it to `true` only when running the backend
-on a long-lived host that should run the lifespan lottery and cricket clocks. Serverless
+on a long-lived host that should run the lifespan lottery clock. Serverless
 deployments should leave it off and use the scheduled endpoint. No database migration is
 needed for this phase.
+
+## Cricket fixtures in local development
+
+Start the backend from the repository root using the backend virtual environment:
+
+```sh
+python run.py
+```
+
+In development and staging, the API starts the Cricket worker automatically when
+`CRICKETDATA_API_KEY` is set in the root `.env`. Apply the latest Alembic migration
+before starting the backend. The worker shares `CRICKET_DAILY_HIT_LIMIT` (100 by
+default) between the scoreboard and detailed match requests. The Arena's Live,
+Today and Tomorrow tabs read the saved scoreboard and detailed fixtures from
+PostgreSQL. Production runs the dedicated `python -m app.workers.cricket_worker` service.

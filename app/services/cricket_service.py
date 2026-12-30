@@ -8,10 +8,10 @@ from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
 from alembic.command import history
-import httpx
-from sqlalchemy import and_, desc, or_, select, text
+from sqlalchemy import and_, desc, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.config import settings
 from app.core.compliance_guard import ComplianceGuard
@@ -28,17 +28,12 @@ from app.services.cricket_live_mixin import CricketLiveMixin
 
 from app.services.cricket_exchange import (calculate as calculate_exchange_bet, calculate_exact,
     predict_match, prices as exchange_prices, cached_ratings_map, lay_from_back, settle as settle_bet, void_refund)
-from app.services.cricket_feed import CRICAPI_CURRENT_MATCHES, CRICAPI_MATCH_INFO, validate_response
+from app.services.cricket_feed import validate_response
 from app.services.cricket_live_mixin import CRICKET_LOCAL_TZ
 MAX_LAY_LIABILITY = Decimal(str(getattr(settings, "CRICKET_MAX_LIABILITY", 100000)))
 
 logger = logging.getLogger("cricket_service")
 PROVIDER_MATCH_PREFIX = "cric_api_"
-CRICAPI_FANTASY_ENDPOINTS = {
-    "squad": "https://api.cricapi.com/v1/match_squad",
-    "scorecard": "https://api.cricapi.com/v1/match_scorecard",
-    "points": "https://api.cricapi.com/v1/match_points",
-}
 MODEL_PRICE_TOLERANCE = 0.0011  # Model quotes are displayed to three decimal places.
 
 
@@ -332,16 +327,18 @@ class CricketService(CricketLiveMixin):
     # NOTE: _to_match_dict now comes from CricketLiveMixin (live-interval-aware staleness).
 
     @classmethod
-    def get_matches(cls, session: Session, category: Optional[str] = None) -> List[Dict[str, Any]]:
+    def get_matches(cls, session: Session, category: Optional[str] = None, *,
+                    include_outside_window: bool = False) -> List[Dict[str, Any]]:
         query = session.query(CricketMatch).filter(CricketMatch.id.like(f"{PROVIDER_MATCH_PREFIX}%"))
         requested = (category or "ALL").upper()
         # Use one set of boundaries even if the read spans midnight.
         window = cls._display_window_utc()
         window_start, window_end = window
-        query = query.filter(or_(
-            and_(CricketMatch.is_live.is_(True), CricketMatch.is_completed.is_not(True)),
-            and_(CricketMatch.scheduled_at >= window_start, CricketMatch.scheduled_at < window_end),
-        ))
+        if not include_outside_window:
+            query = query.filter(or_(
+                and_(CricketMatch.is_live.is_(True), CricketMatch.is_completed.is_not(True)),
+                and_(CricketMatch.scheduled_at >= window_start, CricketMatch.scheduled_at < window_end),
+            ))
         matches = query.all()
         ratings_map = cached_ratings_map(session)
 
@@ -362,16 +359,16 @@ class CricketService(CricketLiveMixin):
 
     @classmethod
     def get_match_by_id(cls, session: Session, match_id: str) -> Optional[Dict[str, Any]]:
-        match = session.query(CricketMatch).filter(
-            CricketMatch.id == match_id,
-            CricketMatch.id.like(f"{PROVIDER_MATCH_PREFIX}%"),
-        ).with_for_update().first()
-        if match:
-            cls._apply_prediction_prices(session, match)
-        if not match:
+        if not match_id.startswith(PROVIDER_MATCH_PREFIX):
             return None
+        match = session.get(CricketMatch, match_id, with_for_update=True)
+        if match is None:
+            return None
+        cls._apply_prediction_prices(session, match)
         response = cls._to_match_dict(match)
         if session.is_modified(match, include_collections=False):
+            # Persist quote changes without renewing the age of provider data.
+            flag_modified(match, "updated_at")
             session.commit()
         return response
 
@@ -639,85 +636,18 @@ class CricketService(CricketLiveMixin):
             })
         return {"bets": results, "total": total}
 
-    @staticmethod
-    def _fetch_fantasy_payload(endpoint: str, api_key: str, external_id: str) -> Any:
-        try:
-            response = httpx.get(CRICAPI_FANTASY_ENDPOINTS[endpoint],
-                                 params={"apikey": api_key, "offset": 0, "id": external_id}, timeout=15.0)
-            response.raise_for_status()
-            payload = response.json()
-        except (httpx.HTTPError, ValueError) as exc:
-            logger.warning("CricAPI fantasy %s request failed: %s", endpoint, type(exc).__name__)
-            raise AppException(status=503, message=f"CricketData fantasy {endpoint} is temporarily unavailable.", message_code="ERR_CRICKET_FANTASY_UNAVAILABLE") from exc
-        if not isinstance(payload, dict) or payload.get("status") != "success":
-            reason = " ".join(str(payload.get(k) or "") for k in ("reason", "message", "error")).casefold() if isinstance(payload, dict) else ""
-            logger.warning("CricAPI fantasy %s rejected request (response_keys=%s)", endpoint,
-                           sorted(str(key) for key in payload.keys()) if isinstance(payload, dict) else [])
-            if any(term in reason for term in ("limit", "quota", "credit", "hits")):
-                raise AppException(status=503, message="CricketData API quota is exhausted. Fantasy data is temporarily cached until quota resets.", message_code="ERR_CRICKET_PROVIDER_QUOTA")
-            if any(term in reason for term in ("paid", "subscription", "plan", "access")):
-                raise AppException(status=503, message="This CricketData fantasy endpoint requires an active paid fantasy subscription.", message_code="ERR_CRICKET_FANTASY_SUBSCRIPTION")
-            raise AppException(status=503, message=f"CricketData rejected the fantasy {endpoint} request.", message_code="ERR_CRICKET_FANTASY_PROVIDER_FAILURE")
-        data = payload.get("data")
-        if not isinstance(data, (dict, list)):
-            raise AppException(status=503, message=f"CricketData returned an invalid fantasy {endpoint} response.", message_code="ERR_CRICKET_FANTASY_RESPONSE")
-        return data
-
     @classmethod
     def get_fantasy_data(cls, session: Session, match_id: str) -> Dict[str, Any]:
-        match = session.execute(select(CricketMatch).where(CricketMatch.id == match_id,
-            CricketMatch.id.like(f"{PROVIDER_MATCH_PREFIX}%"))).scalars().first()
-        if not match:
+        match = session.get(CricketMatch, match_id)
+        if not match or not match.id.startswith(PROVIDER_MATCH_PREFIX):
             raise BadRequestException("Cricket match not found")
         if not match.fantasy_enabled:
             raise BadRequestException("CricketData has not enabled fantasy data for this match")
-        api_key = settings.CRICKET_API_KEY.strip()
-        if not api_key:
-            raise AppException(status=503, message="Live fantasy cricket data is not configured. Set CRICKET_API_KEY on the backend.", message_code="ERR_CRICKET_PROVIDER_UNCONFIGURED")
 
-        # Avoid multiple app workers spending provider quota on the same refresh.
-        if session.bind is not None and session.bind.dialect.name == "postgresql":
-            session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                            {"lock_key": f"cricket-fantasy:{match.id}"})
-        snapshot = session.execute(select(CricketFantasySnapshot).where(
-            CricketFantasySnapshot.match_id == match.id).with_for_update()).scalars().first()
-        now = datetime.utcnow()
-        is_new_snapshot = snapshot is None
+        snapshot = session.get(CricketFantasySnapshot, match.id)
         if snapshot is None:
-            snapshot = CricketFantasySnapshot(match_id=match.id, updated_at=now)
-            session.add(snapshot)
-            session.flush()
-
-        ttl = max(300, settings.CRICKET_FANTASY_CACHE_SECONDS)
-        if not is_new_snapshot and snapshot.updated_at and (now - snapshot.updated_at).total_seconds() < ttl:
-            return cls._fantasy_snapshot_response(snapshot, match)
-        errors: Dict[str, str] = {}
-        for key, data_field, time_field in (
-            ("squad", "squad_data", "squad_synced_at"),
-            ("scorecard", "scorecard_data", "scorecard_synced_at"),
-            ("points", "points_data", "points_synced_at"),
-        ):
-            synced_at = getattr(snapshot, time_field)
-            if synced_at and (now - synced_at).total_seconds() < ttl:
-                continue
-            try:
-                provider_data = cls._fetch_fantasy_payload(key, api_key, match.external_id)
-            except AppException as exc:
-                errors[key] = exc.message
-                if exc.message_code in {"ERR_CRICKET_PROVIDER_QUOTA", "ERR_CRICKET_FANTASY_SUBSCRIPTION"}:
-                    break
-                continue
-            # Only successful, structurally valid provider data replaces the last good snapshot.
-            setattr(snapshot, data_field, json.dumps(provider_data, ensure_ascii=False, separators=(",", ":")))
-            setattr(snapshot, time_field, now)
-        snapshot.last_errors = json.dumps(errors, ensure_ascii=False, separators=(",", ":")) if errors else None
-        snapshot.updated_at = now
-        session.commit()
-        session.refresh(snapshot)
-        result = cls._fantasy_snapshot_response(snapshot, match)
-        result["errors"] = errors
-        result["nextRefreshAt"] = (now + timedelta(seconds=ttl)).isoformat()
-        return result
+            snapshot = CricketFantasySnapshot(match_id=match.id)
+        return cls._fantasy_snapshot_response(snapshot, match)
 
     @staticmethod
     def _fantasy_snapshot_response(snapshot: CricketFantasySnapshot, match: CricketMatch) -> Dict[str, Any]:
@@ -779,6 +709,3 @@ class CricketService(CricketLiveMixin):
             return False
         start, end = window or cls._display_window_utc()
         return start <= scheduled_at < end
-
-    # NOTE: sync_live_matches now comes from CricketLiveMixin (adaptive polling, quota guard,
-    # capped match_info refresh). Call it exactly as before: CricketService.sync_live_matches(session).

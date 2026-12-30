@@ -1,7 +1,7 @@
 from datetime import datetime
 from sqlalchemy import Column, BigInteger, Integer, Numeric, DateTime, ForeignKey
 from sqlalchemy.orm import relationship
-from app.database import Base
+from app.model_base import Base
 
 
 class VipLevel(Base):

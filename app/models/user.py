@@ -1,7 +1,7 @@
 from datetime import datetime
 from sqlalchemy import Column, Integer, BigInteger, String, Boolean, DateTime, ForeignKey, Index, UniqueConstraint, Uuid
 from sqlalchemy.orm import relationship
-from app.database import Base
+from app.model_base import Base
 from app.core.user_ids import new_user_id
 
 

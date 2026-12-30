@@ -6,8 +6,8 @@ import confetti from 'canvas-confetti';
 import { useAuth } from '../context/AuthContext';
 import { authService } from '../services/authService';
 import { walletService } from '../services/walletService';
+import { ProfileAvatar } from '../components/layout/ProfileAvatar';
 import { 
-  User, 
   Wallet, 
   Coins, 
   Crown, 
@@ -66,9 +66,7 @@ export const DashboardPage: React.FC = () => {
         <div className="bg-[var(--casino-raised)] border border-[var(--casino-border)] rounded-3xl p-6 sm:p-8 shadow-xl flex flex-col sm:flex-row items-center justify-between gap-6">
           <div className="flex min-w-0 flex-col sm:flex-row items-center gap-4 text-center sm:text-left">
             <div className="relative">
-              <div className="w-20 h-20 rounded-full bg-gradient-to-tr from-amber-600 to-amber-600 flex items-center justify-center font-black text-2xl text-white shadow-xl">
-                {user?.nickName ? user.nickName.charAt(0).toUpperCase() : 'P'}
-              </div>
+              <ProfileAvatar size={80} className="shadow-xl" />
               <div className="absolute -bottom-1 -right-1 bg-amber-500 text-black text-[10px] font-black px-2 py-0.5 rounded-full border-2 border-[var(--casino-border)] flex items-center gap-0.5">
                 <Crown className="w-3 h-3 fill-black" />
                 VIP {wallet?.vip?.vipLevel ?? 0}

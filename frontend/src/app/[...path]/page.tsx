@@ -1,4 +1,4 @@
-import { redirect } from 'next/navigation';
+import { notFound, redirect } from 'next/navigation';
 
 const routeNames: Record<string, string> = {
   "cricket": "cricket",
@@ -38,7 +38,7 @@ export default async function LegacyPath({ params, searchParams }: {
   const { path } = await params;
   const name = path[0].toLowerCase();
   const route = path.length === 1 && Object.hasOwn(routeNames, name) ? routeNames[name] : undefined;
-  if (!route) redirect('/');
+  if (!route) notFound();
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(await searchParams)) {
     for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value]) query.append(key, item);

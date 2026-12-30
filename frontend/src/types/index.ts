@@ -143,6 +143,7 @@ export interface FinancialOrder {
   channel?: string;
   utr?: string;
   transactionId?: string;
+  requiresReference?: boolean;
   confirmedAt?: string;
   utrSubmittedAt?: string;
   speedup?: boolean;
@@ -228,6 +229,7 @@ export interface CricketMatch {
   stadium: string;
   stadiumImage: string;
   startTime: string;
+  scheduledAt?: string | null;
   home: CricketTeam;
   away: CricketTeam;
   liveSummary?: string;

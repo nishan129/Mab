@@ -9,7 +9,6 @@ export const authService = {
     pwd: string;
     age: number;
     referrer?: string;
-    turnstileToken?: string;
   }): Promise<{ userId: number; signupUserId: string; mobile: string }> {
     return api.post('/api/account/register', params);
   },

@@ -1,12 +1,10 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from decimal import Decimal
-import secrets
 from threading import Barrier
 from uuid import uuid4
 
 from fastapi import HTTPException
-import httpx
 import pytest
 from sqlalchemy import func, select
 from sqlalchemy.orm import sessionmaker
@@ -48,14 +46,7 @@ def sms(monkeypatch):
     monkeypatch.setattr(settings, "SMS_OTP_ENABLED", True)
     provider = FakeSmsProvider()
     monkeypatch.setattr(sms_verification, "get_sms_provider", lambda: provider)
-    challenge = secrets.token_urlsafe(24)
-
-    def local_turnstile(url, *, data, **kwargs):
-        return httpx.Response(200, json={"success": secrets.compare_digest(data["response"], challenge)},
-                              request=httpx.Request("POST", url))
-
-    monkeypatch.setattr("app.api.v1.auth.httpx.post", local_turnstile)
-    return provider, challenge
+    return provider
 
 
 def test_sms_and_rewards_are_disabled_by_default(client, db_session, monkeypatch):
@@ -94,7 +85,7 @@ def test_sms_send_and_verify_share_limits_across_phones_or_ips(db_session, sms, 
 
 
 def test_concurrent_otp_consumption_accepts_only_one_request(db_session, sms):
-    provider, _ = sms
+    provider = sms
     phone, ip = "12025550110", "192.0.2.1"
     login = sms_verification.LOGIN_SCOPE
     sms_verification.send_code(db_session, phone, login, ip)

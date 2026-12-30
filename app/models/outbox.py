@@ -2,7 +2,7 @@ from datetime import datetime
 
 from sqlalchemy import CheckConstraint, Column, DateTime, Index, Integer, JSON, String, UniqueConstraint
 
-from app.database import Base
+from app.model_base import Base
 
 
 class OutboxEvent(Base):

@@ -104,7 +104,7 @@ export const ResponsibleGamblingPage: React.FC = () => {
             </h2>
           </div>
           <p className="text-xs text-gray-400">
-            Strictly 18+ licensed platform. We provide financial safeguards and voluntary self-exclusion tools.
+            For adults 18 and older. Set account limits or take a break with voluntary self-exclusion.
           </p>
         </div>
 
@@ -142,8 +142,8 @@ export const ResponsibleGamblingPage: React.FC = () => {
 
           <form onSubmit={handleSaveLimits} className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
             <div>
-              <label className="text-xs font-bold text-gray-300 block mb-1">Daily Deposit Ceiling (₹)</label>
-              <input
+              <label htmlFor="daily-deposit-limit" className="text-xs font-bold text-gray-300 block mb-1">Daily Deposit Ceiling (₹)</label>
+              <input id="daily-deposit-limit"
                 type="number"
                 value={dailyDeposit}
                 onChange={(e) => setDailyDeposit(e.target.value)}
@@ -152,8 +152,8 @@ export const ResponsibleGamblingPage: React.FC = () => {
             </div>
 
             <div>
-              <label className="text-xs font-bold text-gray-300 block mb-1">Weekly Deposit Ceiling (₹)</label>
-              <input
+              <label htmlFor="weekly-deposit-limit" className="text-xs font-bold text-gray-300 block mb-1">Weekly Deposit Ceiling (₹)</label>
+              <input id="weekly-deposit-limit"
                 type="number"
                 value={weeklyDeposit}
                 onChange={(e) => setWeeklyDeposit(e.target.value)}
@@ -162,8 +162,8 @@ export const ResponsibleGamblingPage: React.FC = () => {
             </div>
 
             <div>
-              <label className="text-xs font-bold text-gray-300 block mb-1">Monthly Deposit Ceiling (₹)</label>
-              <input
+              <label htmlFor="monthly-deposit-limit" className="text-xs font-bold text-gray-300 block mb-1">Monthly Deposit Ceiling (₹)</label>
+              <input id="monthly-deposit-limit"
                 type="number"
                 value={monthlyDeposit}
                 onChange={(e) => setMonthlyDeposit(e.target.value)}
@@ -172,8 +172,8 @@ export const ResponsibleGamblingPage: React.FC = () => {
             </div>
 
             <div>
-              <label className="text-xs font-bold text-gray-300 block mb-1">Daily Loss Stop Limit (₹)</label>
-              <input
+              <label htmlFor="daily-loss-limit" className="text-xs font-bold text-gray-300 block mb-1">Daily Loss Stop Limit (₹)</label>
+              <input id="daily-loss-limit"
                 type="number"
                 value={dailyLoss}
                 onChange={(e) => setDailyLoss(e.target.value)}
@@ -206,7 +206,7 @@ export const ResponsibleGamblingPage: React.FC = () => {
           </div>
 
           {exclusionSuccess && (
-            <div className="p-3 bg-amber-500/15 border border-amber-500/30 rounded-2xl flex items-center gap-2 text-amber-300 text-xs font-semibold">
+            <div role="status" className="p-3 bg-amber-500/15 border border-amber-500/30 rounded-2xl flex items-center gap-2 text-amber-300 text-xs font-semibold">
               <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
               <span>{exclusionSuccess}</span>
             </div>
@@ -214,8 +214,8 @@ export const ResponsibleGamblingPage: React.FC = () => {
 
           <div className="space-y-3 pt-2">
             <div>
-              <label className="text-xs font-bold text-gray-300 block mb-1.5">Select Cooling-Off Duration</label>
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+              <p id="cooling-off-duration" className="text-xs font-bold text-gray-300 block mb-1.5">Select Cooling-Off Duration</p>
+              <div role="group" aria-labelledby="cooling-off-duration" className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                 {[
                   { label: '24 Hours', days: 1 },
                   { label: '7 Days', days: 7 },
@@ -226,6 +226,7 @@ export const ResponsibleGamblingPage: React.FC = () => {
                   <button
                     key={idx}
                     type="button"
+                    aria-pressed={exclusionDays === item.days}
                     onClick={() => setExclusionDays(item.days)}
                     className={`py-2 px-3 rounded-xl text-xs font-black transition-all ${
                       exclusionDays === item.days
@@ -240,8 +241,8 @@ export const ResponsibleGamblingPage: React.FC = () => {
             </div>
 
             <div>
-              <label className="text-xs font-bold text-gray-300 block mb-1">Reason for Exclusion (Optional)</label>
-              <input
+              <label htmlFor="exclusion-reason" className="text-xs font-bold text-gray-300 block mb-1">Reason for Exclusion (Optional)</label>
+              <input id="exclusion-reason"
                 type="text"
                 value={exclusionReason}
                 onChange={(e) => setExclusionReason(e.target.value)}
@@ -273,13 +274,14 @@ export const ResponsibleGamblingPage: React.FC = () => {
             </p>
           </div>
 
-          <div className="flex gap-2">
-            <input
+          <label htmlFor="residential-state" className="block text-xs font-bold text-gray-300">State of residence</label>
+          <div className="flex flex-wrap gap-2">
+            <input id="residential-state"
               type="text"
               value={checkState}
               onChange={(e) => setCheckState(e.target.value)}
               placeholder="Enter Indian State (e.g. Telangana, Maharashtra)"
-              className="flex-1 bg-[var(--casino-surface)] border border-[var(--casino-border)] rounded-xl px-3 py-2 text-xs text-white font-bold focus:outline-none focus:border-amber-500"
+              className="min-w-0 flex-1 bg-[var(--casino-surface)] border border-[var(--casino-border)] rounded-xl px-3 py-2 text-xs text-white font-bold focus:outline-none focus:border-amber-500"
             />
             <button
               onClick={handleCheckJurisdiction}
@@ -290,14 +292,14 @@ export const ResponsibleGamblingPage: React.FC = () => {
           </div>
 
           {jurisdictionResult && (
-            <div className="p-3 bg-emerald-500/15 border border-emerald-500/30 rounded-xl text-emerald-300 text-xs font-semibold flex items-center gap-2">
+            <div role="status" className="p-3 bg-emerald-500/15 border border-emerald-500/30 rounded-xl text-emerald-300 text-xs font-semibold flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
               <span>{jurisdictionResult}</span>
             </div>
           )}
 
           {jurisdictionError && (
-            <div className="p-3 bg-rose-500/15 border border-rose-500/30 rounded-xl text-rose-300 text-xs font-semibold flex items-center gap-2">
+            <div role="alert" className="p-3 bg-rose-500/15 border border-rose-500/30 rounded-xl text-rose-300 text-xs font-semibold flex items-center gap-2">
               <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
               <span>{jurisdictionError}</span>
             </div>

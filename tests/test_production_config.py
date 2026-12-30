@@ -1,5 +1,8 @@
 from pathlib import Path
+import os
 import re
+import subprocess
+import sys
 
 import pytest
 from pydantic import SecretStr, ValidationError
@@ -14,7 +17,7 @@ def _production_settings(**overrides):
         "DATABASE_URL": "postgresql+psycopg://sat@db.example.net:5432/sat?sslmode=verify-full&gssencmode=disable",
         "SECRET_KEY": "a-strong-production-secret-with-more-than-32-characters",
         "MONITORING_TOKEN": "unit-test-monitoring-token-unique-1234567890",
-        "TURNSTILE_SECRET_KEY": "configured-test-turnstile-secret",
+        "FIREBASE_PROJECT_ID": "sat-signup-test",
         "REDIS_URL": "rediss://redis.example.net:6379/0",
         "DATA_ENCRYPTION_KEYS": {"primary": "dedicated-data-encryption-test-material-123456"},
         "DATA_ENCRYPTION_ACTIVE_KEY_ID": "primary",
@@ -49,6 +52,28 @@ def test_production_migration_job_accepts_only_migration_dsn():
     settings = _production_migration_settings()
     assert settings.DATABASE_URL is None
     assert settings.require_migration_database_url().startswith("postgresql+psycopg://migrator@")
+
+
+def test_alembic_loads_migration_metadata_without_runtime_credentials(tmp_path):
+    repo = Path(__file__).resolve().parents[1]
+    env = {
+        key: value for key, value in os.environ.items()
+        if key.upper() not in {"DATABASE_URL", "SECRET_KEY"}
+    }
+    env.update({
+        "ENVIRONMENT": "production",
+        "MIGRATION_MODE": "true",
+        "MIGRATION_DATABASE_URL": (
+            "postgresql+psycopg://sat_migrator@db.example.net/sat?sslmode=verify-full&gssencmode=disable"
+        ),
+    })
+    result = subprocess.run(
+        [sys.executable, "-m", "alembic", "-c", str(repo / "alembic.ini"),
+         "upgrade", "57bc91df241a:ea71ec9a5d40", "--sql"],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "ALTER TABLE cricket_provider_sync_state ADD COLUMN current_offset" in result.stdout
 
 
 def test_production_migration_job_requires_migration_dsn_and_tls():
@@ -100,7 +125,7 @@ def test_production_requires_database_and_secret_settings(field):
     {"DATABASE_URL": "postgresql+psycopg://sat:pw@localhost:5432/sat"},
     {"SECRET_KEY": "REPLACE_WITH_A_RANDOM_SECRET_KEY"},
     {"SECRET_KEY": "tiny"},
-    {"TURNSTILE_SECRET_KEY": "0x4AAAAAAAbcDeF123456789"},
+    {"FIREBASE_PROJECT_ID": ""},
     {"REDIS_URL": "redis://localhost:6379/0"},
     {"BACKEND_CORS_ORIGINS": ["http://app.example.com"]},
     {"BACKEND_CORS_ORIGINS": ["*"]},

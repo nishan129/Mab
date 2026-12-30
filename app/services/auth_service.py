@@ -243,7 +243,7 @@ class AuthService:
                        client_ip: str = "127.0.0.1") -> Dict[str, Any]:
         phone = verification.phone
         if req.phone != f"+{phone}":
-            raise BadRequestException("Verify the same mobile number you entered.")
+            raise BadRequestException("Verify the same mobile number you entered.", message_code="ERR_SIGNUP_PHONE_MISMATCH")
         compliance_guard.verify_age(datetime.utcnow().year - req.age)
 
         aliases = {phone, f"+{phone}"}

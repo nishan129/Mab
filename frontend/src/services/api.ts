@@ -1,6 +1,13 @@
 import { ApiResponse } from '../types';
 import { resolveApiUrl } from './endpointConfig';
 
+export class SessionExpiredError extends Error {
+  constructor(message = 'Session expired. Please log in again.') {
+    super(message);
+    this.name = 'SessionExpiredError';
+  }
+}
+
 class ApiClient {
   private refreshInFlight: Promise<boolean> | null = null;
   private authGeneration = 0;
@@ -41,7 +48,7 @@ class ApiClient {
         if (refreshed) return this.execute<T>(endpoint, options, false);
       }
       this.expireSession();
-      throw new Error('Session expired. Please log in again.');
+      throw new SessionExpiredError();
     }
     if (response.status === 304) {
       console.info(`[api.timing] ${options.method || 'GET'} ${endpoint} http_status=304 duration_ms=${(performance.now() - startedAt).toFixed(1)}`);
@@ -78,7 +85,7 @@ class ApiClient {
     // Check application level status codes
     if (data.status === 2) {
       this.expireSession();
-      throw new Error(data.message || 'Session expired. Please log in again.');
+      throw new SessionExpiredError(data.message || undefined);
     }
 
     if (data.status === 8) {

@@ -81,7 +81,6 @@ class Settings(BaseSettings):
         default_factory=lambda: ["aviator", "aviator_wallet_repair", "cricket", "lottery", "outbox"]
     )
     LOTTERY_WORKER_INTERVAL_SECONDS: float = 1.0
-    CRICKET_WORKER_INTERVAL_SECONDS: int = 1800
 
     @field_validator("AVIATOR_ENGINE_MODE", mode="before")
     @classmethod
@@ -111,7 +110,6 @@ class Settings(BaseSettings):
     ]
     
     # Risk & Regulatory Compliance
-    TURNSTILE_SECRET_KEY: str = "0x4AAAAAAABcDeF123456789"
     DEFAULT_COUNTRY_CODE: str = "91"
     MIN_AGE_REQUIREMENT: int = 18
     RESTRICTED_INDIAN_STATES: List[str] = [
@@ -129,19 +127,19 @@ class Settings(BaseSettings):
 
     # Keep provider usage inside a 100-unit/day plan by default. Raise via env for
     # subscriptions with a larger quota.
-    CRICKET_SYNC_INTERVAL_SECONDS: int = 1800
+    CRICKET_DAILY_HIT_LIMIT: int = Field(100, ge=1)
+    # These affect exchange quote freshness only. The worker uses the daily cap.
     CRICKET_LIVE_SYNC_INTERVAL_SECONDS: int = Field(15, ge=5)
-    CRICKET_MAX_DISCOVERY_PAGES: int = Field(10, ge=1)
-    CRICKET_MAX_DETAIL_LOOKUPS: int = Field(5, ge=0)
-    CRICKET_DAILY_HIT_LIMIT: int = Field(1000, ge=1)
-    CRICKET_QUOTA_RESERVE: int = Field(5, ge=0)
     CRICKET_LOW_QUOTA_MODE: bool = False
-    CRICKET_SCORE_POLL_SECONDS: int = Field(45, ge=15, le=50)
     CRICKET_FANTASY_CACHE_SECONDS: int = 7200
     CRICKET_SSE_REDIS_ENABLED: bool = False
     CRICKET_SSE_MAX_CONNECTIONS_PER_PROCESS: int = 1000
     CRICKET_SSE_CLIENT_QUEUE_SIZE: int = 200
     CRICKET_SSE_PUBLISH_QUEUE_SIZE: int = 1000
+
+    @property
+    def cricket_fetch_interval_seconds(self) -> float:
+        return 86_400 / self.CRICKET_DAILY_HIT_LIMIT
     API_WEBSOCKET_ROUTES_ENABLED: bool = True
     WS_ALLOWED_ORIGINS: List[str] = []
     WS_MAX_CONNECTIONS_PER_PROCESS: int = 2000
@@ -296,14 +294,6 @@ class Settings(BaseSettings):
         insecure_secrets = {"secret", "changeme", "change-me", "password", "replace_with_a_random_secret_key"}
         if len(secret_key) < 32 or secret_key.lower() in insecure_secrets:
             raise ValueError("SECRET_KEY must be a strong, non-default secret in production")
-        turnstile_secret = self.TURNSTILE_SECRET_KEY.strip()
-        if turnstile_secret in {
-            "",
-            "0x4AAAAAAABcDeF123456789",
-            "0x4AAAAAAAbcDeF123456789",
-            "1x0000000000000000000000000000000AA",
-        }:
-            raise ValueError("TURNSTILE_SECRET_KEY must be explicitly configured in production")
 
         self._validate_production_postgresql_url(self.DATABASE_URL, "DATABASE_URL")
         if self.DB_ECHO:

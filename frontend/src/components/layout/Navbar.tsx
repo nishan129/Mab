@@ -1,13 +1,13 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import { ActiveLink } from './ActiveLink';
+import { ProfileAvatar } from './ProfileAvatar';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '../../context/AuthContext';
 import { 
   Wallet as WalletIcon, 
   PlusCircle, 
   Crown, 
-  User as UserIcon, 
   LogOut, 
   History, 
   ShieldCheck, 
@@ -116,11 +116,11 @@ export const Navbar: React.FC = () => {
                 <div className="relative">
                   <button
                     onClick={() => setDropdownOpen(!dropdownOpen)}
+                    aria-label="Profile menu"
+                    aria-expanded={dropdownOpen}
                     className="flex items-center gap-1 p-0.5 rounded-full bg-[var(--casino-raised)] border border-[var(--casino-border)] hover:border-[#D9AC52]/40 transition-colors"
                   >
-                    <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-gradient-to-tr from-amber-600 to-amber-600 flex items-center justify-center text-xs font-black text-white overflow-hidden shadow">
-                      {user?.nickName ? user.nickName.charAt(0).toUpperCase() : <UserIcon className="w-3.5 h-3.5" />}
-                    </div>
+                    <ProfileAvatar size={28} className="sm:w-8 sm:h-8 shadow" />
                   </button>
 
                   {dropdownOpen && (
@@ -137,7 +137,7 @@ export const Navbar: React.FC = () => {
                       </div>
 
                       <Link href="/dashboard" className="flex items-center gap-2.5 px-4 py-2 text-gray-200 hover:bg-[var(--casino-raised)]">
-                        <UserIcon className="w-3.5 h-3.5 text-amber-400" />
+                        <ProfileAvatar size={14} />
                         <span>My Profile & Vault</span>
                       </Link>
 

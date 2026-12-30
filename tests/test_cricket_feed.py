@@ -1,39 +1,26 @@
-"""CricketData sync against local Postgres with the provider HTTP boundary simulated."""
-import logging
+"""Cricket fetch schedule, quota, and persistence regressions."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 
 import httpx
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
+from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models.cricket import CricketMatch
-from app.services import cricket_live_mixin, cricket_service
+from app.models.cricket import CricketMatch, CricketProviderSyncState
+from app.services import cricket_exchange_service, cricket_listings, cricket_live_mixin, cricket_service
+from app.services.cricket_feed import CRICAPI_CURRENT_MATCHES, CRICAPI_SCORE
 from app.services.cricket_service import CricketService
 
 
-def game(key, **fields):
-    return {
-        "id": key, "dateTimeGMT": "2026-12-15T09:00:00", "matchStarted": True,
-        "matchEnded": False, "matchType": "t20", "teams": ["India", "Australia"],
-        "teamInfo": [{"name": "India", "shortname": "IND"}, {"name": "Australia", "shortname": "AUS"}],
-        "status": "India batting", **fields,
-    }
-
-
-def page(items, *, offset=0, total=None, used=1, limit=100000):
-    return {"status": "success", "data": items, "info": {
-        "offsetRows": offset, "totalRows": len(items) if total is None else total,
-        "hitsToday": used, "hitsLimit": limit, "credits": 0,
-    }}
-
-
 @pytest.fixture
-def feed(monkeypatch, db_session):
+def feed_clock(monkeypatch):
     class Clock(datetime):
-        instant = datetime(2026, 12, 15, 9, 0, tzinfo=timezone.utc)
+        instant = datetime(2026, 12, 27, 8, tzinfo=timezone.utc)
 
         @classmethod
         def now(cls, tz=None):
@@ -41,295 +28,140 @@ def feed(monkeypatch, db_session):
 
         @classmethod
         def utcnow(cls):
-            return cls.now()
+            return cls.instant.replace(tzinfo=None)
 
-    class Feed:
-        calls = []
-        pages = {}
-        details = {}
-        scoreboard = []
-
-        def get(self, url, params):
-            endpoint = url.rsplit("/", 1)[-1]
-            key = params.get("offset", params.get("id"))
-            self.calls.append((endpoint, key))
-            if endpoint == "cricScore":
-                return page(self.scoreboard, used=len(self.calls), limit=100)
-            if endpoint == "currentMatches":
-                result = self.pages[key]
-            else:
-                assert endpoint == "match_info"
-                result = self.details.get(key, {"status": "failure", "reason": "unavailable"})
-            if isinstance(result, Exception):
-                raise result
-            return result
-
-        def run(self, seconds=0):
-            Clock.instant += timedelta(seconds=seconds)
-            db_session.expire_all()
-            return CricketService.sync_live_matches(db_session)
-
-    fake = Feed()
-    monkeypatch.setattr(settings, "CRICKET_LOW_QUOTA_MODE", False)
-    monkeypatch.setattr(settings, "CRICKET_API_KEY", "local-fixture-only")
-    monkeypatch.setattr(settings, "CRICKET_SYNC_INTERVAL_SECONDS", 1800)
-    monkeypatch.setattr(settings, "CRICKET_LIVE_SYNC_INTERVAL_SECONDS", 15)
-    monkeypatch.setattr(settings, "CRICKET_MAX_DETAIL_LOOKUPS", 5)
-    monkeypatch.setattr(settings, "CRICKET_MAX_DISCOVERY_PAGES", 10)
-    monkeypatch.setattr(settings, "CRICKET_QUOTA_RESERVE", 50)
-    monkeypatch.setattr(cricket_service, "datetime", Clock)
     monkeypatch.setattr(cricket_live_mixin, "datetime", Clock)
-    monkeypatch.setattr(CricketService, "_provider_get", staticmethod(fake.get))
-    return fake
+    monkeypatch.setattr(cricket_service, "datetime", Clock)
+    monkeypatch.setattr(settings, "CRICKET_API_KEY", "fixture-key")
+    monkeypatch.setattr(settings, "CRICKET_DAILY_HIT_LIMIT", 100)
+    return Clock
 
 
-def test_all_pages_consumed_once_and_quota_logged(feed, db_session, caplog):
-    caplog.set_level(logging.INFO, logger="cricket_service")
-    feed.pages = {0: page([game(str(i)) for i in range(25)], total=26),
-                  25: page([game("last")], offset=25, total=26, used=2)}
-    result = feed.run()
-    assert feed.calls == [("currentMatches", 0), ("currentMatches", 25)]
-    assert result["feedComplete"] and result["syncedCount"] == 26
-    assert db_session.get(CricketMatch, "cric_api_last").is_live
-    assert result["providerInfo"]["hitsToday"] == 2
-    assert all(field in caplog.text for field in ("hitsToday=2", "hitsLimit=100000", "credits=0"))
-    assert "local-fixture-only" not in caplog.text
+def fixture(status="Scheduled"):
+    return {
+        "id": "fixture", "dateTimeGMT": "2026-12-27T10:00:00Z", "status": status,
+        "teams": ["India", "Australia"], "matchStarted": status != "Scheduled",
+        "matchEnded": False,
+    }
 
 
-def test_missing_team_info_uses_names_and_preserves_selection_codes(feed, db_session):
-    feed.pages[0] = page([game("new", teamInfo=None), game("existing")])
-    feed.run()
-    match = db_session.get(CricketMatch, "cric_api_new")
-    assert match and (match.home_name, match.away_name) == ("India", "Australia")
-    codes = match.home_code, match.away_code
-    feed.pages[0] = page([game("new"), game("existing", teamInfo=[], matchEnded=True, matchWinner="India")])
-    feed.run(1801)
-    db_session.refresh(match)
-    assert (match.home_code, match.away_code) == codes
-    existing = db_session.get(CricketMatch, "cric_api_existing")
-    assert existing.home_code == existing.match_winner == "IND"
-
-
-def test_only_repeated_complete_misses_mark_stale_and_reappearance_resets(feed, db_session):
-    feed.pages[0] = page([game("live")])
-    feed.run()
-    feed.pages[0] = page([])
-    feed.run(1801)
-    row = db_session.get(CricketMatch, "cric_api_live")
-    assert row.category == "LIVE" and row.status_text == "India batting"
-    feed.pages[0] = page([game("live")])
-    feed.run(1801)
-    feed.pages[0] = page([])
-    feed.run(1801)
-    assert row.category == "LIVE"
-    feed.run(1801)
-    assert row.category == "STALE" and row.is_live and not row.is_completed
-    assert row.match_winner is None and row.status_text == "India batting"
-    assert CricketService.get_matches(db_session, "LIVE")[0]["id"] == row.id
-
-
-@pytest.mark.parametrize("fault", ["timeout", "duplicate", "bad_offset", "no_total", "unusable_team"])
-def test_partial_feed_never_counts_a_miss(feed, db_session, caplog, fault):
-    feed.pages[0] = page([game("live")])
-    feed.run()
-    feed.pages = {0: page([game("first")], total=2), 1: {
-        "timeout": httpx.ReadTimeout("redact local-fixture-only"),
-        "duplicate": page([game("first")], offset=1, total=2),
-        "bad_offset": page([game("other")], offset=0, total=2),
-        "no_total": {"status": "success", "data": [game("other")]},
-        "unusable_team": page([game("broken", teamInfo=None, teams=[])], offset=1, total=2),
-    }[fault]}
-    for _ in range(2):
-        result = feed.run(1801)
-        assert db_session.get(CricketMatch, "cric_api_live").category == "LIVE"
-        assert result["feedComplete"] is False
-        assert db_session.get(CricketMatch, "cric_api_first") is not None
-    assert "local-fixture-only" not in caplog.text
-    assert "incomplete" in caplog.text.lower()
-
-
-def test_live_refresh_does_not_fetch_fixture_pages_or_miss_other_matches(feed, db_session):
-    feed.pages[0] = page([game("live"), game("later", matchStarted=False, dateTimeGMT="2026-12-16T09:00:00")])
-    feed.run()
-    feed.details["live"] = {"status": "success", "data": game(
-        "live", score=[{"inning": "India Inning 1", "r": 121, "w": 3, "o": 16}])}
-    result = feed.run(16)
-    assert feed.calls == [("currentMatches", 0), ("match_info", "live")]
-    assert result["matches"][0]["home"]["score"] == "121/3 (16 ov)"
-    assert db_session.get(CricketMatch, "cric_api_live").home_score == "121/3 (16 ov)"
-    assert db_session.get(CricketMatch, "cric_api_later").category == "UPCOMING"
-
-
-def test_exchange_live_batch_keeps_prices_fresh_until_quota_backoff(feed, db_session, monkeypatch):
-    from decimal import Decimal
-    from app.services import cricket_exchange_service as exchange
-
-    monkeypatch.setattr(settings, "EXCHANGE_BETTING_ENABLED", True)
-    monkeypatch.setattr(settings, "CRICKET_MATCH_ODDS", {
-        team: (Decimal("1.90"), Decimal("2.00")) for team in ("IND", "AUS")
-    })
-    monkeypatch.setattr(exchange, "now", lambda: cricket_live_mixin.datetime.now(timezone.utc))
-    fixtures = [game(str(i)) for i in range(15)]
-    feed.pages[0] = page(fixtures, used=40, limit=100)
-    assert feed.run()["nextSyncInSeconds"] == 15
-
-    def status():
-        return next(m["status"] for m in exchange.ensure_markets(db_session, "14")
-                    if m["marketType"] == "MATCH_WINNER")
-
-    for _ in range(5):
-        tick = feed.run(15)
-        assert tick["nextSyncInSeconds"] == 15 and tick["pagesFetched"] == 1
-        assert tick["feedComplete"] is None
-        assert status() == "OPEN"
-    assert feed.calls == [("currentMatches", 0)] * 6
-    feed.pages[0] = page(fixtures, used=50, limit=100)
-    assert feed.run(15)["nextSyncInSeconds"] > 60
-    assert feed.run(61)["fromCache"]
-    assert status() == "SUSPENDED"
-
-
-def test_small_plan_shared_scores_demand_expiry_and_idle(feed, db_session, monkeypatch):
-    from decimal import Decimal
-    from app.services import cricket_exchange_service as exchange, cricket_listings
-
-    monkeypatch.setattr(settings, "CRICKET_LOW_QUOTA_MODE", True)
-    monkeypatch.setattr(settings, "CRICKET_QUOTA_RESERVE", 5)
-    monkeypatch.setattr(settings, "CRICKET_SCORE_POLL_SECONDS", 45)
-    monkeypatch.setattr(settings, "EXCHANGE_BETTING_ENABLED", True)
-    monkeypatch.setattr(settings, "CRICKET_MATCH_ODDS", {
-        team: (Decimal("1.90"), Decimal("2.00")) for team in ("IND", "AUS")
-    })
-    clock = lambda: cricket_live_mixin.datetime.now(timezone.utc)
-    monkeypatch.setattr(exchange, "now", clock)
-    monkeypatch.setattr(cricket_listings, "now_utc", clock)
-    feed.pages[0] = page([game("a"), game("b")], used=50, limit=100)
-    feed.run()
-    feed.run(600)
-    assert len(feed.calls) == 1
-
-    def status(key):
-        return next(m["status"] for m in exchange.ensure_markets(db_session, key)
-                    if m["marketType"] == "MATCH_WINNER")
-
-    assert status("a") == "SUSPENDED"
+def test_persisted_interval_and_pagination_update_same_match(db_session, monkeypatch, feed_clock):
+    calls = []
+    db_session.add(CricketProviderSyncState(id=1, last_sync_at=feed_clock.utcnow(), hits_today=1))
     db_session.commit()
-    feed.scoreboard = [dict(id=k, ms="live", status="India batting", t1="Australia [AUS]",
-                            t2="India [IND]", t1s="", t2s="98/3 (12.1)") for k in ("a", "b")]
-    assert feed.run(10)["nextSyncInSeconds"] == 45
-    assert status("a") == status("b") == "OPEN"
+
+    def get(url, params):
+        assert url == CRICAPI_CURRENT_MATCHES
+        offset = params["offset"]
+        calls.append(offset)
+        return {
+            "status": "success", "info": {"offsetRows": offset, "totalRows": 2},
+            "data": [fixture("Live" if offset else "Scheduled")],
+        }
+
+    monkeypatch.setattr(CricketService, "_provider_get", staticmethod(get))
+    assert settings.cricket_fetch_interval_seconds == 864
+    assert CricketService.sync_live_matches(db_session)["updatedCount"] == 1
+    feed_clock.instant += timedelta(seconds=863)
+    with Session(db_session.bind) as another_worker:
+        assert CricketService.sync_live_matches(another_worker)["fromCache"]
+    assert calls == [0]
+
+    feed_clock.instant += timedelta(seconds=1)
+    # Resume the next detailed fixture slot after the intervening scoreboard and archive calls.
+    state = db_session.get(CricketProviderSyncState, 1)
+    state.hits_today = 5
     db_session.commit()
-    assert feed.calls == [("currentMatches", 0), ("cricScore", None)]
-    for tab in ("today", "live", "all"):
-        rows = cricket_listings.stored_listings(db_session, tab)
-        assert rows["total"] == 2 and not rows["stale"]
-        assert rows["matches"][0]["home"]["score"].startswith("98/3")
-        assert rows["matches"][0]["score"][0]["r"] == 98
-    assert len(feed.calls) == 2
-    feed.scoreboard[0]["ms"] = "unknown"
-    feed.run(45)
-    feed.run(16)
-    assert status("a") == "SUSPENDED" and status("b") == "OPEN"
-    assert cricket_listings.stored_listings(db_session, "live")["stale"]
+    assert CricketService.sync_live_matches(db_session)["updatedCount"] == 1
+    assert calls == [0, 1]
+    assert db_session.scalar(select(func.count(CricketMatch.id))) == 1
+    assert db_session.get(CricketMatch, "cric_api_fixture").status_text == "Live"
+    state = db_session.get(CricketProviderSyncState, 1)
+    assert state.current_offset == 0 and state.hits_today == 6
 
 
-def test_refresh_wakes_for_a_fixture_before_the_next_discovery(feed, db_session):
-    feed.pages[0] = page([game("soon", dateTimeGMT="2026-12-15T09:20:00", matchStarted=False)])
-    result = feed.run()
-    # Enter the existing 15-minute live refresh window before the 30-minute discovery tick.
-    assert result["nextSyncInSeconds"] == 300
-    feed.details["soon"] = {"status": "success", "data": game("soon")}
-    feed.run(300)
-    assert feed.calls[-1] == ("match_info", "soon")
-    assert db_session.get(CricketMatch, "cric_api_soon").is_live
+def test_scoreboard_populates_missing_live_and_ist_date_tabs(db_session, monkeypatch, feed_clock):
+    monkeypatch.setattr(cricket_listings, "now_utc", lambda: feed_clock.instant)
+    monkeypatch.setattr(cricket_exchange_service, "now", lambda: feed_clock.instant)
+    monkeypatch.setattr(settings, "CRICKET_MATCH_ODDS", {
+        code: (Decimal("1.90"), Decimal("2.00")) for code in ("IND", "AUS")
+    })
+    calls = []
+
+    def get(url, _params):
+        calls.append(url)
+        return {"status": "success", "data": [
+            {"id": item_id, "ms": lifecycle, "dateTimeGMT": start, "t1": "India [IND]",
+             "t2": "Australia [AUS]", "t1s": score, "status": "Preview" if lifecycle == "fixture" else "Live"}
+            for item_id, lifecycle, start, score in (
+                ("live", "live", "2026-12-27T07:30:00", "50/2 (8)"),
+                ("today", "fixture", "2026-12-27T18:29:59", ""),
+                ("tomorrow", "fixture", "2026-12-27T18:30:00", ""),
+            )
+        ]}
+
+    monkeypatch.setattr(CricketService, "_provider_get", staticmethod(get))
+    assert CricketService.sync_live_matches(db_session)["scoreboardUpdated"]
+    live = cricket_listings.stored_listings(db_session, "live")["matches"]
+    assert [row["id"] for row in live] == ["live"]
+    assert live[0]["home"]["score"] == "50/2 (8 ov)"
+    assert not live[0].get("fixtureOnly")
+    assert {row["id"] for row in cricket_listings.stored_listings(db_session, "today")["matches"]} == {"live", "today"}
+    assert [row["id"] for row in cricket_listings.stored_listings(db_session, "tomorrow")["matches"]] == ["tomorrow"]
+    assert calls == [CRICAPI_SCORE]
+    assert db_session.get(CricketProviderSyncState, 1).hits_today == 1
+    markets = cricket_exchange_service.ensure_markets(db_session, "today")
+    assert {m["marketType"] for m in markets if m["status"] == "OPEN"} == {"TOSS"}
+    markets = cricket_exchange_service.ensure_markets(db_session, "live")
+    assert {m["marketType"] for m in markets if m["status"] == "OPEN"} == {"MATCH_WINNER"}
+    assert all(m["selections"] for m in markets if m["status"] == "OPEN")
+    feed_clock.instant += timedelta(hours=1)
+    markets = cricket_exchange_service.ensure_markets(db_session, "live")
+    assert not any(m["status"] == "OPEN" for m in markets)
 
 
-def test_partial_discovery_does_not_label_yesterdays_unconfirmed_fixture_stale(feed, db_session):
-    feed.pages[0] = {"status": "success", "data": [
-        game("unconfirmed", dateTimeGMT="2026-12-14T16:00:00", matchStarted=False, status="Scheduled")]}
-    result = feed.run()
-    assert not result["feedComplete"]
-    assert result["matches"][0]["category"] != "STALE"
-    assert CricketService.get_matches(db_session)[0]["category"] != "STALE"
+def test_workers_share_one_atomic_fetch_reservation(db_session, feed_clock):
+    bind = db_session.bind
+
+    def claim():
+        with Session(bind) as db:
+            slot, _ = CricketService._claim_sync_slot(db)
+            return slot is not None
+
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        assert sum(workers.map(lambda _: claim(), range(4))) == 1
+    assert db_session.get(CricketProviderSyncState, 1).hits_today == 1
 
 
-@pytest.mark.asyncio
-async def test_development_cricket_clock_honors_sync_delay(monkeypatch, feed):
-    import asyncio
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock
-    from app import main
-
-    # Isolate the optional in-process cricket clock from unrelated startup tasks.
-    monkeypatch.setattr(settings, "ENABLE_BACKGROUND_CLOCK", True)
-    monkeypatch.setattr(settings, "TESTING", False)
-    monkeypatch.setattr(settings, "LOTTERY_TICK_OWNER", "off")
-    monkeypatch.setattr(main, "aviator_engine_mode", lambda: "off")
-    monkeypatch.setattr(main, "verify_database_ready", lambda: None)
-    monkeypatch.setattr(main.GameService, "ensure_internal_game_catalog", lambda session: None)
-    monkeypatch.setattr(main, "ws_manager", AsyncMock())
-    monkeypatch.setattr(main, "start_exchange_redis_fanout", AsyncMock())
-    monkeypatch.setattr(main, "stop_exchange_redis_fanout", AsyncMock())
-    feed.pages[0] = page([game("live")])
-    delay = asyncio.get_running_loop().create_future()
-
-    async def sleep(seconds):
-        delay.set_result(seconds)
-        await asyncio.Event().wait()
-
-    monkeypatch.setattr(main, "asyncio", SimpleNamespace(
-        sleep=sleep, to_thread=asyncio.to_thread, create_task=asyncio.create_task,
-        CancelledError=asyncio.CancelledError))
-    async with main.lifespan(main.app):
-        assert await asyncio.wait_for(delay, timeout=10) == 15
+def test_daily_cap_and_utc_reset(db_session, monkeypatch, feed_clock):
+    monkeypatch.setattr(settings, "CRICKET_DAILY_HIT_LIMIT", 2000)
+    assert settings.cricket_fetch_interval_seconds == pytest.approx(43.2)
+    db_session.add(CricketProviderSyncState(id=1, last_sync_at=feed_clock.utcnow(),
+                                           hits_today=2000, hits_limit=2000))
+    db_session.commit()
+    assert CricketService._claim_sync_slot(db_session) == (None, 16 * 3600)
+    feed_clock.instant += timedelta(hours=16)
+    assert CricketService._claim_sync_slot(db_session)[0] is not None
+    assert db_session.get(CricketProviderSyncState, 1).hits_today == 1
 
 
-def test_quota_stops_pages_and_result_calls_and_backs_off_across_sessions(feed, db_session):
-    feed.pages[0] = page([game("unknown", matchEnded=True)], total=2, used=100, limit=100)
-    result = feed.run()
-    assert feed.calls == [("currentMatches", 0)]
-    assert result["feedComplete"] is False and result["nextSyncInSeconds"] == 15 * 3600
-    db_session.close()
-    assert feed.run(3600)["fromCache"]
-    assert len(feed.calls) == 1
-    feed.pages[0] = page([game("tomorrow")])
-    assert feed.run(14 * 3600)["feedComplete"]
-    assert len(feed.calls) == 2
+def test_quota_cooldown_survives_restart_and_keeps_saved_fixture(db_session, monkeypatch, feed_clock):
+    def get(url, params):
+        request = httpx.Request("GET", url, params=params)
+        response = httpx.Response(429, request=request, headers={"Retry-After": "1200"})
+        response.raise_for_status()
 
-
-@pytest.mark.parametrize("status", ["quota", "429"])
-def test_provider_quota_error_uses_cache_and_observes_backoff(feed, db_session, caplog, status):
-    feed.pages[0] = page([game("live")])
-    feed.run()
-    feed.pages[0] = {"status": "failure", "reason": "Daily hits limit reached local-fixture-only"}
-    if status == "429":
-        feed.pages[0] = httpx.HTTPStatusError("local-fixture-only", request=httpx.Request("GET", "http://localhost"),
-                                            response=httpx.Response(429, headers={"Retry-After": "600"}))
-    result = feed.run(1801)
-    assert result["fromCache"] and not result["feedComplete"]
-    assert result["nextSyncInSeconds"] == (600 if status == "429" else 15 * 3600 - 1801)
-    assert feed.run(300)["fromCache"] and len(feed.calls) == 2
-    assert db_session.scalar(select(CricketMatch)).category == "LIVE"
-    assert "quota" in caplog.text.lower() and "local-fixture-only" not in caplog.text
-
-
-def test_http_request_log_never_exposes_provider_key(monkeypatch, db_session, caplog):
-    caplog.set_level(logging.INFO)
-    monkeypatch.setattr(settings, "CRICKET_API_KEY", "local-fixture-only")
-    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=page([])))
-    with httpx.Client(transport=transport, trust_env=False) as local_client:
-        monkeypatch.setattr(cricket_live_mixin, "_HTTP", local_client)
-        CricketService.sync_live_matches(db_session)
-    assert "hitsToday=1" in caplog.text
-    assert "local-fixture-only" not in caplog.text
-
-
-def test_quota_reserve_stops_followup_even_when_page_reports_cached_usage(feed, monkeypatch):
-    monkeypatch.setattr(settings, "CRICKET_QUOTA_RESERVE", 10)
-    feed.pages = {i: page([game(str(i))], offset=i, total=3, used=89, limit=100) for i in range(3)}
-    result = feed.run()
-    assert feed.calls == [("currentMatches", 0), ("currentMatches", 1)]
-    assert not result["feedComplete"] and result["nextSyncInSeconds"] == 15 * 3600
+    existing = CricketMatch(**CricketService._map_provider_match(fixture()))
+    db_session.add(existing)
+    db_session.commit()
+    monkeypatch.setattr(CricketService, "_provider_get", staticmethod(get))
+    outcome = CricketService.sync_live_matches(db_session)
+    assert outcome["nextSyncInSeconds"] == 1200
+    assert db_session.get(CricketMatch, existing.id).status_text == "Scheduled"
+    feed_clock.instant += timedelta(seconds=1000)
+    with Session(db_session.bind) as another_worker:
+        assert CricketService.sync_live_matches(another_worker)["nextSyncInSeconds"] == 200
+    assert db_session.get(CricketProviderSyncState, 1).hits_today == 1
 
 
 def test_feed_migration_roundtrip_preserves_existing_rows(db_session):
@@ -350,6 +182,12 @@ def test_feed_migration_roundtrip_preserves_existing_rows(db_session):
         assert connection.execute(text("SELECT * FROM cricket_matches")).one() == ("live", "LIVE", 0)
         assert connection.execute(text("SELECT * FROM cricket_provider_sync_state")).one() == (
             1, datetime(2026, 12, 15), None, None, None, None)
+        worker_schedule = script.get_revision("ea71ec9a5d40").module
+        worker_schedule.upgrade()
+        assert connection.execute(text(
+            "SELECT current_offset, archive_offset, last_error FROM cricket_provider_sync_state"
+        )).one() == (0, 0, None)
+        worker_schedule.downgrade()
         migration.downgrade()
         assert connection.execute(text("SELECT * FROM cricket_matches")).one() == ("live", "LIVE")
         assert connection.execute(text("SELECT * FROM cricket_provider_sync_state")).one() == (1, datetime(2026, 12, 15))

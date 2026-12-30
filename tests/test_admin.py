@@ -2,10 +2,10 @@ import pytest
 from starlette.testclient import TestClient
 
 
-def test_admin_backoffice_operations(client: TestClient, admin_login_payload, admin_verification, firebase_signup):
+def test_admin_backoffice_operations(client: TestClient, admin_login_payload, admin_verification, firebase_signup, signup_password):
     # 1. Non-admin user login
-    client.post("/api/account/register", json=firebase_signup({"phone": "919777888999", "pwd": "pwd123password", "age": 22}))
-    player_res = client.post("/api/account/phone/login", json={"phone": "919777888999", "pwd": "pwd123password"})
+    client.post("/api/account/register", json=firebase_signup({"phone": "919777888999", "pwd": signup_password, "age": 22}))
+    player_res = client.post("/api/account/phone/login", json={"phone": "919777888999", "pwd": signup_password})
     player_token = player_res.json()["data"]["acv"]
 
     # Attempt to access admin endpoint with player token
@@ -25,7 +25,7 @@ def test_admin_backoffice_operations(client: TestClient, admin_login_payload, ad
     assert users_data["totalCount"] >= 1
 
     # 4. Create a deposit with UTR from player
-    client.post("/api/account/phone/login", json={"phone": "919777888999", "pwd": "pwd123password"})
+    client.post("/api/account/phone/login", json={"phone": "919777888999", "pwd": signup_password})
     dep_res = client.post("/api/pay/scrNew/createscr", headers={"Token": player_token}, json={"amount": 1000, "payChannel": "UPI_PAYTM"})
     order_id = dep_res.json()["data"]["orderId"]
     client.post("/api/pay/add/utr", headers={"Token": player_token}, json={"orderId": order_id, "utr": "999888777666"})

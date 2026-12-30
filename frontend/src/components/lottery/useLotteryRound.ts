@@ -13,7 +13,7 @@ export function useCountdown(periodEnd: number | undefined, issueNumber: string 
 
   useEffect(() => {
     const tick = () => {
-      const remaining = secondsUntil(periodEnd ?? Date.now(), Date.now(), serverTimeOffset);
+      const remaining = periodEnd === undefined ? 0 : secondsUntil(periodEnd, Date.now(), -(serverTimeOffset ?? 0));
       setSeconds(remaining);
       onTick?.(remaining);
     };
@@ -26,6 +26,7 @@ export function useCountdown(periodEnd: number | undefined, issueNumber: string 
 }
 
 export function useLotteryRound(gameId: string) {
+  const [activeGame, setActiveGame] = useState('');
   const [period, setPeriod] = useState<LotteryPeriod | null>(null);
   const [history, setHistory] = useState<LotteryHistoryItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -84,9 +85,11 @@ export function useLotteryRound(gameId: string) {
 
   // Initial fetch and foreground refreshes. Disconnected polling is managed below.
   useEffect(() => {
-    if (!gameId) return;
+    setActiveGame(gameId);
     setPeriod(null);
     setHistory([]);
+    setError(null);
+    if (!gameId) return;
     setLoading(true);
     void load();
 
@@ -94,6 +97,7 @@ export function useLotteryRound(gameId: string) {
     window.addEventListener('focus', refresh);
     document.addEventListener('visibilitychange', refresh);
     return () => {
+      requestId.current++;
       window.removeEventListener('focus', refresh);
       document.removeEventListener('visibilitychange', refresh);
     };
@@ -177,6 +181,9 @@ export function useLotteryRound(gameId: string) {
     [gameId, load],
   );
 
+  if (!gameId || activeGame !== gameId) {
+    return { period: null, history: [], loading: !!gameId, error: null, reload: load };
+  }
   return { period, history, loading, error, reload: load };
 }
 

@@ -7,10 +7,10 @@ from app.models.wallet import WalletLedger
 from app.services.wallet_ledger_service import WalletLedgerService
 
 
-def test_lottery_bets_apply_deposit_turnover(client, db_session, admin_login_payload, admin_verification, firebase_signup):
+def test_lottery_bets_apply_deposit_turnover(client, db_session, admin_login_payload, admin_verification, firebase_signup, signup_password):
     # Register a player and deposit funds.
-    client.post("/api/account/register", json=firebase_signup({"phone": "919111222333", "pwd": "pwd123password", "age": 22}))
-    login_res = client.post("/api/account/phone/login", json={"phone": "919111222333", "pwd": "pwd123password"})
+    client.post("/api/account/register", json=firebase_signup({"phone": "919111222333", "pwd": signup_password, "age": 22}))
+    login_res = client.post("/api/account/phone/login", json={"phone": "919111222333", "pwd": signup_password})
     token = login_res.json()["data"]["acv"]
     headers = {"Token": token}
 
@@ -41,7 +41,7 @@ def test_lottery_bets_apply_deposit_turnover(client, db_session, admin_login_pay
     assert approval.json()["data"]["status"] == "APPROVED"
 
     # Cookie authentication is per browser session; return to the player account.
-    client.post("/api/account/phone/login", json={"phone": "919111222333", "pwd": "pwd123password"})
+    client.post("/api/account/phone/login", json={"phone": "919111222333", "pwd": signup_password})
 
     info_res = client.post("/api/account/info", headers=headers)
     wallet_info = info_res.json()["data"]["info"]

@@ -80,9 +80,9 @@ def test_password_login_upgrades_existing_bcrypt_once(client, db_session):
     assert secrets.compare_digest(current_hash(), migrated)
 
 
-def test_registration_and_password_change_store_argon2id(client, db_session, firebase_signup):
+def test_registration_and_password_change_store_argon2id(client, db_session, firebase_signup, signup_password):
     phone = "12025550142"
-    first, second = secrets.token_urlsafe(27), secrets.token_urlsafe(27)
+    first, second = signup_password, secrets.token_urlsafe(27)
     assert client.post("/api/account/register", json=firebase_signup({"phone": phone, "pwd": first})).json()["status"] == 200
     db_session.expire_all()
     credential = db_session.scalar(select(UserCredential).where(UserCredential.identifier == phone))
@@ -146,7 +146,7 @@ def test_redis_budget_is_atomic_across_clients_and_expires(live_rate_redis, monk
     assert attempt(16) == 200
 
 
-def test_login_and_registration_share_ip_budgets_across_identities(client, live_rate_redis, monkeypatch, firebase_signup):
+def test_login_and_registration_share_ip_budgets_across_identities(client, live_rate_redis, monkeypatch, firebase_signup, signup_password):
     monkeypatch.setitem(request_limits.POLICIES, "login", (60, 2, 2))
     monkeypatch.setitem(request_limits.POLICIES, "register", (60, 1, 1))
     password = secrets.token_urlsafe(27)
@@ -157,17 +157,17 @@ def test_login_and_registration_share_ip_budgets_across_identities(client, live_
     assert client.post(login, json={"phone": phones[2], "pwd": password},
                        headers={"X-Forwarded-For": "192.0.2.7"}).status_code == 429
     for index, phone in enumerate(phones[:2]):
-        response = client.post("/api/account/register", json=firebase_signup({"phone": phone, "pwd": password}))
+        response = client.post("/api/account/register", json=firebase_signup({"phone": phone, "pwd": signup_password}))
         assert response.status_code == (200 if not index else 429)
 
 
-def test_money_and_signup_routes_fail_closed_during_redis_outage(client, db_session, monkeypatch, firebase_signup):
+def test_money_and_signup_routes_fail_closed_during_redis_outage(client, db_session, monkeypatch, firebase_signup, signup_password):
     closed_socket = Redis(host="127.0.0.1", port=1, db=15, socket_connect_timeout=0.2, retry=Retry(NoBackoff(), 0))
     monkeypatch.setattr(request_limits, "_client", lambda: closed_socket)
     user_id = _player(db_session)
     headers = {"Token": create_access_token(user_id)}
     responses = [
-        client.post("/api/account/register", json=firebase_signup({"phone": "12025550164", "pwd": secrets.token_urlsafe(24)})),
+        client.post("/api/account/register", json=firebase_signup({"phone": "12025550164", "pwd": signup_password})),
         client.post("/api/pay/scrNew/createscr", headers=headers, json={"amount": 100, "payChannel": "UPI_PAYTM"}),
         client.post("/api/pay/vault/transfer-in?amount=10", headers=headers),
         client.post("/api/aviator/bet", headers=headers, json={}),

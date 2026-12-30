@@ -17,7 +17,7 @@ export const AccountIssuePage: React.FC = () => {
         </div>
 
         <div className="space-y-2">
-          <h2 className="text-2xl font-black text-white">Account Restricted</h2>
+          <h1 className="text-2xl font-black text-white">Account Restricted</h1>
           <p className="text-xs text-gray-300 leading-relaxed">
             Your player account is currently placed on hold. This may be due to voluntary self-exclusion, state regulatory restrictions, or identity verification requirements.
           </p>
@@ -29,11 +29,11 @@ export const AccountIssuePage: React.FC = () => {
             Support Assistance:
           </p>
           <p className="text-gray-400 text-[11px] leading-relaxed">
-            If you believe this restriction was placed in error or wish to check the status of your remaining account funds, please contact our 24/7 compliance team.
+            If you believe this restriction was placed in error or want to ask about remaining funds, contact account support. Include your registered mobile number. Do not send your password or OTP.
           </p>
           <div className="pt-1 text-amber-400 font-mono text-[11px] flex items-center gap-1">
             <Mail className="w-3.5 h-3.5" />
-            <span>compliance@7e.game.plus</span>
+            <a href="mailto:compliance@7e.game.plus?subject=Account%20restriction%20and%20funds" className="underline">compliance@7e.game.plus</a>
           </div>
         </div>
 

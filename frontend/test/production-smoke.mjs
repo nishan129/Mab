@@ -90,13 +90,8 @@ try {
       const url = new URL(request.url);
       if (url.origin === 'https://challenges.cloudflare.com' && url.pathname === '/turnstile/v0/api.js') {
         turnstileLoaded = true;
-        const script = `window.turnstile = { render(_element, options) {
-          queueMicrotask(() => options.callback('local-smoke-verification'));
-          return 'local-smoke-widget';
-        }, reset() {}, remove() {} };`;
-        void send('Fetch.fulfillRequest', { requestId, responseCode: 200,
-          responseHeaders: [{ name: 'Content-Type', value: 'application/javascript' }],
-          body: Buffer.from(script).toString('base64') }).catch(error => errors.push(error.message));
+        void send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' })
+          .catch(error => errors.push(error.message));
         return;
       }
       const path = url.pathname;
@@ -170,8 +165,8 @@ try {
   await click('Guest demo');
   await until(() => evaluate(`document.body.innerText.includes('Continue as guest')`), 'guest demo tab');
   await until(() => evaluate(`[...document.querySelectorAll('button')].some(
-    button => button.textContent.includes('Continue as guest') && !button.disabled)`), 'mock Turnstile verification');
-  assert.equal(turnstileLoaded, true);
+    button => button.textContent.includes('Continue as guest') && !button.disabled)`), 'guest sign-in enabled');
+  assert.equal(turnstileLoaded, false, 'Signup and login should not load Turnstile');
   await click('Continue as guest');
   await until(() => evaluate(`location.pathname === '/history' && document.body.innerText.includes('Account History')`), 'authenticated return');
   assert.equal(await evaluate('location.search'), '?tab=orders&filter=WITHDRAWAL');

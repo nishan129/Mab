@@ -1,20 +1,19 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { Search, RefreshCw, Zap, History, ShieldCheck, X, AlertTriangle } from 'lucide-react';
+import { Search, RefreshCw, Zap, History, ShieldCheck, X, AlertTriangle, CalendarDays } from 'lucide-react';
 import { CricketMatch, CricketBetItem } from '../types';
-import { cricketService, exchangeBetLabel, exchangeErrorMessage, type CricketFixture, type CricketExchangeHistory } from '../services/cricketService';
+import { cricketFixtureDay, cricketService, exchangeBetLabel, exchangeErrorMessage, type CricketFixture, type CricketExchangeHistory } from '../services/cricketService';
 import { CricketMatchCard } from '../components/cricket/CricketMatchCard';
 import { CricketBettingModal } from '../components/cricket/CricketBettingModal';
 import { CricketBetHistoryModal } from '../components/cricket/CricketBetHistoryModal';
-import { CricketHeroBanner } from '../components/cricket/CricketHeroBanner';
 import { CricketFantasyModal } from '../components/cricket/CricketFantasyModal';
 import { useAuth } from '../context/AuthContext';
 import { wsService } from '../services/websocketService';
 import { PollingBackoff } from '../services/pollingBackoff';
 import { CricketExchangeBetSlip, type ExchangeTarget } from '../components/cricket/CricketExchangePanel';
 
-type TabId = 'ALL' | 'LIVE' | 'INPLAY' | 'TODAY' | 'TOMORROW' | 'COMPLETED' | 'MY_BETS';
+type TabId = 'ALL' | 'LIVE' | 'TODAY' | 'TOMORROW' | 'COMPLETED' | 'MY_BETS';
 type MarketId = 'TOSS_WINNER' | 'MATCH_WINNER';
 
 interface BettingTarget {
@@ -26,10 +25,9 @@ interface BettingTarget {
 
 const TABS: Array<{ id: TabId; label: string; icon?: React.ReactNode }> = [
   { id: 'ALL', label: 'All Matches' },
-  { id: 'LIVE', label: 'Live' },
-  { id: 'INPLAY', label: 'In-Play', icon: <Zap className="w-3.5 h-3.5" aria-hidden="true" /> },
   { id: 'TODAY', label: 'Today' },
   { id: 'TOMORROW', label: 'Tomorrow' },
+  { id: 'LIVE', label: 'Live' },
   { id: 'COMPLETED', label: 'Results' },
   { id: 'MY_BETS', label: 'My Predictions', icon: <History className="w-3.5 h-3.5" aria-hidden="true" /> },
 ];
@@ -39,7 +37,7 @@ const oddsText = (value?: number | null) => (Number(value) || 0).toFixed(2);
 
 const Spinner: React.FC<{ className?: string }> = ({ className = 'w-10 h-10 border-4' }) => (
   <div
-    className={`${className} border-[#D9AC52] border-t-transparent rounded-full animate-spin`}
+    className={`${className} border-[var(--cx-accent)] border-t-transparent rounded-full animate-spin`}
     role="status"
     aria-label="Loading"
   />
@@ -117,8 +115,7 @@ export const CricketPage: React.FC = () => {
         setLoadError(null);
       }
       try {
-        const category = activeTab === 'INPLAY' ? 'LIVE' : activeTab;
-        const result = await cricketService.getMatches(category);
+        const result = await cricketService.getMatches(activeTab);
         if (requestId !== matchesRequestId.current) return;
         // A cold instance can have no fallback during an outage. Keep this tab's
         // last successful response until a complete empty response arrives.
@@ -222,8 +219,10 @@ export const CricketPage: React.FC = () => {
     if (activeTab === 'MY_BETS') return;
     let timer: number | undefined;
     const unsubscribe = wsService.subscribe((message: any) => {
-      if (message?.code !== 'CRICKET_MATCH_UPDATED' || !message.data?.match ||
-          message.data.match.isDemoSimulation || timer !== undefined) return;
+      const fixtureUpdate = message?.code === 'CRICKET_FIXTURES_UPDATED';
+      const matchUpdate = message?.code === 'CRICKET_MATCH_UPDATED' && message.data?.match &&
+        !message.data.match.isDemoSimulation;
+      if ((!fixtureUpdate && !matchUpdate) || timer !== undefined) return;
       timer = window.setTimeout(() => {
         timer = undefined;
         if (document.visibilityState === 'visible') void loadMatches(false);
@@ -253,10 +252,10 @@ export const CricketPage: React.FC = () => {
 
   useEffect(() => {
     if (activeTab === 'MY_BETS') return;
-    const live = ['LIVE', 'ALL', 'INPLAY'].includes(activeTab);
+    const activeSchedule = activeTab !== 'COMPLETED';
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') void loadMatches(false);
-    }, live ? 60_000 : 600_000);
+    }, activeSchedule ? 60_000 : 600_000);
     return () => window.clearInterval(timer);
   }, [activeTab, loadMatches]);
 
@@ -304,7 +303,7 @@ export const CricketPage: React.FC = () => {
           ? `Showing ${res.syncedCount} cached provider matches. ${res.message}`
           : `Synced ${res.syncedCount} provider matches${usage}.`
       );
-      await loadMatches(false);
+      if (activeTabRef.current !== 'MY_BETS') await loadMatches(false);
     } catch (e: any) {
       showFeedback(e?.message || 'CricketData sync failed');
     } finally {
@@ -339,35 +338,60 @@ export const CricketPage: React.FC = () => {
     );
   }, [matches, trimmedQuery]);
 
-  const featuredMatch = useMemo(
-    () => matches.find((m): m is CricketMatch => m.category === 'LIVE' && !!m.markets),
-    [matches]
-  );
+  const liveMatchCount = matches.reduce((count, match) => count + Number(match.category === 'LIVE'), 0);
 
   /* ---------------------------------- Render ---------------------------------- */
+
+  const renderMatchGrid = (fixtures: CricketFixture[]) => (
+    <div className="cricket-fixture-grid">
+      {fixtures.map(match => (
+        <CricketMatchCard
+          key={match.id}
+          match={match}
+          onOpenMatch={handleOpenMatchBetting}
+          onExchangeSelect={setExchangeTarget}
+        />
+      ))}
+    </div>
+  );
 
   const renderMatches = () => {
     if (isLoading) {
       return (
-        <div className="py-20 flex flex-col items-center justify-center gap-3">
-          <Spinner />
-          <p className="text-xs text-gray-400 font-bold tracking-wider uppercase">
-            Loading cricket fixtures & odds...
-          </p>
+        <div role="status" aria-label="Loading cricket fixtures" className="space-y-4 py-5">
+          <div className="cricket-fixture-grid">
+            {[0, 1, 2].map(index => <div key={index} className="animate-pulse overflow-hidden rounded-2xl border border-[var(--casino-border)] bg-[var(--casino-surface)] p-4">
+              <div className="mb-5 flex items-center justify-between">
+                <div className="h-3 w-32 rounded-full bg-white/10" />
+                <div className="h-5 w-16 rounded-full bg-white/10" />
+              </div>
+              <div className="space-y-4">
+                {[0, 1].map(team => <div key={team} className="flex items-center gap-3">
+                  <div className="h-10 w-10 rounded-full bg-white/10" />
+                  <div className="h-3 w-28 rounded-full bg-white/10" />
+                </div>)}
+              </div>
+              <div className="mt-5 h-9 rounded-xl bg-white/[.05]" />
+            </div>)}
+          </div>
+          <div className="flex items-center justify-center gap-2 text-xs font-bold uppercase tracking-wider text-gray-400">
+            <Spinner className="h-4 w-4 border-2" />
+            Loading saved cricket fixtures
+          </div>
         </div>
       );
     }
 
     if (loadError && !matches.length) {
       return (
-        <div className="py-14 text-center space-y-3 bg-[var(--casino-surface)] rounded-3xl border border-rose-500/30 p-8">
+        <div className="py-10 text-center space-y-3 bg-[var(--casino-surface)] rounded-xl border border-rose-500/30 px-5 sm:px-8">
           <AlertTriangle className="w-8 h-8 text-rose-400 mx-auto" aria-hidden="true" />
           <h4 className="text-base font-extrabold text-white">Couldn't load matches</h4>
           <p className="text-xs text-gray-400 max-w-sm mx-auto">{loadError}</p>
           <button
             type="button"
             onClick={() => void loadMatches(true)}
-            className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#D9AC52] to-[#bf913a] text-black font-black text-xs"
+            className="cricket-browse-action mx-auto"
           >
             Try again
           </button>
@@ -375,54 +399,85 @@ export const CricketPage: React.FC = () => {
       );
     }
 
-    if (filteredMatches.length === 0) {
+    if (activeTab === 'ALL' && !trimmedQuery) {
+      const fixturesByDay = { TODAY: [] as CricketFixture[], TOMORROW: [] as CricketFixture[], OTHER: [] as CricketFixture[] };
+      const now = Date.now();
+      for (const fixture of filteredMatches) {
+        fixturesByDay[cricketFixtureDay(fixture, now) ?? 'OTHER'].push(fixture);
+      }
+      const sections = [
+        { id: 'today-fixtures', title: 'Today', fixtures: fixturesByDay.TODAY, empty: 'No fixtures scheduled for today.' },
+        { id: 'tomorrow-fixtures', title: 'Tomorrow', fixtures: fixturesByDay.TOMORROW, empty: 'No fixtures scheduled for tomorrow.' },
+        { id: 'other-fixtures', title: 'Other fixtures and results', fixtures: fixturesByDay.OTHER },
+      ];
       return (
-        <div className="py-16 text-center space-y-3 bg-[var(--casino-surface)] rounded-3xl border border-[var(--casino-border)] p-8">
-          <div className="w-12 h-12 rounded-full bg-[var(--casino-raised)] mx-auto flex items-center justify-center text-xl" aria-hidden="true">
-            🏏
-          </div>
-          <h4 className="text-base font-extrabold text-white">No matches found</h4>
-          <p className="text-xs text-gray-400 max-w-sm mx-auto">
-            {trimmedQuery
-              ? `Nothing matches "${trimmedQuery}". Try another team, tournament or venue.`
-              : 'There are no fixtures in this tab right now. Check another tab or sync the latest data.'}
-          </p>
-          {trimmedQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              className="px-4 py-2 rounded-xl bg-[var(--casino-raised)] border border-[var(--casino-border)] text-white font-bold text-xs hover:bg-[var(--casino-raised)]"
-            >
-              Clear search
-            </button>
-          )}
+        <div className="space-y-6 sm:space-y-8">
+          {sections.map(({ id, title, fixtures, empty }) => (fixtures.length > 0 || empty) && (
+            <section key={id} aria-labelledby={id} className="space-y-3">
+              <h2 id={id} className="cricket-section-title">
+                {title}
+                <span aria-hidden="true">{fixtures.length}</span>
+              </h2>
+              {fixtures.length > 0 ? renderMatchGrid(fixtures) : (
+                <p className="rounded-xl border border-[var(--casino-border)] bg-[var(--casino-surface)] px-4 py-3 text-sm text-[var(--cx-soft)]">
+                  {empty}
+                </p>
+              )}
+            </section>
+          ))}
         </div>
       );
     }
 
-    return (
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
-        {filteredMatches.map((match) => (
-          <CricketMatchCard
-            key={match.id}
-            match={match}
-            onOpenMatch={handleOpenMatchBetting}
-            onExchangeSelect={setExchangeTarget}
-          />
-        ))}
-      </div>
-    );
+    if (filteredMatches.length === 0) {
+      return (
+        <div className="rounded-xl border border-[var(--casino-border)] bg-[var(--casino-surface)] px-5 py-8 text-center sm:px-8">
+          <h4 className="text-lg font-bold text-white">
+            {trimmedQuery ? 'No matches for this search' : activeTab === 'TODAY' ? 'No matches today' : activeTab === 'TOMORROW' ? 'No matches tomorrow' : 'No matches in this view'}
+          </h4>
+          {trimmedQuery && <p className="mx-auto mt-2 max-w-md text-sm text-[var(--cx-soft)]">
+            Try a different team, tournament or venue.
+          </p>}
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+            {trimmedQuery ? (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="cricket-browse-action"
+              >
+                Clear search
+              </button>
+            ) : <>
+              {activeTab !== 'ALL' && <button
+                type="button"
+                onClick={() => setActiveTab('ALL')}
+                className="cricket-browse-action"
+              >
+                Browse all matches
+              </button>}
+              <button
+                type="button"
+                onClick={() => void loadMatches(true)}
+                className="cricket-browse-action"
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                Refresh fixtures
+              </button>
+            </>}
+          </div>
+        </div>
+      );
+    }
+
+    return renderMatchGrid(filteredMatches);
   };
 
   const renderMyBets = () => (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-3">
-        <h3 className="text-lg font-black text-white flex items-center gap-2 min-w-0">
-          <History className="w-5 h-5 text-amber-400 shrink-0" aria-hidden="true" />
-          <span className="truncate">My Cricket Predictions</span>
-        </h3>
-        {isAuthenticated && <span className="text-xs text-gray-400 shrink-0">Shown: {myBets.length + exchangeHistory.bets.length}</span>}
-      </div>
+      <h2 className="cricket-section-title">
+        My Cricket Predictions
+        {isAuthenticated && <span>{myBets.length + exchangeHistory.bets.length} shown</span>}
+      </h2>
 
       {isAuthenticated && !loadingBets && <>
         {exchangeHistoryError && <p role="alert" className="text-xs text-amber-300">{exchangeHistoryError}</p>}
@@ -442,8 +497,8 @@ export const CricketPage: React.FC = () => {
         </button>}
       </>}
       {!isAuthenticated ? (
-        <div className="py-14 text-center space-y-2 bg-[var(--casino-surface)] rounded-2xl border border-[var(--casino-border)] p-8">
-          <h4 className="text-base font-black text-white">Log in to see your predictions</h4>
+        <div className="py-10 text-center space-y-2 bg-[var(--casino-surface)] rounded-xl border border-[var(--casino-border)] px-5 sm:px-8">
+          <h3 className="text-base font-semibold text-white">Log in to see your predictions</h3>
           <p className="text-xs text-gray-400 max-w-sm mx-auto">
             Your toss and match predictions are saved to your account.
           </p>
@@ -459,7 +514,7 @@ export const CricketPage: React.FC = () => {
           <button
             type="button"
             onClick={() => void loadMyBets()}
-            className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#D9AC52] to-[#bf913a] text-black font-black text-xs"
+            className="cricket-browse-action mx-auto"
           >
             Try again
           </button>
@@ -494,7 +549,7 @@ export const CricketPage: React.FC = () => {
 
                   <h4 className="text-base font-black text-white flex flex-wrap items-baseline gap-x-2">
                     <span>Predicted:</span>
-                    <strong className="text-[#D9AC52] break-words">{b.selectedTeam}</strong>
+                    <strong className="text-[var(--cx-accent)] break-words">{b.selectedTeam}</strong>
                     <span className="text-gray-400 text-xs font-normal">(@ {oddsText(b.odds)}x)</span>
                   </h4>
 
@@ -520,7 +575,7 @@ export const CricketPage: React.FC = () => {
 
                   <div className="text-right">
                     <span className="text-xs text-gray-400 block">Stake: {money(b.betAmount)}</span>
-                    {won && <span className="text-base font-black text-[#bf913a]">+{money(b.winAmount)}</span>}
+                    {won && <span className="text-base font-black text-emerald-300">+{money(b.winAmount)}</span>}
                   </div>
                 </div>
               </li>
@@ -539,7 +594,7 @@ export const CricketPage: React.FC = () => {
           <button
             type="button"
             onClick={() => setActiveTab('ALL')}
-            className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#D9AC52] to-[#bf913a] text-black font-black text-xs"
+            className="cricket-browse-action mx-auto"
           >
             Browse matches
           </button>
@@ -549,35 +604,24 @@ export const CricketPage: React.FC = () => {
   );
 
   return (
-    <div className="min-h-screen bg-[var(--casino-bg)] text-gray-100 pb-24 pt-3 sm:pt-6 overflow-x-hidden">
-      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 space-y-5 sm:space-y-8 min-w-0">
-        {/* Hero spotlight */}
-        {activeTab !== 'MY_BETS' && !isLoading && featuredMatch && (
-          <CricketHeroBanner featuredMatch={featuredMatch} onOpenMatch={handleOpenMatchBetting} showLegacyActions={!!featuredMatch.isDemoSimulation} />
-        )}
-
-        {/* Header, search & actions */}
-        <div className="space-y-3.5 sm:space-y-4">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 sm:gap-4">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 min-w-0">
-                <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-2xl bg-gradient-to-tr from-[#D9AC52] via-[#D9AC52] to-[#bf913a] flex items-center justify-center text-black font-black text-xs shadow-md shadow-[#D9AC52]/25 shrink-0">
-                  CX
-                </div>
-                <h2 className="text-xl sm:text-3xl font-black text-white tracking-tight flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
-                  <span>Cricket Arena</span>
-                  <span className="text-[9px] sm:text-[10px] bg-[#bf913a]/15 text-[#bf913a] font-black px-2 py-0.5 rounded-full border border-[#bf913a]/30 whitespace-nowrap">
-                    TOSS & MATCH
-                  </span>
-                </h2>
-              </div>
-              <p className="text-[11px] sm:text-xs text-gray-400 mt-1">
-                Predict the coin toss (50:50) and full match winners for today and tomorrow.
-              </p>
+    <div className="cx-ui cricket-browse min-h-screen bg-[var(--casino-bg)] pb-24 text-gray-100">
+      <div className="cricket-browse-inner">
+        <div className="cricket-browse-controls">
+          <header className="cricket-browse-header">
+            <div>
+              <h1>Cricket Arena</h1>
+              <p><CalendarDays size={14} aria-hidden="true" /> All times IST</p>
             </div>
+            {activeTab !== 'MY_BETS' && !isLoading && matches.length > 0 && (
+              <div className="cricket-browse-count">
+                <span>{matches.length} {matches.length === 1 ? 'fixture' : 'fixtures'}</span>
+                {liveMatchCount > 0 && <span className="cricket-live-count">{liveMatchCount} live</span>}
+              </div>
+            )}
+          </header>
 
-            <div className="flex items-center gap-2 w-full md:w-auto">
-              <div className="relative flex-1 md:w-60 min-w-0">
+          {activeTab !== 'MY_BETS' && <div className="cricket-browse-toolbar">
+              <div className="relative flex-1 min-w-0">
                 <Search
                   className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none"
                   aria-hidden="true"
@@ -586,47 +630,48 @@ export const CricketPage: React.FC = () => {
                   type="text"
                   inputMode="search"
                   aria-label="Search matches"
-                  placeholder="Search team, series or venue"
+                  placeholder="Search matches"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full bg-[var(--casino-surface)] border border-[var(--casino-border)] focus:border-[#D9AC52] rounded-2xl pl-8 pr-8 py-2 text-xs text-white placeholder-gray-500 font-medium focus:outline-none transition-colors"
+                  className="cricket-browse-search"
                 />
                 {searchQuery && (
                   <button
                     type="button"
                     onClick={() => setSearchQuery('')}
                     aria-label="Clear search"
-                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-gray-400 hover:text-white"
+                    className="cricket-search-clear"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
                 )}
               </div>
 
+              <button
+                type="button"
+                onClick={() => void loadMatches(true)}
+                disabled={isLoading}
+                aria-label="Refresh saved cricket fixtures"
+                title="Refresh saved cricket fixtures"
+                className="cricket-browse-action"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+                <span className="hidden min-[440px]:inline text-[11px]">{isLoading ? 'Loading' : 'Refresh'}</span>
+              </button>
+
               {isAdmin && <button
                 type="button"
                 onClick={handleSyncData}
                 disabled={isSyncing}
-                aria-label="Sync live cricket scores"
-                title="Sync live cricket scores"
-                className="px-3 py-2 rounded-2xl bg-[var(--casino-raised)] hover:bg-[var(--casino-raised)] border border-[var(--casino-border)] hover:border-amber-500/40 text-gray-300 hover:text-white text-xs font-bold flex items-center gap-1.5 transition-colors shrink-0 disabled:opacity-60 disabled:cursor-not-allowed"
+                aria-label="Check cricket feed status"
+                title="Check cricket feed status"
+                className="cricket-browse-action"
               >
-                <RefreshCw className={`w-3.5 h-3.5 text-amber-400 ${isSyncing ? 'animate-spin' : ''}`} aria-hidden="true" />
-                <span className="hidden min-[380px]:inline text-[11px]">{isSyncing ? 'Syncing' : 'Sync'}</span>
+                <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} aria-hidden="true" />
+                <span className="hidden min-[440px]:inline text-[11px]">{isSyncing ? 'Checking' : 'Feed status'}</span>
               </button>}
 
-              <button
-                type="button"
-                onClick={() => setActiveTab('MY_BETS')}
-                aria-label="View your prediction history"
-                title="View your prediction history"
-                className="px-3 py-2 rounded-2xl bg-gradient-to-r from-[#D9AC52]/15 to-[#bf913a]/15 border border-amber-500/30 text-white text-xs font-black flex items-center gap-1.5 transition-colors hover:border-amber-400/60 shrink-0"
-              >
-                <History className="w-3.5 h-3.5 text-[#bf913a]" aria-hidden="true" />
-                <span className="hidden min-[380px]:inline text-[11px]">My Bets</span>
-              </button>
-            </div>
-          </div>
+          </div>}
 
           {/* Sync feedback */}
           {syncFeedback && (
@@ -635,16 +680,16 @@ export const CricketPage: React.FC = () => {
               aria-live="polite"
               className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs font-bold flex items-start gap-2"
             >
-              <Zap className="w-3.5 h-3.5 text-[#D9AC52] mt-0.5 shrink-0" aria-hidden="true" />
+              <Zap className="w-3.5 h-3.5 mt-0.5 shrink-0" aria-hidden="true" />
               <span className="break-words min-w-0">{syncFeedback}</span>
             </div>
           )}
 
           {/* Tabs */}
           <div
-            role="tablist"
+            role="group"
             aria-label="Match categories"
-            className="flex items-center gap-2 overflow-x-auto no-scrollbar py-2 border-b border-[var(--casino-border)]"
+            className="cricket-browse-tabs"
           >
             {TABS.map((tab) => {
               const selected = activeTab === tab.id;
@@ -652,18 +697,12 @@ export const CricketPage: React.FC = () => {
                 <button
                   key={tab.id}
                   type="button"
-                  role="tab"
-                  aria-selected={selected}
+                  aria-pressed={selected}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`px-4 py-2 rounded-xl text-xs font-black transition-colors whitespace-nowrap flex items-center gap-1.5 shrink-0 ${
-                    selected
-                      ? 'bg-gradient-to-r from-[#D9AC52] to-[#b98b3c] text-[#101713] shadow-lg shadow-[#D9AC52]/20 ring-1 ring-[#f2d993]/30'
-                      : 'bg-[var(--casino-raised)] text-[var(--casino-muted)] hover:text-white hover:bg-white/[.06] border border-[var(--casino-border)]'
-                  }`}
                 >
                   {tab.icon}
-                  {tab.id === 'LIVE' && (
-                    <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" aria-hidden="true" />
+                  {tab.id === 'LIVE' && liveMatchCount > 0 && (
+                    <span className="cricket-live-dot" aria-hidden="true" />
                   )}
                   <span>{tab.label}</span>
                 </button>
@@ -679,12 +718,11 @@ export const CricketPage: React.FC = () => {
         {activeTab === 'MY_BETS' ? renderMyBets() : renderMatches()}
 
         {/* Responsible gaming notice */}
-        <div className="p-4 rounded-2xl bg-[var(--casino-surface)] border border-[var(--casino-border)] flex items-start gap-3 text-gray-400">
-          <ShieldCheck className="w-5 h-5 text-[#bf913a] shrink-0 mt-0.5" aria-hidden="true" />
+        <div className="cricket-browse-notice">
+          <ShieldCheck className="w-5 h-5 text-[var(--cx-accent)] shrink-0 mt-0.5" aria-hidden="true" />
           <p className="text-[11px] leading-relaxed">
-            CRICX operates certified provably fair RNG toss simulations and real-time sportsbook markets under Indian
-            skill gaming regulations. Strictly 18+ only. Participation from restricted territories (Andhra Pradesh,
-            Telangana, Assam, Nagaland, Sikkim, Odisha) is legally prohibited.
+            For adults 18 and older. Access is restricted in certain regions.
+            {' '}<a className="underline" href="/responsible-gambling">Responsible gaming and limits</a>
           </p>
         </div>
       </div>

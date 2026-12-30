@@ -2,7 +2,7 @@ from datetime import datetime
 
 from sqlalchemy import BigInteger, Column, DateTime, ForeignKey, Index, Integer, LargeBinary, String
 
-from app.database import Base
+from app.model_base import Base
 
 
 class RevokedToken(Base):

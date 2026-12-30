@@ -1,0 +1,76 @@
+.vip-club {
+  --vip-metal: #ebd3a0;
+  --vip-border: #5d4e55;
+  --vip-dark: #171421;
+}
+.vip-club-hero, .vip-money-pot { position: relative; isolation: isolate; overflow: hidden; }
+.vip-club-hero {
+  display: grid;
+  align-items: end;
+  min-height: clamp(230px, 33vw, 365px);
+  padding: clamp(22px, 5vw, 54px);
+  border-radius: 18px;
+  border: 1px solid var(--vip-border);
+  background: var(--vip-dark);
+}
+.vip-club-hero img, .vip-club-hero::before, .vip-money-pot img, .vip-money-pot::before {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.vip-club-hero img, .vip-money-pot img { z-index: -2; object-fit: cover; }
+.vip-club-hero img { object-position: center 58%; }
+.vip-club-hero::before, .vip-money-pot::before { content: ''; z-index: -1; }
+.vip-club-hero::before { background: linear-gradient(90deg, #100d17f7, #141020bf 37%, #14102030 81%); }
+.vip-club-hero svg, .vip-vault-amount { color: var(--vip-metal); }
+.vip-club-hero h1 {
+  margin-block: 8px 4px;
+  color: #faf5ef;
+  font: 400 clamp(42px, 7vw, 84px)/.99 Georgia, serif;
+  letter-spacing: -.06em;
+}
+.vip-club-hero p { max-width: 30ch; color: #e9e2eb; font-size: clamp(14px, 2vw, 17px); }
+.vip-club-hero .vip-club-login { width: max-content; margin-top: 18px; border-color: #d4ba847a; background: #17121fae; }
+.vip-account-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+.vip-panel { min-width: 0; background: var(--vip-dark); border: 1px solid var(--cx-line); border-radius: 14px; padding: clamp(14px, 2.5vw, 24px); }
+.vip-panel :is(h2,h4) { line-height: 1.2; }
+.vip-panel h2 { margin-bottom: 8px; font-weight: 700; font-size: 20px; }
+.vip-panel :is(p, .vip-progress-labels) { color: var(--cx-soft); font-size: 14px; }
+.vip-money-pot { min-height: 160px; display: grid; align-items: center; }
+.vip-money-pot img { inset: 0 0 0 auto; width: 66%; object-position: center 52%; }
+.vip-money-pot::before { background: linear-gradient(90deg, #171421 24%, #171421e8 43%, #1714213b 77%); }
+.vip-money-pot .vip-vault-amount { font-weight: 700; font-size: 24px; color: var(--vip-metal); }
+.vip-money-pot .vip-reward-action { margin-top: 8px; }
+.vip-panel .vip-reward-action {
+  min-height:44px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  color: #f1e8d4;
+  background: #282431;
+  border: 1px solid #554b5b;
+  font-weight: 650;
+}
+.vip-reward-action:enabled:hover { color: #fff; border-color: var(--vip-metal); background:#342d3b; }
+.vip-reward-action:disabled { opacity: .5; cursor: not-allowed; }
+.vip-rewards li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 16px;
+  padding-block: 12px;
+}
+.vip-rewards li + li { border-top: 1px solid var(--cx-line); }
+.vip-rewards .vip-reward-action { min-width: 84px; }
+.vip-progress-bar { display: block; width: 100%; height: 7px; margin-block: 18px 7px; appearance: none; }
+.vip-progress-bar::-webkit-progress-bar { border-radius: 8px; background: #2a2537; }
+.vip-progress-bar::-webkit-progress-value { border-radius: 8px; background: var(--vip-metal); }
+.vip-progress-bar::-moz-progress-bar { border-radius: 8px; background: var(--vip-metal); }
+.vip-progress-labels { display: flex; justify-content: space-between; gap: 8px; }
+.vip-tiers-scroll { max-width: 100%; overflow-x: auto; }
+.vip-tier-table { min-width: 610px; white-space: nowrap; }
+@media (max-width: 620px) {
+  .vip-account-grid { grid-template-columns: minmax(0, 1fr); }
+  .vip-club-hero::before { background: linear-gradient(0deg, #100d17f5 4%, #1410208c 66%, #14102029); }
+}

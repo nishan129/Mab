@@ -6,7 +6,6 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '../context/AuthContext';
 import { authService } from '../services/authService';
-import { TurnstileWidget } from '../components/auth/TurnstileWidget';
 import {
   Phone,
   Lock,
@@ -22,11 +21,10 @@ import {
   Smartphone,
 } from 'lucide-react';
 
-function loginDestination() {
-  const from = new URLSearchParams(window.location.search).get('from');
+function loginDestination(from?: string) {
   if (!from?.startsWith('/') || from.startsWith('//') || from.includes('\\')) return '/';
   const target = new URL(from, window.location.origin);
-  return target.origin === window.location.origin ? target.pathname + target.search + target.hash : '/';
+  return target.origin === window.location.origin && !target.pathname.startsWith('//') ? target.pathname + target.search + target.hash : '/';
 }
 
 const AUTH_BUTTON = 'inline-flex items-center justify-center gap-2 font-bold text-white bg-amber-500 rounded-xl transition-colors disabled:opacity-50';
@@ -36,7 +34,7 @@ const INPUT =
   'py-3.5 text-sm text-white font-semibold placeholder:text-gray-500 ' +
   'transition-colors focus:outline-none focus:border-amber-400 focus:ring-2 focus:ring-amber-400/20';
 
-export const LoginPage: React.FC = () => {
+export const LoginPage: React.FC<{ from?: string }> = ({ from }) => {
   const { login } = useAuth();
   const router = useRouter();
   const [registered, setRegistered] = useState(false);
@@ -55,9 +53,6 @@ export const LoginPage: React.FC = () => {
   const [password, setPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
-  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
-  const turnstileRequired = process.env.NODE_ENV === 'production';
   // UI-only: toggles password visibility, no effect on auth logic
   const [showPassword, setShowPassword] = useState(false);
 
@@ -70,8 +65,7 @@ export const LoginPage: React.FC = () => {
     setIsLoading(true);
     setErrorMsg(null);
     try {
-      const res = await authService.phoneLogin({ phone: phone.trim(), pwd: password, isLogin: true,
-        turnstileToken: turnstileToken || undefined });
+      const res = await authService.phoneLogin({ phone: phone.trim(), pwd: password, isLogin: true });
       login(res.acv, {
         userId: res.userId,
         mobile: res.mobile,
@@ -82,13 +76,11 @@ export const LoginPage: React.FC = () => {
         createTime: Date.now(),
         info: res.info
       });
-      router.replace(loginDestination());
+      router.replace(loginDestination(from));
     } catch (e: any) {
       setErrorMsg(e.message || 'Sign in failed. Check your details or register first.');
     } finally {
       setIsLoading(false);
-      setTurnstileToken(null);
-      setTurnstileResetKey((value) => value + 1);
     }
   };
 
@@ -96,8 +88,7 @@ export const LoginPage: React.FC = () => {
     setIsLoading(true);
     setErrorMsg(null);
     try {
-      const res = await authService.phoneLogin({ loginType: 'guest', isLogin: true,
-        turnstileToken: turnstileToken || undefined });
+      const res = await authService.phoneLogin({ loginType: 'guest', isLogin: true });
       login(res.acv, {
         userId: res.userId,
         mobile: res.mobile,
@@ -108,13 +99,11 @@ export const LoginPage: React.FC = () => {
         createTime: Date.now(),
         info: res.info
       });
-      router.replace(loginDestination());
+      router.replace(loginDestination(from));
     } catch (e: any) {
       setErrorMsg(e.message || 'Guest login failed.');
     } finally {
       setIsLoading(false);
-      setTurnstileToken(null);
-      setTurnstileResetKey((value) => value + 1);
     }
   };
 
@@ -211,8 +200,9 @@ export const LoginPage: React.FC = () => {
 
               {/* Mode switch: both buttons stay gold; the active one is marked by a dark ring and dot */}
               <div
-                role="tablist"
+                role="group"
                 aria-label="Login method"
+                data-login-mode
                 className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[var(--casino-border)] bg-[var(--casino-surface)] p-1.5"
               >
                 {([
@@ -224,8 +214,7 @@ export const LoginPage: React.FC = () => {
                     <button
                       key={id}
                       type="button"
-                      role="tab"
-                      aria-selected={selected}
+                      aria-pressed={selected}
                       onClick={() => { setActiveTab(id); setErrorMsg(null); }}
                       className={`${AUTH_BUTTON} rounded-xl py-2.5 text-xs sm:text-sm ${
                         selected ? 'cx-primary' : 'bg-transparent text-gray-400'
@@ -252,8 +241,6 @@ export const LoginPage: React.FC = () => {
                   <span>{errorMsg}</span>
                 </div>
               )}
-
-              <TurnstileWidget onToken={setTurnstileToken} resetKey={turnstileResetKey} />
 
               {activeTab === 'PWD' ? (
                 <form onSubmit={handlePasswordLogin} className="space-y-5">
@@ -307,9 +294,12 @@ export const LoginPage: React.FC = () => {
                     </div>
                   </div>
 
+                  <Link className="block text-right text-xs font-bold text-amber-300 underline" href="/account-recovery">
+                    Forgot password?
+                  </Link>
                   <button
                     type="submit"
-                    disabled={isLoading || (turnstileRequired && !turnstileToken)}
+                    disabled={isLoading}
                     className={`${AUTH_BUTTON} cx-primary w-full rounded-2xl py-3.5 text-sm`}
                   >
                     {isLoading ? (
@@ -339,7 +329,7 @@ export const LoginPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={handleGuestLogin}
-                    disabled={isLoading || (turnstileRequired && !turnstileToken)}
+                    disabled={isLoading}
                     className={`${AUTH_BUTTON} cx-primary w-full rounded-2xl py-3.5 text-sm`}
                   >
                     {isLoading ? (
@@ -357,7 +347,7 @@ export const LoginPage: React.FC = () => {
               <div className="border-t border-[var(--casino-border)] pt-5 text-center text-xs text-gray-400">
                 New here?{' '}
                 <Link
-                  href="/register"
+                  href={from ? '/register?' + new URLSearchParams({ from }) : '/register'}
                   className="font-black text-amber-300 underline-offset-4 hover:underline focus:outline-none focus-visible:underline"
                 >
                   Create an account
